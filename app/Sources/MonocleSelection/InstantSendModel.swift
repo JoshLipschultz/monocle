@@ -65,12 +65,17 @@ public enum InstantSendSubjects {
                 let f = files[0]
                 let row = Item(id: id, kind: f.isDirectory ? .folder : .file, title: f.name,
                                icon: .fileIcon(path: f.url.path), payload: .file(f.url))
-                return (LauncherSubject(item: row, title: displayTitle), .files(files))
+                return (LauncherSubject(item: row, title: displayTitle, files: attachments(files)), .files(files))
             }
             let title = "\(files.count) items"
             let row = Item(id: id, kind: InstantSendIDs.itemsKind, title: title, icon: .symbol("doc.on.doc"))
-            return (LauncherSubject(item: row, title: title), .files(files))
+            return (LauncherSubject(item: row, title: title, files: attachments(files)), .files(files))
         }
+    }
+
+    /// The files as ask mode's chips (`LauncherSubject.files`).
+    static func attachments(_ files: [SubjectFile]) -> [AskAttachment] {
+        files.map { AskAttachment(url: $0.url, isFolder: $0.isDirectory) }
     }
 
     /// The files of a read selection with whether each is a folder. A package (an app, an

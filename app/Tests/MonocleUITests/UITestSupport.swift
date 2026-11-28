@@ -289,3 +289,38 @@ extension LauncherController {
         return nil
     }
 }
+
+/// Stand-ins for the installed assistants' own icons in ask-mode renders, for the two fixture
+/// bundles only (`/Fixtures/Applications/Claude.app` and `Gemini.app`); nil for any other icon.
+/// Each is drawn the way a real macOS app icon is laid out: a full canvas whose body is 824/1024
+/// of it, so the panel's body scaling (AskPanelView: the body is the 24 pt mark) is exercised. The
+/// body is a squircle in the approved mockups' gradient (clay #E58E70 → #C9603F, blue-violet
+/// #8A86FF → #5650E6) with a white monogram: not either company's logo, and nothing of this Mac.
+func askFixtureIcon(_ icon: ItemIcon, _ px: Int) -> CGImage? {
+    guard case .fileIcon(let path) = icon else { return nil }
+    let top: String, bottom: String, letter: String
+    switch path {
+    case "/Fixtures/Applications/Claude.app": (top, bottom, letter) = ("#E58E70", "#C9603F", "C")
+    case "/Fixtures/Applications/Gemini.app": (top, bottom, letter) = ("#8A86FF", "#5650E6", "G")
+    default: return nil
+    }
+    guard let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                              bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+          let a = RGBA(hex: top), let b = RGBA(hex: bottom),
+          let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB)!, colors: [a.cgColor, b.cgColor] as CFArray,
+                                    locations: [0, 1]) else { return nil }
+    let p = CGFloat(px)
+    let side = p * 824 / 1024
+    let body = CGRect(x: (p - side) / 2, y: (p - side) / 2, width: side, height: side)
+    ctx.saveGState()
+    ctx.addPath(continuousRoundedPath(body, radius: side * 0.2245))
+    ctx.clip()
+    ctx.drawLinearGradient(gradient, start: CGPoint(x: body.midX, y: body.maxY), end: CGPoint(x: body.midX, y: body.minY), options: [])
+    ctx.restoreGState()
+    var font = NSFont.systemFont(ofSize: side * 0.5, weight: .semibold)
+    if let rounded = font.fontDescriptor.withDesign(.rounded), let f = NSFont(descriptor: rounded, size: side * 0.5) { font = f }
+    let line = TextLine(letter, font: font, color: CGColor(gray: 1, alpha: 1))
+    line.draw(x: body.midX - line.width / 2, baseline: body.midY - font.capHeight / 2, in: ctx)
+    return ctx.makeImage()
+}

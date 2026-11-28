@@ -206,7 +206,7 @@ public final class PanelController: NSObject, NSWindowDelegate {
     /// An accessory app has no menu bar of its own, so the chords a menu would carry are routed
     /// here, through one table (`PanelChord`): Command-comma, Option-Command-I, Command-1 ...
     /// Command-9 for the visible rows, Command-W and Command-Q (`closesPanel`), Emoji & Symbols,
-    /// and the editing chords. Returns false for anything else, which then reaches the field.
+    /// the editing chords and Command-Return (ask mode). Returns false for anything else, which then reaches the field.
     private func handleKeyEquivalent(_ event: NSEvent) -> Bool {
         guard let chord = PanelChord.chord(modifiers: event.modifierFlags, characters: ChordCharacters.of(event))
         else { return false }
@@ -223,6 +223,12 @@ public final class PanelController: NSObject, NSWindowDelegate {
             launcher.handle(.commandDigit(digit))
         case .closePanel:
             hide()
+        case .commandReturn:
+            // ASK HOOK: ⌘Return enters ask mode, or hands the prompt over in it. A held key does
+            // nothing more; when ask mode does not take it (a scope, selected text held) it goes on
+            // to the field as Return.
+            if event.isARepeat { return true }
+            return launcher.ask.commandReturn()
         case .characterPalette:
             // The Edit menu's Emoji & Symbols; what is picked goes into the search field.
             NSApp.orderFrontCharacterPalette(nil)

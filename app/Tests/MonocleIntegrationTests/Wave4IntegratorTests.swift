@@ -57,6 +57,7 @@ final class Wave4IntegratorTests: XCTestCase {
                                    actionHost: h.actionHost, clock: FixedClock(date: AppHarness.now), settleDelay: 0)
         c.confirm = { _, _ in true }
         send.session.liveSubject = { [weak c] in c?.subject }
+        c.ask.handoff = h.registrar.service(AskHandoff.self)   // as AppDelegate wires it (wave 5 merge)
         return c
     }
 
@@ -75,18 +76,44 @@ final class Wave4IntegratorTests: XCTestCase {
         c.present(subject: made.subject)
     }
 
-    /// "claude summarise this" with a file held: Cowork cannot be given the question, so Return
-    /// says so in a notice and sends nothing (it used to send the file and drop the question).
-    func testAskClaudeWithFilesSaysTheQuestionCannotGoAlong() throws {
+    /// "claude summarise this" with a file held, as the app wires it (wave 5 merge): ask mode takes
+    /// the keyword, the file rides along as a chip, and the hint says the prompt goes on the clipboard
+    /// (SPEC 21's correction). Return copies the prompt, then opens Cowork with the file.
+    func testAskClaudeWithFilesEntersAskModeAndSaysThePromptIsOnTheClipboard() throws {
         let send = try XCTUnwrap(h.instantSend)
         let c = launcher(send)
         present([URL(fileURLWithPath: "/Fixtures/Home/Documents/Report.pdf")], c, send)
         c.type("claude summarise this")
-        XCTAssertEqual(c.selectedItem?.kind.rawValue, "ai.prompt")
+        XCTAssertTrue(c.ask.isActive)
+        XCTAssertEqual(c.ask.session?.attachments.map(\.name), ["Report.pdf"])
+        XCTAssertEqual(c.ask.session?.prompt, "summarise this")
+        XCTAssertEqual(c.ask.session?.hint,
+                       "Return opens Claude with the files · your prompt is on the clipboard · ⌥Return switches to Gemini")
+        c.handle(.returnKey)
+        XCTAssertEqual(h.actionHost.effects, [.copy("summarise this"),
+                                              .openURL(URL(string: "claude://cowork/new?file=%2FFixtures%2FHome%2FDocuments%2FReport.pdf")!)])
+        XCTAssertNil(c.subject, "handed over: the panel hid, and the subject went with it")
+    }
+
+    /// A question without the keyword ("summarise this report?") with a file held: Return on the
+    /// Ask Claude row still says Cowork cannot be given the question (wave 4), and the notice
+    /// points at Tab, which asks with the file attached.
+    func testAskRowWithFilesStillSaysTheQuestionCannotGoAlongByReturn() throws {
+        let send = try XCTUnwrap(h.instantSend)
+        let c = launcher(send)
+        present([URL(fileURLWithPath: "/Fixtures/Home/Documents/Report.pdf")], c, send)
+        c.type("summarise this report?")
+        while c.selectedItem.flatMap(AskAssistant.of(askRow:)) != .claude, c.selectedItem != nil { c.handle(.down) }
+        XCTAssertEqual(c.selectedItem.flatMap(AskAssistant.of(askRow:)), .claude)
         c.handle(.returnKey)
         XCTAssertEqual(h.actionHost.effects, [], "nothing went to Claude")
         XCTAssertEqual(c.mode, .actions)
-        XCTAssertTrue(c.shownActions.first?.title.contains("question") ?? false, "\(c.shownActions.map(\.title))")
+        XCTAssertTrue(c.shownActions.first?.title.contains("Tab") ?? false, "\(c.shownActions.map(\.title))")
+        c.handle(.escape)
+        c.handle(.tab)
+        XCTAssertTrue(c.ask.isActive, "Tab on the Ask Claude row asks with the file attached")
+        XCTAssertEqual(c.ask.session?.prompt, "summarise this report?")
+        XCTAssertEqual(c.ask.session?.attachments.map(\.name), ["Report.pdf"])
     }
 
     /// "claude explain this" with text held: the question first, then the selection quoted.

@@ -79,6 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                       pipeline: pipeline, actions: registrar.actions, icons: icons,
                                       actionHost: SystemActionHost(ranker: ranker), recorder: recorder, clock: clock)
         icons.prewarm([LauncherController.noResultsIcon])     // after the controller has set the icon size
+        launcher.ask.handoff = registrar.service(AskHandoff.self)  // ASK HOOK: ask mode (MonocleUI/AskMode.swift)
         panel = PanelController(launcher: launcher, theme: currentTheme, recorder: recorder)
         // The General tab's options (SPEC 18, 19); each re-applies the theme only if it differs from the default.
         panel.showsRowShortcuts = settings.settings.showRowShortcuts

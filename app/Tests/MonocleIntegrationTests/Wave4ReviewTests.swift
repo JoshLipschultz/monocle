@@ -30,6 +30,7 @@ final class Wave4ReviewTests: XCTestCase {
                                    actionHost: h.actionHost, clock: FixedClock(date: AppHarness.now), settleDelay: 0)
         c.confirm = { _, _ in true }
         send.session.liveSubject = { [weak c] in c?.subject }
+        c.ask.handoff = h.registrar.service(AskHandoff.self)   // as AppDelegate wires it (wave 5 merge)
         return c
     }
 

@@ -404,3 +404,11 @@ The ask-mode mockups (`design/ask-mockups`) are approved, with one change: **use
 - The prompt text is 17 pt.
 - Gemini's hint states the clipboard step honestly.
 - **Correction at merge (honesty, §14):** when files are attached for Claude, no confirmed route carries both the prompt and the files. In that case Return opens Cowork with the files and puts the prompt on the clipboard, and the hint must say so: "Return opens Claude with the files · your prompt is on the clipboard". It must not say "with this filled in".
+
+## 22. Excluded folders (owner, 28 Nov)
+
+Besides choosing which folders are indexed, you can **exclude specific folders inside them** (for example ~/Documents/Archive or ~/Downloads/Old Installers).
+- **Where:** an "Excluded folders" section in Index & Keywords > Folders, with Add… (folder picker) and Remove, listing each path with how many entries it hides.
+- **From the launcher:** Tab on a folder result offers "Exclude from Index", which asks first. A folder's own excluded state shows in Tab as "Include in Index".
+- **Effect:** excluded folders and everything under them leave the index immediately, through a reconciling rescan, and stay out across relaunches and file-system events. Excluding takes precedence over including.
+- **Storage:** Settings `exclusions.excludedFolders` holds tilde-abbreviated paths; the existing name and pattern rules stay as they are.

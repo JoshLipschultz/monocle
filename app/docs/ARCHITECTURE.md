@@ -449,7 +449,10 @@ never sends the subject: inside a scope the header is the field and the
 subject is not on screen. "Ask Claude: <question>" with text held sends the
 question, a blank line, then the selection quoted (the question first, so a
 length cut takes the end of the selection); with files held it shows a notice,
-since Cowork cannot be given a question. A send to a row counts as a pick of the ROW for the typed text (typing
+since Cowork cannot be given a question, which points at Tab: ask mode
+(section 16) takes the files as chips and puts the question on the clipboard.
+Typing "claude " with files held enters ask mode at once; with text held ask
+mode stays out and this hook answers. A send to a row counts as a pick of the ROW for the typed text (typing
 "pre" and sending to Preview teaches "pre" → Preview, as opening Preview
 would); the subject itself is never recorded as a pick (its id is one hold's,
 and nothing of it may be stored), also not when an action of its own Tab list
@@ -1897,3 +1900,135 @@ shown last, and `showIndexManagement()` opens Folders.
   sentences as you type; on/off, Restore Default per row, Restore All
   Defaults…; `~/` and `/` read-only. Engine keywords are written into the
   engine table (15.2), so both pages always agree.
+
+## 16. Ask mode (wave 5, SPEC 15 and 21)
+
+The approved look is `design/ask-mockups/out` (owner's change, SPEC 21: the installed apps' real
+icons, not the C/G tiles). Everything is in new files; the launcher reaches it through lines
+marked `ASK HOOK`.
+
+- **State** (`MonocleCore/AskSession.swift`, pure): `AskAssistant` (Claude, Gemini: bundle ids,
+  accents #D97757 / #6F6AF8), `AskAttachment` (a file or folder row; the kind says folder, nothing
+  is read), `AskSession` (assistant, prompt, chips, the recent rows on show, the hint line, what
+  Return hands over as an `AskRequest`, what Escape and Backspace give back), `AskKeywordMatcher`
+  (MonocleAI's keywords as the user spells them, through a `QueryRouter` over that provider with the
+  settings' overrides), `AskRecentsStore` (`Modules/AI/recent-prompts.json`: 50 at most, newest
+  first, de-duplicated, cleared from Settings > Assistants, never logged or sent; the file is
+  0600 from the moment it exists: each save writes a new file created 0600 beside it and swaps it
+  in, and `Modules/AI` is made 0700 when the store is what creates it (not checked: whether
+  the module storage already exists by then, with default permissions); read once, when the hand-off is wired, not on the
+  keystroke that enters ask mode). `AskSession.isBlank` is HandoffKit's visibility rule (white
+  space, default-ignorable and control scalars are nothing), so a prompt of zero-width spaces is
+  empty, not "filled in".
+- **Hand-off** (`MonocleAI/AskHandoffService.swift`, published as `AskHandoff`): Claude text is
+  `claude://claude.ai/new?q=…`; Claude files go by the Cowork route `claude://cowork/new?file=…`
+  with the prompt put on the clipboard first (no route carries both); Gemini text is the kit's
+  two-step plan (clipboard, then `googlegemini://newchat`); Gemini files and a missing app are
+  refused with a sentence, shown in place of the hint. With Claude, chips and a prompt, the hint
+  says so in the owner's words (SPEC 21, correction at merge): "Return opens Claude with the files ·
+  your prompt is on the clipboard", never mockup 4's "with this filled in"; with chips and no
+  prompt nothing is copied and the line does not mention the clipboard ("Return opens Claude with
+  this file attached", "this folder", "these files", "these folders", or "these items" when
+  mixed). A Claude prompt longer than the prefill link carries (`AskHandoff.prefillLimit`, the
+  kit's 14,000 UTF-16 units, measured trimmed, only without chips) gets "Return opens Claude with
+  the first 14,000 characters filled in", MonocleAI's Ask row's own words. Gemini with chips:
+  "Gemini can’t take files from Monocle yet · remove them to send the text" (the second clause only
+  with a prompt). "Ask Claude about this" on files and folders enters ask mode through
+  `AskHandoff.onAskAbout`.
+- **Glue** (`MonocleUI/AskMode.swift`, `LauncherController.ask`): entering by Tab on an Ask row,
+  ⌘Return (`PanelChord.commandReturn`), a keyword and a space, or the Tab action. With Instant Send
+  (wave 5 merge): a subject of files and folders rides along as chips, every one of "3 items"
+  (`LauncherSubject.files`, filled by `InstantSendSubjects.make`); with files held, Tab and ⌘Return
+  on the row of an assistant that takes files (Claude's app, or a Claude Ask row; `AskAssistant.takesFiles`)
+  enter ask mode for it with an empty prompt (an Ask row's question), and those rows carry the
+  chevron; Tab on any other row still lists the subject's actions (SPEC 20). Selected text keeps ask
+  mode out altogether (keyword, Tab, ⌘Return, the row decorations): section 5's send hook hands
+  "claude <question>" over with the selection quoted, and the selection never reaches a prompt or
+  the recent prompts. Escape backs out one level at a time: ask mode, then the subject, then the panel. In the field: Return submits, ⇧Return a new line, ⌥Return switches (once per press,
+  not on auto-repeat, and only to an installed assistant), Escape
+  returns to search with the text (after a typed keyword the keyword comes back and is held back
+  while it is the first word, so "claude code" can still be searched; the text goes back as text
+  through `LauncherController.restoreText`, so a prompt starting with an engine keyword, "ebay lego
+  prices …" or "w cats …", does not enter that engine's scope, and the keyword is held back while
+  it stays the first word, as after Backspace out of a scope; a prompt that started empty and is
+  still blank gives back the search it was entered from, "claude" after Tab on Claude's row with
+  files held), Backspace in the empty field
+  removes the last chip and then leaves, ⇧Tab parks the prompt and chips for the next entry and
+  puts back the search ask mode was entered from (not after a keyword), so another result can be
+  picked; the parked prompt wins over that search text on the next entry. Recent prompts: all of
+  them while the field is empty, those containing the typed text (ignoring case and accents)
+  otherwise. Return and Tab act on a highlighted row; row 0 is highlighted on its own only while
+  the prompt and chips are empty, otherwise ↓ highlights one and ↑ from row 0 goes back to the
+  field (in a prompt of several lines the arrows move the caret). ⌘Return, and a keyword's space
+  in the search field, wait while an input method is composing. Hiding forgets everything: the
+  kept panel is cleared (`AskPanelView.clear`: prompt, session and chips, recent rows, the layers
+  that drew their words), and the prompt's undo stack is its own (`AskMode.promptUndo`, through
+  `undoManager(for:)`), emptied on entry, when a recent prompt replaces the text, and on hiding,
+  so ⌘Z never replays an earlier session's edit.
+- **Drawing** (`MonocleUI/AskPanelView.swift`): a view over the launcher's body (the body is
+  hidden; the glass or vibrancy stays behind). An `NSTextView` at 17 pt, 22 pt lines, wrapping at
+  604, growing the 56 pt field by 22 per line up to four and then scrolling; the accent, the
+  approved mockups' own #D97757 / #6F6AF8 in every theme (review: taking it to 3:1 as a scope
+  token's text is turned System Light's clay brick-brown; it is taken toward black or white only
+  below 2:1, which no shipped theme reaches), on the 2 × 20 caret, the selection, the 1.5 pt border
+  and the glow; the mark is the app's own icon from `IconCache` (`.fileIcon` of the bundle Launch
+  Services reported at start), drawn so its body is 24 pt, or a neutral tile, its glyph and a
+  faint fill in the assistant's accent, when no icon can be read; chips, the hint, then the recent rows in a `ResultListView`. A theme change while
+  asking restyles the panel at once (`AskMode.refresh`). Ask rows keep the item header
+  (`AskMode.itemHeaderKinds` is taken out of `textModeKinds`; this overrides "an Ask row" in 9.1's
+  list of field-header rows), show "Ask Claude" / "Ask Gemini" (`AskMode.shownTitle`; MonocleAI's
+  own title stays "Ask Claude: <text>"), carry a chevron, and the default assistant's shows "⌘↩".
+- **Wave 5 merge (integrator).** ⌘Return is a case of wave 4's one chord table
+  (`PanelChord.commandReturn`; a held key does nothing more, and when ask mode does not take it the
+  key goes on to the field as Return). Wave 4's Instant Send integration tests now wire
+  `ask.handoff` as `AppDelegate` does, and `AskInstantSendIntegrationTests` checks the interplay
+  with subjects made as a hold makes them. With a file held, "claude summarise this" now enters ask
+  mode (the question goes on the clipboard, the file to Cowork) where wave 4 showed a notice; Return
+  on an unasked "Ask Claude" row with files still shows it, and it now says Tab asks with the files.
+- **Cost (wave 5 merge).** Measured against wave 4's tree exported read-only, built the same way
+  (release with testing), three alternating runs, off screen, the owner's Monocle running:
+  pipeline median key with every provider 37.1 / 38.6 / 37.2 µs (wave 4) and 36.3 / 36.3 / 36.4
+  (merged); the 61,542-entry index 0.469 / 0.456 / 0.467 ms and 0.462 / 0.458 / 0.468 ms median.
+  `KeystrokeUICostTests`, System Light with vibrancy: key 53.3 / 51.4 / 53.2 µs and 52.0 / 51.0 /
+  49.3, arrow 71.7 / 70.0 / 71.3 and 70.6 / 69.9 / 67.8. With ask mode wired as the app has it (a
+  new variant: the hand-off set after the icons are warm, MonocleAI's keywords declared), three
+  more runs against the same build without it: key 52.0 / 53.9 / 51.3 µs against 50.6 / 51.0 /
+  50.6, arrow 69.7 / 71.5 / 69.5 against 69.3 / 69.5 / 69.6. The pipeline is level; the hooks add
+  about 1 to 3 µs to the median key, inside the 4 ms budget by three orders.
+- **Merge notes.** Hook lines (`ASK HOOK`): `AppDelegate` (wires `launcher.ask.handoff`),
+  `AIModule.register` (the Clear Recent Prompts field), `LauncherController` (`ask` property,
+  `textChanged`, `rowModels` decorate, `shownTitle`, `textModeKinds`, `pushRows`, `iconsChanged`,
+  `handle`, `reset`), `LauncherContentView.renderImage`, `PanelController.handleKeyEquivalent` (the `.commandReturn` case).
+  Semantic changes to re-apply by hand if those lines are rewritten: (1) `textModeKinds` no longer
+  makes an Ask row show the field header (`LaunchBarBehaviourTests` asserts false for "ai.prompt");
+  (2) the launcher shows Ask rows as "Ask Claude" through `shownTitle`; (3) `AIModuleTests`'
+  Assistants page has a fourth field, "recentPrompts".
+- **Review fixes (wave 5 merge, integrator).** `Wave5ReviewTests` holds the reviewer's tests
+  and the integrator's: Escape keeps an engine keyword as text; the 14,000-character hint; the
+  kept panel and the undo stack forget the last session; a held ⌥Return switches once. Rejected
+  with reasons: dimming the field when the assistant is not installed (ask mode cannot be on an
+  assistant that is not installed: entering and ⌥Return both need it). Renders: the assistants'
+  fixture bundles now draw stand-in app icons (`askFixtureIcon`: a clay or blue-violet squircle on
+  a real icon's 824/1024 canvas), so the merge renders show the real-icon path; `ask-merge-*` adds
+  9 (recent prompts under wave 4's rows), 10 (the switch pair) and 11 (the neutral tile).
+  New launcher entry point for ask mode: `LauncherController.restoreText` (text put back as text,
+  with the scope keyword held back); `AskHandoff` gained `prefillLimit(for:)`. One release run
+  after the fixes (with testing, off screen): pipeline median key with every provider 36.0 µs, the
+  61,542-entry index 0.447 ms median, `KeystrokeUICostTests` System Light with vibrancy key 55.2 /
+  arrow 73.0 µs and with ask wired 52.9 / 71.7 µs. A single run without a same-session baseline:
+  the UI key and arrow sit a little above the ranges above; nothing the fixes changed runs on a
+  plain keystroke (the composing check sits behind the space test).
+- **Not verified**: a real hold producing chips (the merge's tests make subjects as a hold
+  does, over fakes); Cowork accepting `file=…&folder=…` for several items; ⌘Return with selected
+  text held reaching the field as Return (only the chord handler declining it is tested); ⌘Return
+while an input method composes in the prompt reaching the input method (only the decline is
+tested, with `setMarkedText` off screen); the
+  Assistants page's Clear Recent Prompts button drawn in wave 4's grouped form. Also
+  anything on screen (focus moving to the text view and back, the live caret and
+  its width, ⌘Return reaching `handleKeyEquivalent`, the panel resizing while typing, clicks on a
+  chip's ×), any route being accepted by the apps, and the morph and cross-fade animations (not
+  built: the panel snaps). Live checklist for the first run: ⌘Return in the non-activating panel
+  with another app frontmost (enters, and submits in ask mode); ⌘A/C/V/Z in the prompt; the first
+  character typed keeps 17 pt and the accent caret; a chip's × click; ↑↓ over filtered recents;
+  ⇧Tab back to the same results; a theme switch while in ask mode; the glass and vibrancy behind
+  the panel with the body hidden; Cowork accepting `file=` and the clipboard holding the prompt.

@@ -288,9 +288,11 @@ final class SubjectTargets: SubjectTargetProvider {
         return question.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + quoted
     }
 
-    /// One line on a single-line row, so short: the files are named in the header already.
+    /// One line on a single-line row, so short: the files are named in the header already. Tab on
+    /// the row enters ask mode with the files as chips, where the question goes on the clipboard
+    /// (SPEC 21); "claude" alone still sends the files without one.
     static func questionWithFilesNotice(_ name: String) -> String {
-        "Claude can\u{2019}t take a question with files. Type \u{201C}claude\u{201D} alone."
+        "Return can\u{2019}t send a question with files. Tab asks Claude with them attached."
     }
 
     /// An action that runs nothing and says why (shown as the launcher's one-line notice).

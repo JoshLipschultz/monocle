@@ -43,6 +43,9 @@ public final class PanelController: NSObject, NSWindowDelegate {
     /// Option-Command-I in the panel: the panel hides, then this runs (the app opens the Index &
     /// Keywords window).
     public var onShowIndexAndKeywords: (() -> Void)?
+    /// The panel has just been ordered out, by any path (the shortcut, Escape, an action, a click
+    /// elsewhere, Command-W). Instant Send (SPEC 20) drops what it picked up here.
+    public var onDidHide: (() -> Void)?
     /// Internal so tests can hand synthetic key-downs to `sendEvent` without the panel on screen.
     let panel: LauncherPanel
     private var appliedScale: CGFloat = 0
@@ -162,6 +165,7 @@ public final class PanelController: NSObject, NSWindowDelegate {
         panel.orderOut(nil)
         // Reset now so the next show has nothing to compute and looks like the first.
         launcher.reset()
+        onDidHide?()
     }
 
     /// The panel lost key status: the user clicked elsewhere or another panel took the keyboard.

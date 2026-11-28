@@ -1,5 +1,6 @@
 import AppKit
 import MonocleCore
+import MonocleSelection
 import MonocleUI
 
 /// What providers may ask of the app.
@@ -37,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: PanelController!
     private var providerHost: AppProviderHost!
     private let hotkey = HotkeyCenter()
+    /// Press and hold the shortcut (SPEC 20). Nil only if its module is not registered.
+    private var instantSend: InstantSendController?
     private var menu: StatusMenuController!
     private let textWindow = TextWindowController()
     private var settingsObservation: SettingsStore.Observation?
@@ -89,11 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Start handlers (stores of modules without a provider), then the providers.
         registrar.startAll(host: providerHost)
 
-        hotkey.onPress = { [weak self] entry, age in
-            guard let self else { return }
-            if self.hotkey.pressCount == 1 { Log.line("hotkey: first press received; delivery to this process is confirmed") }
-            self.panel.toggle(handlerEntry: entry, eventAgeMs: age)
-        }
+        wireHotkey()
         registerHotkey(settings.settings.hotkey)
 
         settingsObservation = settings.observe { [weak self] old, new in self?.settingsChanged(from: old, to: new) }
@@ -112,6 +111,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMenu()
         if isFirstLaunch { welcome() }
         Log.line("ready: \(registrar.providers.count) provider(s), theme \(currentTheme.name), modules \(registrar.registeredModules.joined(separator: ", "))")
+    }
+
+    /// The shortcut: a press shows (or hides) the panel exactly as it always has; holding it past
+    /// the threshold also picks up what is selected in the app in front (Instant Send, SPEC 20).
+    private func wireHotkey() {
+        if let send = registrar.service(InstantSend.self) {
+            let store = settings!
+            let controller = InstantSendSystem.controller(send: send, panel: PanelInstantSendAdapter(panel: panel),
+                                                          readsText: { InstantSendSettings.textFromOtherApps(store.settings) })
+            instantSend = controller
+            send.session.liveSubject = { [weak launcher] in launcher?.subject }
+            panel.onDidHide = { [weak controller] in controller?.panelDidHide() }
+            hotkey.onKeyStateLost = { [weak controller] in controller?.hotkeyKeyStateLost() }
+        }
+        hotkey.onEvent = { [weak self] event in
+            guard let self else { return }
+            switch event.kind {
+            case .pressed:
+                if self.hotkey.pressCount == 1 { Log.line("hotkey: first press received; delivery to this process is confirmed") }
+                if let instantSend = self.instantSend {
+                    instantSend.hotkeyPressed(handlerEntry: event.handlerEntry, eventAgeMs: event.eventAgeMs,
+                                              eventTime: event.eventTime)
+                } else {
+                    self.panel.toggle(handlerEntry: event.handlerEntry, eventAgeMs: event.eventAgeMs)
+                }
+            case .released:
+                self.instantSend?.hotkeyReleased(eventTime: event.eventTime)
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

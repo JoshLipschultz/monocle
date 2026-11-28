@@ -14,6 +14,7 @@ let featureModules = [
     "MonocleFiles", "MonocleLearning", "MonocleActions", "MonocleCalc", "MonocleWebSearch",
     "MonocleSettingsUI", "MonocleAI", "MonocleCurrency", "MonocleClipboard",
     "MonocleSystemCommands", "MonocleSettingsPanes", "MonocleRunningApps", "MonocleEmoji",
+    "MonocleSelection",
 ]
 
 /// The finished logic packages in ../kits that the app links, by package name.
@@ -22,6 +23,7 @@ let featureModules = [
 let kitPackages = [
     "CalcKit", "CurrencyKit", "ActionsKit", "HandoffKit", "SearchKit", "LearningKit",
     "FileIndexKit", "ClipboardKit", "SystemCommandsKit", "SettingsPanesKit", "RunningAppsKit", "EmojiKit",
+    "SelectionKit",
 ]
 
 /// Which kit products each module links: (product, package). The first product
@@ -42,11 +44,15 @@ let kitProducts: [String: [(product: String, package: String)]] = [
     "MonocleSettingsPanes": [("SettingsPanesKit", "SettingsPanesKit")],
     "MonocleRunningApps": [("RunningAppsKit", "RunningAppsKit"), ("RunningAppsKitAppKit", "RunningAppsKit")],
     "MonocleEmoji": [("EmojiKit", "EmojiKit")],
+    // Instant Send (SPEC 20): hold detection and the selection readers, plus HandoffKit for
+    // "Send to Claude" on several files and "Ask Claude" on selected text.
+    "MonocleSelection": [("SelectionKit", "SelectionKit"), ("SelectionKitSystem", "SelectionKit"), ("HandoffKit", "HandoffKit")],
 ]
 /// Modules that draw their own windows and reuse MonocleUI's themes and icon cache.
 /// (There is no hotkey recorder control in MonocleUI: the settings module builds
 /// its own and pauses the live hotkey through `HotkeyStatusSource.suspend()`.)
-let modulesNeedingUI: Set<String> = ["MonocleSettingsUI"]
+/// MonocleSelection needs `LauncherSubject`, the shared contract of the Instant Send panel state.
+let modulesNeedingUI: Set<String> = ["MonocleSettingsUI", "MonocleSelection"]
 
 let swift6: [SwiftSetting] = [.swiftLanguageMode(.v6)]
 

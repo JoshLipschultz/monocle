@@ -22,8 +22,8 @@ import MonocleCore
 /// assistants are installed is a read-only Launch Services lookup (`WorkspaceAppResolver`), made
 /// at start, on Rescan Now and at most once a minute when an action list opens; nothing is launched.
 ///
-/// SPEC 15's ask mode (Command-Return, the assistant's accent in the field) is not part of this
-/// module: the launcher's key set is closed.
+/// SPEC 15's ask mode is drawn by the launcher (MonocleUI/AskMode.swift); this module publishes its
+/// hand-off as `AskHandoff` (AskHandoffService.swift) and adds "Ask Claude about this" (ASK HOOK).
 public enum AIModule: MonocleModule {
     public static let moduleName = "AI"
     public static let isImplemented = true
@@ -63,6 +63,7 @@ public enum AIModule: MonocleModule {
         registrar.setKindRank(promptKindRank, for: .aiPrompt)
         registrar.add(actions: AIRowActions(environment: environment, provider: provider), for: [.aiPrompt, .aiCommand])
         registrar.add(actions: FileHandoffActions(environment: environment), for: [.file, .folder])
+        let askField = registerAsk(in: registrar, environment: environment)  // ASK HOOK (AskHandoffService.swift)
 
         let names = HandoffApp.allCases.map(\.displayName)
         registrar.add(settingsPane: SettingsPane(id: moduleName, title: "Assistants", symbol: "bubble.left.and.text.bubble.right") {
@@ -80,7 +81,8 @@ public enum AIModule: MonocleModule {
                            help: "Shown under the results for a question: three or more words, or text ending in a question mark. The keywords ask, claude and gemini always work.",
                            kind: .toggle,
                            get: { .bool(options().askFallback) },
-                           set: { v in change { $0.askFallback = v.boolValue ?? true } })]
+                           set: { v in change { $0.askFallback = v.boolValue ?? true } }),
+             askField]  // ASK HOOK: Clear Recent Prompts…
             // `showUnconfirmedRoutes` ("New Claude Chat", whose link is not confirmed to work) has no
             // control here: a setting that says it may not work is not one to ship. The key stays in
             // settings.json (`modules.AI.showUnconfirmedRoutes`) for whoever wants to try the link.

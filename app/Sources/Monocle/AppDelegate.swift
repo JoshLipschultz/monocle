@@ -76,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                       pipeline: pipeline, actions: registrar.actions, icons: icons,
                                       actionHost: SystemActionHost(ranker: ranker), recorder: recorder, clock: clock)
         icons.prewarm([LauncherController.noResultsIcon])     // after the controller has set the icon size
+        launcher.ask.handoff = registrar.service(AskHandoff.self)  // ASK HOOK: ask mode (MonocleUI/AskMode.swift)
         panel = PanelController(launcher: launcher, theme: currentTheme, recorder: recorder)
         panel.onShowSettings = { [weak self] in self?.showSettings() }
         panel.onShowIndexAndKeywords = { [weak self] in self?.showIndexAndKeywords() }

@@ -59,6 +59,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// The text typed to find items (kept while the action list has the field).
     public private(set) var itemQuery = ""
     public private(set) var textChangeCount = 0
+    /// Ask mode (SPEC 15, 21). ASK HOOK: all of its logic is in AskMode.swift and AskPanelView.swift.
+    public private(set) lazy var ask = AskMode(launcher: self)
 
     // MARK: Search scope (SPEC 16)
 
@@ -218,6 +220,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// `mayEnterScope: false` when the text is what is left after leaving a scope: a query
     /// that starts with another engine's keyword ("yt cats" typed inside eBay) stays text.
     private func textChanged(_ typed: String, timed: Bool = true, mayEnterScope: Bool = true) {
+        if ask.interceptText(typed, mayEnter: mayEnterScope) { return }  // ASK HOOK: "claude " enters ask mode
         let t0 = CACurrentMediaTime()
         textChangeCount += 1
         // The field is one line: pasted line breaks become spaces.
@@ -361,6 +364,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             }
         }
         if state.mode == .results { LauncherController.nameSharedTitles(&out, items: results, range: viewport.visibleRange) }
+        if state.mode == .results { ask.decorate(&out, items: results, range: viewport.visibleRange) }  // ASK HOOK: ⌘↩ and ›
         return out
     }
 
@@ -416,6 +420,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// drawing changes: the item's and the action's titles, and so the alert's button, stay
     /// "Restart". At most one action list per visible row and text, from memory (`asksFirst`).
     private func shownTitle(of item: Item) -> String {
+        if let ask = AskMode.shownTitle(of: item) { return ask }  // ASK HOOK: "Ask Claude", the typed text is in the header
         guard LauncherController.kindsWhoseDefaultMayAsk.contains(item.kind) else { return item.title }
         if asksFirstQuery != itemQuery {
             asksFirst.removeAll(keepingCapacity: true)
@@ -495,6 +500,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// Hands the visible rows to the list and the header its state. Cost depends on the visible
     /// row count only.
     private func pushRows() {
+        if ask.isActive { ask.refresh(); return }  // ASK HOOK: the ask panel covers the body
         let viewport = state.active
         if viewport.isEmpty, state.mode == .results, !noResultsLineIsDue, let heldRows {
             // The answer to the new text is not known yet: the previous rows stay as a picture.
@@ -514,7 +520,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     // MARK: Header (SPEC 19)
 
     /// Kinds whose rows are about the text itself: with one of them on top the header is the field.
-    static let textModeKinds: Set<ItemKind> = [.calculation, .clipboard, ItemKind("ai.prompt")]
+    static let textModeKinds: Set<ItemKind> = Set<ItemKind>([.calculation, .clipboard, ItemKind("ai.prompt")])
+        .subtracting(AskMode.itemHeaderKinds)  // ASK HOOK: Ask rows keep the item header (ask mockup 1)
 
     /// Whether the header shows the visible field (the text modes: a search scope, maths, ask, the
     /// clipboard filter, browsing a folder) or LaunchBar's item header. Decided from the query, never
@@ -622,7 +629,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     }
 
     private func iconsChanged() {
-        guard !state.active.isEmpty || isNoResultsLineShown || subject != nil || state.mode == .actions else { return }
+        guard !state.active.isEmpty || isNoResultsLineShown || subject != nil || state.mode == .actions
+              || ask.isActive else { return }  // ASK HOOK: the assistant's icon can land while ask mode is on
         redraw()
     }
 
@@ -730,6 +738,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     }
 
     public func handle(_ key: LauncherKey) {
+        if ask.intercept(key) { return }  // ASK HOOK: keys in ask mode; Tab on an Ask row enters it
         // Instant Send (SPEC 20): Tab lists the subject's own actions at once, whatever row is
         // selected; Escape drops the subject (after leaving a scope) before it would hide the panel.
         if subject != nil, state.mode == .results {
@@ -955,6 +964,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
 
     /// Back to the empty state, done at hide time so the next show has nothing to compute.
     public func reset() {
+        ask.reset()  // ASK HOOK: hiding ends ask mode and forgets its prompt and chips
         cancelSettle?()
         cancelSettle = nil
         settled = false

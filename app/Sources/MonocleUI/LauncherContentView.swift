@@ -743,6 +743,7 @@ public final class LauncherContentView: NSView {
     /// (`ThemeStyle.renderBackdrop`).
     public func renderImage(scale: CGFloat? = nil) -> CGImage? {
         let s = scale ?? self.scale
+        if let ask = subviews.lazy.compactMap({ $0 as? AskPanelView }).first(where: { !$0.isHidden }) { return ask.renderImage(scale: s) }  // ASK HOOK
         layoutChildren()
         list.flushDisplay()
         chrome.token.displayIfNeeded()

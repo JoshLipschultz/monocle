@@ -189,6 +189,8 @@ public final class PanelController: NSObject, NSWindowDelegate {
     /// Command-9 for the visible rows, Command-W and Command-Q (`closesPanel`), Emoji & Symbols,
     /// and the editing chords. Returns false for anything else, which then reaches the field.
     private func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        if AskMode.isCommandReturn(modifiers: event.modifierFlags, characters: event.charactersIgnoringModifiers),
+           event.isARepeat || launcher.ask.commandReturn() { return true }  // ASK HOOK: ⌘Return enters ask mode, or hands the prompt over in it
         guard let chord = PanelChord.chord(modifiers: event.modifierFlags, characters: ChordCharacters.of(event))
         else { return false }
         switch chord {

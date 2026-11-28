@@ -38,7 +38,7 @@ final class LaunchBarBehaviourTests: XCTestCase {
         XCTAssertTrue(f(exclusive: true), "=, ~/, /, :")
         XCTAssertTrue(f(top: .calculation), "maths")
         XCTAssertTrue(f(top: .clipboard), "the clipboard filter")
-        XCTAssertTrue(f(top: ItemKind("ai.prompt")), "ask")
+        XCTAssertFalse(f(top: ItemKind("ai.prompt")), "an Ask row keeps the item header; ask mode has its own field (ask mockup 1)")
         XCTAssertFalse(f(top: .app))
         XCTAssertFalse(f(top: .file))
         XCTAssertFalse(f(top: .webSearch))

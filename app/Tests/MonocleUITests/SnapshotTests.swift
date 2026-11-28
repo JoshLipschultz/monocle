@@ -52,13 +52,13 @@ final class SnapshotTests: XCTestCase {
             c.type("zzzzqq")
             let noMatch = try XCTUnwrap(c.content.renderImage())
             try writeSnapshot(noMatch, "\(theme.slug)-5-nomatch.png")
-            // One line that says so, in place of a bare field: drawn, not selectable.
+            // SPEC 19: the header says so, with no rows: nothing to select.
             XCTAssertTrue(c.results.isEmpty)
             XCTAssertTrue(c.showsNoResults)
-            XCTAssertEqual(c.content.list.shownRowCount, 1)
+            XCTAssertEqual(c.content.list.shownRowCount, 0)
+            XCTAssertEqual(c.headerName, LauncherController.noResultsTitle)
             XCTAssertNil(c.selectedItem)
-            XCTAssertGreaterThan(noMatch.height, empty.height, "\(theme.name): the line is there")
-            XCTAssertLessThan(noMatch.height, results.height)
+            XCTAssertEqual(noMatch.height, empty.height, "\(theme.name): the header alone")
 
             assertThemeLooksRight(theme: theme, empty: Bitmap(empty), results: Bitmap(results), scrolled: Bitmap(scrolled),
                                   content: c.content, scale: scale)
@@ -68,8 +68,7 @@ final class SnapshotTests: XCTestCase {
         cold.controller.type("sa")
         try writeSnapshot(try XCTUnwrap(cold.controller.content.renderImage()), "\(all[0].slug)-6-icons-pending.png")
 
-        // A name and a path too long for the row: the title is cut at the end, the path in the middle
-        // (so the folder and the file name both stay), and neither runs into the shortcut hint.
+        // A name too long for the row: cut at the end, short of the row's 12 pt trailing inset.
         let long = Rig(theme: all[1])
         await long.warmIcons(self)
         long.controller.type("a very long")
@@ -79,13 +78,13 @@ final class SnapshotTests: XCTestCase {
         let theme = all[1], content = long.controller.content, layout = content.layout, bitmap = Bitmap(image)
         let rowTop = (CGFloat(theme.window.paddingV) + content.searchHeight + CGFloat(theme.search.spacing)) * 2
         let rowX = CGFloat(theme.window.paddingH) * 2
-        // Nothing is drawn between the end of the text column and the hint.
-        let gap = CGRect(x: rowX + (layout.title.maxX + 2) * 2, y: rowTop, width: (layout.hint.minX - layout.title.maxX - 4) * 2,
-                         height: CGFloat(theme.row.height) * 2)
         let selected = ThemeColor.resolve(theme.row.selectedBackground, appearance: theme.nsAppearance)!
-        XCTAssertEqual(bitmap.ink(in: gap, background: selected, threshold: 0.15).count, 0, "text ran into the gap before the hint")
-        // And the text column is used right up to its end (the ellipsis).
-        let tail = CGRect(x: rowX + (layout.title.maxX - 40) * 2, y: rowTop, width: 80, height: CGFloat(theme.row.height) * 2)
+        // Nothing is drawn in the trailing inset.
+        let gap = CGRect(x: rowX + (layout.trailingEdge + 1) * 2, y: rowTop + 8, width: (RowLayout.trailingInset - 4) * 2,
+                         height: CGFloat(theme.row.height) * 2 - 16)
+        XCTAssertEqual(bitmap.ink(in: gap, background: selected, threshold: 0.15).count, 0, "text ran into the trailing inset")
+        // And the title is used right up to its end (the ellipsis).
+        let tail = CGRect(x: rowX + (layout.trailingEdge - 30) * 2, y: rowTop, width: 60, height: CGFloat(theme.row.height) * 2)
         XCTAssertGreaterThan(bitmap.ink(in: tail, background: selected, threshold: 0.3).count, 20)
     }
 
@@ -95,20 +94,21 @@ final class SnapshotTests: XCTestCase {
                                content: LauncherContentView, scale: CGFloat) {
         let look = theme.nsAppearance
         func colour(_ token: String) -> RGBA { ThemeColor.resolve(token, appearance: look)! }
-        let window = theme.resolvedWindowBackground
-        let searchBG = colour(theme.search.background).over(window)
+        // What the panel's own colour is drawn over: black for an opaque theme, the stand-in for the material otherwise.
+        let window = content.style.backdrop == .opaque ? theme.resolvedWindowBackground
+            : colour(theme.window.background).over(content.style.renderBackdrop)
         let selected = colour(theme.row.selectedBackground).over(window)
         func close(_ a: RGBA, _ b: RGBA, _ tol: Double = 0.02) -> Bool {
             abs(a.r - b.r) < tol && abs(a.g - b.g) < tol && abs(a.b - b.b) < tol
         }
         let w = theme.window
-        // Window background between the search box and the first row.
-        let gapY = Int((CGFloat(w.paddingV) + content.searchHeight + CGFloat(theme.search.spacing) / 2) * scale)
+        let band = content.searchBoxFrame
+        // Window background just under the header (the hairline is in the middle of the gap).
+        let gapY = Int((band.maxY + 1.5) * scale)
         XCTAssertTrue(close(results.pixel(results.width / 2, gapY), window), "\(theme.name): window background")
-        // Search box background at its right end (no text there).
-        let boxY = Int((CGFloat(w.paddingV) + content.searchHeight / 2) * scale)
-        let boxX = Int((CGFloat(w.width) - CGFloat(w.paddingH) - CGFloat(theme.search.paddingH) / 2) * scale)
-        XCTAssertTrue(close(results.pixel(boxX, boxY), searchBG), "\(theme.name): search box background")
+        // In the item header there is no field box: the panel's own colour behind the name.
+        let boxY = Int(band.minY * scale + 6), boxX = Int((band.midX) * scale)
+        XCTAssertTrue(close(results.pixel(boxX, boxY), window), "\(theme.name): no field box in the item header")
         // Corners are clipped (transparent).
         XCTAssertEqual(results.pixel(0, 0).a, 0, accuracy: 0.01)
         XCTAssertEqual(results.pixel(results.width - 1, results.height - 1).a, 0, accuracy: 0.01)
@@ -117,7 +117,7 @@ final class SnapshotTests: XCTestCase {
         let listTop = CGFloat(w.paddingV) + content.searchHeight + CGFloat(theme.search.spacing)
         let rowH = CGFloat(theme.row.height)
         func rowPoint(_ slot: Int, in bitmap: Bitmap) -> RGBA {
-            // Between the title text and the shortcut hint, near the top of the row: fill only.
+            // Between the title text and the trailing text, near the top of the row: fill only.
             let x = Int((CGFloat(w.paddingH) + CGFloat(w.width - 2 * w.paddingH) * 0.75) * scale)
             let y = Int((listTop + CGFloat(slot) * rowH + 3) * scale)
             return bitmap.pixel(x, y)
@@ -127,11 +127,13 @@ final class SnapshotTests: XCTestCase {
         XCTAssertTrue(close(rowPoint(3, in: results), window))
         XCTAssertGreaterThan(RGBA.contrast(selected, window), 1.5, "\(theme.name): the selection fill is visible against the window")
 
-        // The typed text is drawn in the search box.
-        let field = content.field.frame
-        let fieldRect = CGRect(x: field.minX * scale, y: field.minY * scale, width: 200 * scale, height: field.height * scale)
-        XCTAssertGreaterThan(results.ink(in: fieldRect, background: searchBG).count, 50, "\(theme.name): typed text")
-        XCTAssertGreaterThan(empty.ink(in: fieldRect, background: searchBG, threshold: 0.15).count, 50, "\(theme.name): placeholder")
+        // The header: the selected item's name in the results, "Monocle" before anything is typed.
+        let nameRect = CGRect(x: 60 * scale, y: band.minY * scale, width: 200 * scale, height: band.height * scale)
+        XCTAssertGreaterThan(results.ink(in: nameRect, background: window).count, 50, "\(theme.name): the item's name")
+        XCTAssertGreaterThan(empty.ink(in: nameRect, background: window, threshold: 0.15).count, 50, "\(theme.name): placeholder name")
+        // The typed text at the right end of the header.
+        let typedRect = CGRect(x: (CGFloat(w.width) - 80) * scale, y: band.minY * scale, width: 60 * scale, height: band.height * scale)
+        XCTAssertGreaterThan(results.ink(in: typedRect, background: window, threshold: 0.15).count, 20, "\(theme.name): typed text")
 
         // The indicator sits in the right gutter and moves down when scrolled.
         let gutter = CGRect(x: (CGFloat(w.width - w.paddingH) - 6) * scale, y: listTop * scale, width: 5 * scale,
@@ -161,6 +163,7 @@ final class SnapshotTests: XCTestCase {
         for theme in themes() {
             let rig = Rig(theme: theme)
             let c = rig.controller
+            c.content.setHeader(.field)   // a text mode: the field is what the header shows
             let scale: CGFloat = 2
             let look = theme.nsAppearance
             let searchBG = ThemeColor.resolve(theme.search.background, appearance: look)!.over(theme.resolvedWindowBackground)
@@ -189,8 +192,9 @@ final class SnapshotTests: XCTestCase {
             }
             // And inside the field's own frame, which is what would clip it on screen.
             let f = c.content.field.frame
-            // One device pixel of slack: the ring of a capital A-ring in Menlo reaches half a point above the line box.
-            XCTAssertGreaterThanOrEqual(p.box.minY, f.minY * scale - 1, "\(theme.name): placeholder above the field frame")
+            // Two device pixels of slack: the ring of a capital A-ring in Menlo reaches about a point above the
+            // line box (the field's capitals are centred in the header band, which can put the frame half a pixel lower).
+            XCTAssertGreaterThanOrEqual(p.box.minY, f.minY * scale - 2, "\(theme.name): placeholder above the field frame")
             XCTAssertLessThanOrEqual(p.box.maxY, f.maxY * scale, "\(theme.name): placeholder below the field frame")
         }
     }

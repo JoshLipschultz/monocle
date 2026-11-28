@@ -40,16 +40,48 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(code.row.selectedBackground, "#D97757FF")
         let fill = try XCTUnwrap(code.contrastReport().first { $0.pair == "selected row fill / window" })
         XCTAssertGreaterThan(fill.ratio, 4.5)
-        // System themes: system colours for text and selection, the same material for both, a light tint.
+        // System themes: system colours for text and selection; Liquid Glass or classic vibrancy
+        // (SPEC 18, the Settings value "panelMaterial"), with no tint over either.
         let sl = try XCTUnwrap(store.find("System Light")), sd = try XCTUnwrap(store.find("System Dark"))
         for t in [sl, sd] {
-            XCTAssertEqual(t.material, "popover")
+            XCTAssertEqual(t.material, "glass")
             XCTAssertTrue(ThemeColor.isSystem(t.row.selectedBackground))
             XCTAssertTrue(ThemeColor.isSystem(t.row.title.color))
             XCTAssertTrue(ThemeColor.isSystem(t.search.caret))
             XCTAssertTrue(ThemeColor.isSystem(t.search.selection))
-            XCTAssertLessThanOrEqual(try XCTUnwrap(RGBA(hex: t.window.background)).a, 0.25, "the material should do the work")
-            XCTAssertEqual(ThemeStyle(t).backdrop, .material(.popover))
+            XCTAssertEqual(try XCTUnwrap(RGBA(hex: t.window.background)).a, 0, "the material does the work")
+            XCTAssertEqual(ThemeStyle(t).backdrop, .glass, "glass is the standard")
+            XCTAssertEqual(ThemeStyle(t, material: .glass).backdrop, .glass)
+            XCTAssertEqual(ThemeStyle(t, material: .vibrancy).backdrop, .material(PanelMaterial.vibrancyMaterial))
+        }
+        // A brand theme is opaque whatever the choice.
+        let dark = try XCTUnwrap(store.find("Claude Dark"))
+        XCTAssertEqual(ThemeStyle(dark, material: .vibrancy).backdrop, .opaque)
+        XCTAssertEqual(ThemeStyle(dark, material: .glass).backdrop, .opaque)
+        // The Settings value.
+        XCTAssertEqual(PanelMaterial.settingsKey, "panelMaterial")
+        XCTAssertEqual(PanelMaterial(setting: "glass"), .glass)
+        XCTAssertEqual(PanelMaterial(setting: "Vibrancy"), .vibrancy)
+        XCTAssertEqual(PanelMaterial(setting: nil), .glass)
+        XCTAssertEqual(PanelMaterial(setting: "frosted"), .glass)
+        // The SPEC 19 metrics (design/launchbar-mockups/README.md) in every theme.
+        for t in store.themes {
+            XCTAssertEqual(t.window.width, 680, t.name)
+            XCTAssertEqual(t.window.paddingH, 8, t.name)
+            XCTAssertEqual(t.window.paddingV, 8, t.name)
+            XCTAssertEqual(t.header.height, 56, t.name)
+            XCTAssertEqual(t.header.iconSize, 40, t.name)
+            XCTAssertEqual(t.header.size, 22, t.name)
+            XCTAssertEqual(t.header.typedSize, 15, t.name)
+            XCTAssertEqual(t.search.fontSize, 22, t.name)
+            XCTAssertEqual(t.row.height, 44, t.name)
+            XCTAssertEqual(t.row.iconSize, 32, t.name)
+            XCTAssertEqual(t.row.title.size, 15, t.name)
+            XCTAssertEqual(t.row.subtitle.size, 13, t.name)
+            XCTAssertFalse(t.list.showsShortcuts, "\(t.name): no Command-digit hints by default (SPEC 19)")
+            // Concentric: the field box and the selection are R − 8 (never below 4).
+            XCTAssertEqual(t.search.cornerRadius, max(4, t.window.cornerRadius - 8), t.name)
+            XCTAssertEqual(t.row.cornerRadius, max(4, t.window.cornerRadius - 8), t.name)
         }
         // The Command glyph is drawn in a system font everywhere, so it matches the digit.
         for t in store.themes { XCTAssertTrue(t.row.shortcut.font.hasPrefix("System"), t.name) }
@@ -119,12 +151,15 @@ final class ThemeTests: XCTestCase {
         let (theme, report) = Theme.parse(Data(old.utf8), fileName: "old-format.json")
         let t = try XCTUnwrap(theme)
         XCTAssertEqual(report.problems, [])
-        XCTAssertEqual(report.defaulted, ["material", "list"].filter { $0 == "list" })
+        XCTAssertEqual(report.defaulted, ["list", "header"])
         XCTAssertEqual(t.name, "Old Format")
         XCTAssertEqual(t.window.width, 640)
         XCTAssertNil(t.material)
         XCTAssertEqual(t.list.indicatorWidth, Theme.fallback.list.indicatorWidth)
         XCTAssertEqual(t.list.indicatorColor, "#44444480", "the new token's default follows the file's own subtitle colour")
+        XCTAssertEqual(t.list.separatorColor, "#00000014", "and the separators follow its title colour")
+        XCTAssertFalse(t.list.showsShortcuts)
+        XCTAssertEqual(t.header, Theme.fallback.header)
         // It renders.
         XCTAssertNotNil(LauncherContentView(theme: t, visibleRows: 5, scale: 2).renderImage())
     }

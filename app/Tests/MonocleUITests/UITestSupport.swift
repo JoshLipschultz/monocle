@@ -281,3 +281,11 @@ func writeSnapshot(_ image: CGImage, _ name: String) throws {
     let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
     try data.write(to: snapshotDirectory.appendingPathComponent(name))
 }
+
+extension LauncherController {
+    /// The name the item header shows, or nil while the header is the field.
+    var headerName: String? {
+        if case .item(let h) = content.header { return h.name }
+        return nil
+    }
+}

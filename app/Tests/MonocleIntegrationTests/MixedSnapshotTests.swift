@@ -120,12 +120,14 @@ final class MixedSnapshotTests: XCTestCase {
         XCTAssertFalse(c.showsNoResults)
         XCTAssertEqual(c.results.map(\.item.title), ["Search Google for “zzzzqq”"])
         // Short numbers and a number with a unit are not searched for (a sum or a conversion
-        // being typed must not flash a web search), so they are what still finds nothing: one
-        // line that says so, not selectable. ("90210", four digits or more, is searched.)
+        // being typed must not flash a web search), so they are what still finds nothing: the
+        // header says so (SPEC 19), with no rows. ("90210", four digits or more, is searched.)
         c.type("5 km")
         try await shot("19-no-results")
         XCTAssertTrue(c.showsNoResults)
-        XCTAssertEqual(c.content.list.shownRowCount, 1)
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        if case .item(let header) = c.content.header { XCTAssertEqual(header.name, LauncherController.noResultsTitle) }
+        else { XCTFail("the item header says No Results") }
         // A keyword with nothing after it is not a search that failed; text after an exclusive
         // keyword that its provider cannot answer is.
         c.type("=")

@@ -77,29 +77,36 @@ final class IntegrationSeamUITests: XCTestCase {
         XCTAssertFalse(icons.isTemplate(.glyph("⌘")))
     }
 
-    /// A row without a second line has its title in the middle of the row, between the two
-    /// baselines a two-line row uses.
-    func testATitleWithoutASubtitleIsCentredInTheRow() throws {
+    /// SPEC 19's rows are one line: the title's capitals are centred in the row, with or without
+    /// the trailing secondary text, and the secondary text sits on the same middle.
+    func testTheSingleLineTitleIsCentredInTheRow() throws {
         for theme in ThemeStore(shippedDirectory: shippedThemes, userDirectory: nil).themes {
             let content = LauncherContentView(theme: theme, visibleRows: 3, scale: 2)
             let layout = content.layout
-            XCTAssertGreaterThan(layout.soloTitleBaseline, layout.titleBaseline, theme.name)
-            XCTAssertLessThan(layout.soloTitleBaseline, layout.subtitleBaseline, theme.name)
-
-            content.setRows([RowModel(key: "a", title: "Hxg", subtitle: "", hint: "", icon: nil),
-                             RowModel(key: "b", title: "Hxg", subtitle: "Second line", hint: "", icon: nil)],
+            content.setRows([RowModel(key: "a", title: "HHH", subtitle: "", hint: "", icon: nil),
+                             RowModel(key: "b", title: "HHH", subtitle: "HHH", hint: "", icon: nil)],
                             selectedSlot: nil, indicator: nil)
             let bitmap = Bitmap(try XCTUnwrap(content.renderImage()))
             let rowTop = (CGFloat(theme.window.paddingV) + content.searchHeight + CGFloat(theme.search.spacing)) * 2
             let rowHeight = layout.height * 2
             let textX = (CGFloat(theme.window.paddingH) + layout.title.minX) * 2
             let background = bitmap.pixel(Int(textX) + 300, Int(rowTop + rowHeight / 2))
-            let solo = bitmap.ink(in: CGRect(x: textX, y: rowTop, width: 120, height: rowHeight), background: background)
-            XCTAssertGreaterThan(solo.count, 30, theme.name)
-            // The ink of the lone title is centred: as much room above it as below, within a few pixels
-            // (the text has a descender, "g", and a cap height, "H").
-            let above = solo.box.minY - rowTop, below = rowTop + rowHeight - solo.box.maxY
-            XCTAssertEqual(above, below, accuracy: 8, "\(theme.name): the lone title is not centred (\(above) above, \(below) below)")
+            for slot in 0..<2 {
+                let top = rowTop + CGFloat(slot) * rowHeight
+                let ink = bitmap.ink(in: CGRect(x: textX, y: top + 2, width: 120, height: rowHeight - 4), background: background)
+                XCTAssertGreaterThan(ink.count, 30, theme.name)
+                // Capitals only: as much room above them as below, within a device pixel or two.
+                let above = ink.box.minY - top, below = top + rowHeight - ink.box.maxY
+                XCTAssertEqual(above, below, accuracy: 3, "\(theme.name): the title is not centred (\(above) above, \(below) below)")
+            }
+            // The secondary text of the second row: right-aligned at the row's trailing inset, same middle.
+            let right = (CGFloat(theme.window.paddingH) + layout.trailingEdge) * 2
+            let sec = bitmap.ink(in: CGRect(x: right - 200, y: rowTop + rowHeight + 2, width: 200 + 4, height: rowHeight - 4),
+                                 background: background)
+            XCTAssertGreaterThan(sec.count, 20, theme.name)
+            XCTAssertEqual(sec.box.maxX, right, accuracy: 3, "\(theme.name): the secondary text ends at the trailing inset")
+            let above = sec.box.minY - (rowTop + rowHeight), below = rowTop + 2 * rowHeight - sec.box.maxY
+            XCTAssertEqual(above, below, accuracy: 3, "\(theme.name): the secondary text is not centred")
         }
     }
 }

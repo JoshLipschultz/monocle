@@ -26,7 +26,10 @@ final class LauncherControllerTests: XCTestCase {
         let c = rig.controller
         XCTAssertTrue(c.results.isEmpty)
         XCTAssertEqual(c.content.list.shownRowCount, 0)
-        XCTAssertFalse(c.content.placeholderLabel.isHidden)
+        // SPEC 19: the header says "Monocle" before anything is typed; the field is there, unseen.
+        XCTAssertEqual(c.headerName, LauncherController.idleTitle)
+        XCTAssertFalse(c.content.isFieldShown)
+        XCTAssertEqual(c.content.field.alphaValue, 0)
         XCTAssertEqual(c.content.placeholderText, "Search")
         let emptyHeight = c.content.frame.height
 
@@ -41,9 +44,10 @@ final class LauncherControllerTests: XCTestCase {
 
         c.type("slack")
         XCTAssertEqual(c.content.list.shownRowCount, 1, "the panel shrinks to the rows there are")
+        XCTAssertEqual(c.headerName, "Slack", "the header names the selected row")
         c.type("")
         XCTAssertEqual(c.content.frame.height, emptyHeight)
-        XCTAssertFalse(c.content.placeholderLabel.isHidden)
+        XCTAssertEqual(c.headerName, LauncherController.idleTitle)
     }
 
     func testPastedLineBreaksBecomeSpaces() {
@@ -68,7 +72,9 @@ final class LauncherControllerTests: XCTestCase {
         XCTAssertFalse(c.showsNoResults, "spaces are not a search")
         c.type("zzzzqq")
         XCTAssertTrue(c.showsNoResults)
-        XCTAssertEqual(c.content.list.shownRowCount, 1)
+        // SPEC 19: said in the header, with no rows.
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        XCTAssertEqual(c.headerName, LauncherController.noResultsTitle)
         XCTAssertNil(c.selectedItem)
         c.handle(.returnKey)
         c.handle(.commandDigit(1))
@@ -86,7 +92,8 @@ final class LauncherControllerTests: XCTestCase {
         XCTAssertEqual(c.mode, .actions)
         c.type("zzzzqq")
         XCTAssertTrue(c.showsNoResults)
-        XCTAssertEqual(c.content.list.shownRowCount, 1)
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        XCTAssertEqual(c.headerName, LauncherController.noResultsTitle)
         c.handle(.returnKey)
         XCTAssertEqual(rig.host.effects, [])
         c.handle(.escape)
@@ -135,9 +142,11 @@ final class LauncherControllerTests: XCTestCase {
         // The user stops on text that finds nothing: after the delay the line says so.
         c.type("zzzzqq")
         XCTAssertEqual(c.content.list.shownRowCount, 0)
+        XCTAssertNotEqual(c.headerName, LauncherController.noResultsTitle, "not said before the text has stood")
         timer.fire()
         XCTAssertTrue(c.isNoResultsLineShown)
-        XCTAssertEqual(c.content.list.shownRowCount, 1)
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        XCTAssertEqual(c.headerName, LauncherController.noResultsTitle)
         XCTAssertNil(c.selectedItem)
         c.handle(.returnKey)
         XCTAssertEqual(rig.host.effects, [], "the line cannot be acted on")
@@ -162,7 +171,7 @@ final class LauncherControllerTests: XCTestCase {
         c.handle(.tab)
         c.type("zzzzqq")
         XCTAssertTrue(c.isNoResultsLineShown)
-        XCTAssertEqual(c.content.list.shownRowCount, 1)
+        XCTAssertEqual(c.headerName, LauncherController.noResultsTitle)
     }
 
     /// The last row can also go without a keystroke: its item was deleted, or its provider was

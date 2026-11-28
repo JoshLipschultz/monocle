@@ -7,18 +7,23 @@ public struct RowModel: Equatable {
     /// Identity of what the row shows (item id or action id).
     public var key: String
     public var title: String
+    /// The secondary text (SPEC 19), drawn dimmed, trailing and right-aligned: a file's parent
+    /// folder name, an answer's expression, an engine's "Search …". Empty for most rows.
     public var subtitle: String
     /// "⌘1" ... "⌘9" for the first nine visible rows; "Tab ⇥" (`RowLayout.scopeHintText`) on a
-    /// row that Tab takes into a search scope.
+    /// row that Tab takes into a search scope. Drawn only when the theme shows shortcuts
+    /// (`Theme.List.showsShortcuts`, off by default); the chords work either way.
     public var hint: String
     public var icon: CGImage?
     public var iconIsTemplate: Bool
     /// The icon is a search engine's tile (`ItemIcon.tile`): a hairline is drawn round it, in the
     /// selection's or the background's terms, so its edge holds on a fill of its own colour.
     public var iconIsTile: Bool
+    /// The row can be browsed into (a folder): a chevron at its right end.
+    public var browsable: Bool
 
     public init(key: String, title: String, subtitle: String, hint: String, icon: CGImage?, iconIsTemplate: Bool = false,
-                iconIsTile: Bool = false) {
+                iconIsTile: Bool = false, browsable: Bool = false) {
         self.key = key
         self.title = title
         self.subtitle = subtitle
@@ -26,11 +31,12 @@ public struct RowModel: Equatable {
         self.icon = icon
         self.iconIsTemplate = iconIsTemplate
         self.iconIsTile = iconIsTile
+        self.browsable = browsable
     }
 
     public static func == (a: RowModel, b: RowModel) -> Bool {
         a.key == b.key && a.icon === b.icon && a.hint == b.hint && a.title == b.title && a.subtitle == b.subtitle
-            && a.iconIsTemplate == b.iconIsTemplate && a.iconIsTile == b.iconIsTile
+            && a.iconIsTemplate == b.iconIsTemplate && a.iconIsTile == b.iconIsTile && a.browsable == b.browsable
     }
 }
 
@@ -58,12 +64,85 @@ public struct ScrollAccumulator: Equatable, Sendable {
     }
 }
 
+/// A one-colour symbol drawn once per theme and scale as an alpha mask (the row chevron).
+struct SymbolMask {
+    var image: CGImage
+    /// Its size in points.
+    var size: CGSize
+
+    /// `name` at `pointSize` and `weight`, as a mask with the symbol's own bounds, at `scale`.
+    static func make(_ name: String, pointSize: CGFloat, weight: NSFont.Weight, scale: CGFloat) -> SymbolMask? {
+        let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight, scale: .medium)
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+        else { return nil }
+        let size = symbol.size
+        let w = Int((size.width * scale).rounded(.up)), h = Int((size.height * scale).rounded(.up))
+        guard w > 0, h > 0, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                                    | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        let gc = NSGraphicsContext(cgContext: ctx, flipped: false)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = gc
+        symbol.draw(in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)), from: .zero, operation: .sourceOver, fraction: 1)
+        NSGraphicsContext.restoreGraphicsState()
+        guard let image = ctx.makeImage() else { return nil }
+        return SymbolMask(image: image, size: CGSize(width: CGFloat(w) / scale, height: CGFloat(h) / scale))
+    }
+
+    /// Fills the mask with `color`, centred on `centre` (y-up context, points), on whole device pixels.
+    func draw(centredOn centre: CGPoint, color: CGColor, scale: CGFloat, in ctx: CGContext) {
+        let x = ((centre.x - size.width / 2) * scale).rounded() / scale
+        let y = ((centre.y - size.height / 2) * scale).rounded() / scale
+        let rect = CGRect(x: x, y: y, width: size.width, height: size.height)
+        ctx.saveGState()
+        ctx.clip(to: rect, mask: image)
+        ctx.setFillColor(color)
+        ctx.fill(rect)
+        ctx.restoreGState()
+    }
+}
+
+/// One line of text set with Core Text, measured once and drawn where it fits.
+struct TextLine {
+    var line: CTLine
+    var width: CGFloat
+    let attributes: [NSAttributedString.Key: Any]
+
+    init(_ s: String, font: NSFont, color: CGColor) {
+        attributes = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font as CTFont,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
+        ]
+        line = CTLineCreateWithAttributedString(NSAttributedString(string: s, attributes: attributes))
+        width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+    }
+
+    /// Cut to `maxWidth` with an ellipsis (at the end or in the middle) if it is wider.
+    mutating func fit(_ maxWidth: CGFloat, _ truncation: CTLineTruncationType) {
+        guard width > maxWidth else { return }
+        let ellipsis = CTLineCreateWithAttributedString(NSAttributedString(string: "\u{2026}", attributes: attributes))
+        if let cut = CTLineCreateTruncatedLine(line, Double(max(0, maxWidth)), truncation, ellipsis) {
+            line = cut
+            width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        }
+    }
+
+    /// Draws with the baseline at `baseline` (y-up context) and the left edge at `x`.
+    func draw(x: CGFloat, baseline: CGFloat, in ctx: CGContext) {
+        ctx.textPosition = CGPoint(x: x, y: baseline)
+        CTLineDraw(line, ctx)
+    }
+}
+
 /// One visible row: a CALayer whose contents are drawn with Core Text.
 final class RowLayer: CALayer {
     var model: RowModel?
     var isSelectedRow = false
     var rowStyle: ThemeStyle?
     var rowLayout: RowLayout?
+    /// The chevron of a browsable row, made once per theme and scale by the list.
+    var chevron: SymbolMask?
     /// Times `draw(in:)` ran, for tests.
     var drawCount = 0
 
@@ -92,42 +171,22 @@ final class RowLayer: CALayer {
         CGRect(x: r.minX, y: bounds.height - r.maxY, width: r.width, height: r.height)
     }
 
-    /// Draws one line with its baseline on `baseline` (row-local, y down).
-    /// Font smoothing is left at the context default: that is what an
-    /// NSTextFieldCell drawing into the same context produces, pixel for pixel
-    /// (the prototype turned smoothing off and its text came out a quarter thinner).
-    private func drawLine(_ s: String, _ t: ThemeStyle.Text, in rect: CGRect, baseline: CGFloat, rightAligned: Bool,
-                          truncation: CTLineTruncationType, ctx: CGContext) {
-        guard !s.isEmpty else { return }
-        let color = isSelectedRow ? t.selectedColor : t.color
-        let attrs: [NSAttributedString.Key: Any] = [
-            NSAttributedString.Key(kCTFontAttributeName as String): t.font as CTFont,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
-        ]
-        var line = CTLineCreateWithAttributedString(NSAttributedString(string: s, attributes: attrs))
-        var width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-        if width > rect.width {
-            let ellipsis = CTLineCreateWithAttributedString(NSAttributedString(string: "\u{2026}", attributes: attrs))
-            if let cut = CTLineCreateTruncatedLine(line, Double(rect.width), truncation, ellipsis) {
-                line = cut
-                width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-            }
-        }
-        ctx.textPosition = CGPoint(x: rightAligned ? rect.maxX - width : rect.minX, y: bounds.height - baseline)
-        CTLineDraw(line, ctx)
-    }
-
+    /// Font smoothing is left at the context default: that is what an NSTextFieldCell drawing
+    /// into the same context produces, pixel for pixel (the prototype turned smoothing off and its
+    /// text came out a quarter thinner).
     override func draw(in ctx: CGContext) {
         drawCount += 1
         guard let model, let style = rowStyle, let layout = rowLayout else { return }
+        let sel = isSelectedRow
         let iconRect = up(layout.icon)
         if let icon = model.icon {
             ctx.interpolationQuality = .high
             if model.iconIsTemplate {
-                // A symbol: its alpha is the shape, the colour is the title's.
+                // A symbol: its alpha is the shape; secondary strength, so a line glyph does not
+                // outweigh an application icon (R6, DESIGN 2.3).
                 ctx.saveGState()
                 ctx.clip(to: iconRect, mask: icon)
-                ctx.setFillColor(isSelectedRow ? style.title.selectedColor : style.title.color)
+                ctx.setFillColor(sel ? style.title.selectedColor : style.subtitle.color)
                 ctx.fill(iconRect)
                 ctx.restoreGState()
             } else {
@@ -135,28 +194,40 @@ final class RowLayer: CALayer {
                 if model.iconIsTile {
                     let tile = TileDrawing.rowTileRect(in: iconRect)
                     TileDrawing.drawEdge(in: tile.rect, radius: tile.radius,
-                                         color: TileDrawing.edgeColor(selected: isSelectedRow, dark: style.theme.isDark), ctx: ctx)
+                                         color: TileDrawing.edgeColor(selected: sel, dark: style.theme.isDark), ctx: ctx)
                 }
             }
         } else if let placeholder = style.iconPlaceholder {
             ctx.draw(placeholder, in: iconRect)
         }
-        // A row that Tab takes into a search scope has the wider "Tab ⇥" in its hint column.
-        let scoped = model.hint == RowLayout.scopeHintText
-        var titleRect = layout.title, subtitleRect = layout.subtitle
-        if scoped {
-            titleRect.size.width = layout.scopeTextWidth
-            subtitleRect.size.width = layout.scopeTextWidth
+
+        // Trailing content, right to left: chevron, hint, secondary text. The title takes the rest.
+        let y = bounds.height
+        var right = layout.trailingEdge
+        if model.browsable, let chevron {
+            chevron.draw(centredOn: CGPoint(x: right - chevron.size.width / 2, y: y / 2),
+                         color: sel ? style.title.selectedColor : style.subtitle.color, scale: contentsScale, in: ctx)
+            right -= chevron.size.width + RowLayout.chevronGap
         }
-        // A row with nothing to say on the second line has its title in the middle, not above a gap.
-        drawLine(model.title, style.title, in: titleRect,
-                 baseline: model.subtitle.isEmpty ? layout.soloTitleBaseline : layout.titleBaseline, rightAligned: false,
-                 truncation: .end, ctx: ctx)
-        // A path subtitle keeps both ends: the folder and the name.
-        drawLine(model.subtitle, style.subtitle, in: subtitleRect, baseline: layout.subtitleBaseline,
-                 rightAligned: false, truncation: .middle, ctx: ctx)
-        drawLine(model.hint, style.shortcut, in: scoped ? layout.scopeHint : layout.hint, baseline: layout.hintBaseline, rightAligned: true,
-                 truncation: .end, ctx: ctx)
+        if style.theme.list.showsShortcuts, !model.hint.isEmpty {
+            let hint = TextLine(model.hint, font: style.shortcut.font, color: sel ? style.shortcut.selectedColor : style.shortcut.color)
+            hint.draw(x: right - hint.width, baseline: y - layout.hintBaseline, in: ctx)
+            right -= hint.width + RowLayout.textToHintGap
+        }
+        var title = TextLine(model.title, font: style.title.font, color: sel ? style.title.selectedColor : style.title.color)
+        let titleX = layout.title.minX
+        var titleMax = right - titleX
+        if !model.subtitle.isEmpty {
+            // The secondary text gives way to the title, down to a minimum, and keeps both ends.
+            var secondary = TextLine(model.subtitle, font: style.subtitle.font,
+                                     color: sel ? style.subtitle.selectedColor : style.subtitle.color)
+            let room = max(RowLayout.minimumSecondaryWidth, right - titleX - title.width - RowLayout.titleToTrailingGap)
+            secondary.fit(room, .middle)
+            secondary.draw(x: right - secondary.width, baseline: y - layout.secondaryBaseline, in: ctx)
+            titleMax = right - secondary.width - RowLayout.titleToTrailingGap - titleX
+        }
+        title.fit(titleMax, .end)
+        title.draw(x: titleX, baseline: y - layout.titleBaseline, in: ctx)
     }
 }
 
@@ -167,6 +238,8 @@ final class RowLayer: CALayer {
 @MainActor
 public final class ResultListView: NSView {
     private var slots: [RowLayer] = []
+    /// The thin inset lines between rows (SPEC 19), one under each slot but the last.
+    private var separators: [CALayer] = []
     private let indicatorLayer = CALayer()
     private var rows: [RowModel] = []
     private var selectedSlot: Int?
@@ -176,9 +249,17 @@ public final class ResultListView: NSView {
     private var indicator: (start: Double, length: Double)?
     private var pressedSlot: Int?
     private var scrollAccumulator = ScrollAccumulator()
+    private var chevron: SymbolMask?
+    private var hoverArea: NSTrackingArea?
+    /// Where the pointer last was, in window coordinates: only a real move selects a row.
+    private var lastPointer: NSPoint?
 
     /// Mouse-up over the row that took the mouse-down. The argument is the visible slot.
     public var onClick: ((Int) -> Void)?
+    /// The pointer moved onto a row (R9, DESIGN 2.4: hover moves the selection, as in
+    /// Spotlight). Only a real mouse move counts: a scroll or a keystroke that changes the row
+    /// under a still pointer does not. The argument is the visible slot.
+    public var onHover: ((Int) -> Void)?
     /// Wheel or trackpad: rows to scroll by (positive = later results).
     public var onScroll: ((Int) -> Void)?
 
@@ -204,6 +285,10 @@ public final class ResultListView: NSView {
     public var drawCount: Int { slots.reduce(0) { $0 + $1.drawCount } }
     public var isIndicatorVisible: Bool { !indicatorLayer.isHidden }
     public var indicatorFrame: CGRect { indicatorLayer.frame }
+    /// The separators drawn, as the slot each one is under, for tests.
+    public var shownSeparators: [Int] { separators.indices.filter { !separators[$0].isHidden } }
+    /// The secondary text and chevron of each row as drawn, for tests.
+    public var shownDetails: [(subtitle: String, browsable: Bool)] { rows.map { ($0.subtitle, $0.browsable) } }
 
     public func setVisibleRows(_ n: Int) {
         let n = max(1, n)
@@ -213,9 +298,20 @@ public final class ResultListView: NSView {
             l.isHidden = true
             l.rowStyle = style
             l.rowLayout = layout
+            l.chevron = chevron
             l.contentsScale = scale
             layer?.addSublayer(l)
             slots.append(l)
+        }
+        while separators.count > n { separators.removeLast().removeFromSuperlayer() }
+        while separators.count < n {
+            let s = CALayer()
+            s.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "backgroundColor": NSNull()]
+            s.isHidden = true
+            s.zPosition = 0.5
+            s.backgroundColor = style?.separator
+            layer?.addSublayer(s)
+            separators.append(s)
         }
         place()
     }
@@ -224,12 +320,15 @@ public final class ResultListView: NSView {
         self.style = style
         self.layout = layout
         self.scale = scale
+        chevron = SymbolMask.make("chevron.right", pointSize: RowLayout.chevronPointSize, weight: .semibold, scale: scale)
         for l in slots {
             l.rowStyle = style
             l.rowLayout = layout
+            l.chevron = chevron
             l.contentsScale = scale
             l.setSelected(l.isSelectedRow)
         }
+        for s in separators { s.backgroundColor = style.separator }
         indicatorLayer.backgroundColor = style.indicator
         indicatorLayer.cornerRadius = CGFloat(style.theme.list.indicatorWidth) / 2
         place()
@@ -247,7 +346,22 @@ public final class ResultListView: NSView {
         for (i, l) in slots.enumerated() {
             l.frame = CGRect(x: 0, y: h - CGFloat(i + 1) * layout.height, width: w, height: layout.height)
         }
+        // A hairline (0.5 pt) on the boundary under each slot, on whole device pixels.
+        let line = 0.5
+        for (i, s) in separators.enumerated() {
+            let y = ((h - CGFloat(i + 1) * layout.height - line / 2) * scale).rounded() / scale
+            s.frame = CGRect(x: layout.separatorStart, y: y, width: max(0, layout.separatorEnd - layout.separatorStart), height: line)
+        }
+        placeSeparators()
         placeIndicator()
+    }
+
+    /// Between rows, but not on either side of the selected row and not after the last row (README "Separators").
+    private func placeSeparators() {
+        for (i, s) in separators.enumerated() {
+            let shown = i + 1 < rows.count && i != selectedSlot && i + 1 != selectedSlot
+            if s.isHidden == shown { s.isHidden = !shown }
+        }
     }
 
     private func placeIndicator() {
@@ -286,6 +400,7 @@ public final class ResultListView: NSView {
                 l.model = nil
             }
         }
+        placeSeparators()
         placeIndicator()
     }
 
@@ -303,6 +418,28 @@ public final class ResultListView: NSView {
     }
 
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        let location = event.locationInWindow
+        defer { lastPointer = location }
+        // The first event after the panel appears only says where the pointer is.
+        guard let last = lastPointer, last != location,
+              let slot = slot(at: convert(location, from: nil)), slot != selectedSlot else { return }
+        onHover?(slot)
+    }
+
+    public override func mouseExited(with event: NSEvent) { lastPointer = nil }
+
+    /// The panel was hidden: the next move is again only where the pointer is.
+    public func forgetPointer() { lastPointer = nil }
 
     public override func mouseDown(with event: NSEvent) {
         pressedSlot = slot(at: convert(event.locationInWindow, from: nil))

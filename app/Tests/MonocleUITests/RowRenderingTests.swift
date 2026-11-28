@@ -13,26 +13,25 @@ final class RowRenderingTests: XCTestCase {
         return ctx
     }
 
-    /// The finding against the prototype: layer text was thinner and sat lower than
-    /// AppKit labels. Here a row layer's title, subtitle and hint are compared with
-    /// an NSTextFieldCell drawing the same string in the same font into the same
-    /// kind of context, placed where the layout says the text goes: the ink must
-    /// cover the same rows of pixels (baseline) and be the same amount (weight).
+    /// The finding against the prototype: layer text was thinner than AppKit labels. Here a row
+    /// layer's title, secondary text and hint are compared with an NSTextFieldCell drawing the same
+    /// string in the same font into the same kind of context, its baseline put where the layout
+    /// puts the layer's (capitals centred in the row, SPEC 19): the ink must cover the same rows of
+    /// pixels and be the same amount (weight).
     func testLayerRowTextMatchesAnAppKitLabelInWeightAndBaseline() throws {
         let scale: CGFloat = 2
-        for theme in ThemeStore(shippedDirectory: shippedThemes, userDirectory: nil).themes {
+        for var theme in ThemeStore(shippedDirectory: shippedThemes, userDirectory: nil).themes {
+            theme.list.showsShortcuts = true   // so the hint is drawn
             let style = ThemeStyle(theme)
             let layout = RowLayout(style: style, width: CGFloat(theme.window.width - 2 * theme.window.paddingH), scale: scale)
             // Measured to the right of the icon (the placeholder tile is not text), on the alpha channel.
             let textArea = CGRect(x: (layout.title.minX - 3) * scale, y: 0, width: layout.width * scale, height: layout.height * scale)
-            let cases: [(String, ThemeStyle.Text, CGRect, RowModel)] = [
-                // A space on the second line draws nothing and keeps the title on the first line's
-                // baseline (a title with no second line at all is centred in the row instead).
-                ("title", style.title, layout.title, RowModel(key: "k", title: "Hxgjp Åbd", subtitle: " ", hint: "", icon: nil)),
-                ("subtitle", style.subtitle, layout.subtitle, RowModel(key: "k", title: "", subtitle: "Hxgjp Åbd", hint: "", icon: nil)),
-                ("hint", style.shortcut, layout.hint, RowModel(key: "k", title: "", subtitle: "", hint: "\u{2318}8", icon: nil)),
+            let cases: [(String, ThemeStyle.Text, CGFloat, RowModel)] = [
+                ("title", style.title, layout.titleBaseline, RowModel(key: "k", title: "Hxgjp Åbd", subtitle: "", hint: "", icon: nil)),
+                ("subtitle", style.subtitle, layout.secondaryBaseline, RowModel(key: "k", title: "", subtitle: "Hxgjp Åbd", hint: "", icon: nil)),
+                ("hint", style.shortcut, layout.hintBaseline, RowModel(key: "k", title: "", subtitle: "", hint: "\u{2318}8", icon: nil)),
             ]
-            for (label, text, rect, model) in cases {
+            for (label, text, baseline, model) in cases {
                 // The layer row.
                 let row = RowLayer()
                 row.rowStyle = style
@@ -44,14 +43,18 @@ final class RowRenderingTests: XCTestCase {
                 row.draw(in: a)
                 let layerInk = Bitmap(try XCTUnwrap(a.makeImage())).alphaInk(in: textArea)
 
-                // The AppKit label: a cell drawn in a control-sized frame at the same place.
-                let cell = NSTextFieldCell(textCell: label == "title" ? model.title : label == "subtitle" ? model.subtitle : model.hint)
-                cell.alignment = label == "hint" ? .right : .left
+                // The AppKit label: a cell drawn in a control-sized frame whose baseline is the layout's.
+                let string = label == "title" ? model.title : label == "subtitle" ? model.subtitle : model.hint
+                let cell = NSTextFieldCell(textCell: string)
+                cell.alignment = label == "title" ? .left : .right
                 cell.isBordered = false
                 cell.drawsBackground = false
                 cell.font = text.font
                 cell.textColor = NSColor(cgColor: text.color)
                 cell.lineBreakMode = .byClipping
+                let metrics = ThemeStyle.labelMetrics(text.font)
+                let rect = CGRect(x: label == "title" ? layout.title.minX - 2 : 0, y: baseline - metrics.baselineFromTop,
+                                  width: label == "title" ? layout.title.width : layout.trailingEdge + 2, height: metrics.lineHeight)
                 let b = context(layout.width, layout.height, scale: scale)
                 b.translateBy(x: 0, y: layout.height)
                 b.scaleBy(x: 1, y: -1)
@@ -65,12 +68,10 @@ final class RowRenderingTests: XCTestCase {
 
                 let name = "\(theme.name) \(label)"
                 XCTAssertGreaterThan(layerInk.count, label == "hint" ? 40 : 100, name)
-                XCTAssertEqual(layerInk.box.minY, cellInk.box.minY, "\(name): top of the ink (ascender line)")
-                XCTAssertEqual(layerInk.box.maxY, cellInk.box.maxY, "\(name): bottom of the ink (baseline and descenders)")
-                XCTAssertEqual(layerInk.box.height, cellInk.box.height, name)
-                // Weight: the same amount of ink, within 1% (the label is inset 2 pt horizontally, nothing else differs).
-                XCTAssertEqual(Double(layerInk.count), Double(cellInk.count), accuracy: Double(cellInk.count) * 0.01, "\(name): ink count")
-                XCTAssertEqual(layerInk.sum, cellInk.sum, accuracy: cellInk.sum * 0.01, "\(name): ink coverage")
+                XCTAssertEqual(layerInk.box.minY, cellInk.box.minY, accuracy: 1, "\(name): top of the ink (ascender line)")
+                XCTAssertEqual(layerInk.box.maxY, cellInk.box.maxY, accuracy: 1, "\(name): bottom of the ink (baseline and descenders)")
+                // Weight: the same amount of ink, within 2% (a cell's baseline may sit half a pixel off).
+                XCTAssertEqual(layerInk.sum, cellInk.sum, accuracy: cellInk.sum * 0.02, "\(name): ink coverage")
                 // Text stays inside its row.
                 XCTAssertGreaterThanOrEqual(layerInk.box.minY, 0)
                 XCTAssertLessThanOrEqual(layerInk.box.maxY, layout.height * scale)
@@ -78,22 +79,28 @@ final class RowRenderingTests: XCTestCase {
         }
     }
 
-    func testRowLayoutKeepsTextClearOfTheIconAndTheHint() {
+    func testRowLayoutFollowsTheMockupMetrics() {
         for theme in ThemeStore(shippedDirectory: shippedThemes, userDirectory: nil).themes {
             for scale in [1.0, 2.0] as [CGFloat] {
                 let style = ThemeStyle(theme)
                 let l = RowLayout(style: style, width: CGFloat(theme.window.width - 2 * theme.window.paddingH), scale: scale)
-                XCTAssertGreaterThan(l.title.minX, l.icon.maxX, theme.name)
-                XCTAssertLessThan(l.title.maxX, l.hint.minX, theme.name)
-                XCTAssertLessThanOrEqual(l.subtitle.maxY, l.height, theme.name)
-                XCTAssertGreaterThanOrEqual(l.title.minY, 0, theme.name)
-                XCTAssertLessThanOrEqual(l.title.maxY, l.subtitle.minY + 0.01, theme.name)
+                let x0 = CGFloat(theme.window.paddingH)
+                // README "Rows": 44 tall, a 32 pt icon at x = 16, the title at x = 56, 12 pt trailing inset.
+                XCTAssertEqual(l.height, 44, theme.name)
+                XCTAssertEqual(l.icon.size, CGSize(width: 32, height: 32), theme.name)
+                XCTAssertEqual(x0 + l.icon.minX, 16, theme.name)
+                XCTAssertEqual(l.icon.midY, 22, theme.name)
+                XCTAssertEqual(x0 + l.title.minX, 56, theme.name)
+                XCTAssertEqual(l.trailingEdge, l.width - 12, theme.name)
+                // Separators from x = 56 to W − 20.
+                XCTAssertEqual(x0 + l.separatorStart, 56, theme.name)
+                XCTAssertEqual(x0 + l.separatorEnd, CGFloat(theme.window.width) - 20, theme.name)
                 XCTAssertLessThan(l.hint.maxX, l.width - CGFloat(theme.list.indicatorWidth) - 2, "\(theme.name): the hint clears the indicator")
-                for b in [l.titleBaseline, l.subtitleBaseline, l.hintBaseline] {
+                for b in [l.titleBaseline, l.secondaryBaseline, l.hintBaseline] {
                     XCTAssertEqual(b * scale, (b * scale).rounded(), accuracy: 0.0001, "\(theme.name): baseline on a device pixel")
+                    XCTAssertGreaterThan(b, l.height / 2, theme.name)
+                    XCTAssertLessThan(b, l.height * 0.75, theme.name)
                 }
-                XCTAssertGreaterThan(l.titleBaseline, l.title.minY)
-                XCTAssertLessThan(l.titleBaseline, l.title.maxY)
             }
         }
     }

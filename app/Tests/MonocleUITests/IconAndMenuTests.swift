@@ -102,32 +102,32 @@ final class StatusMenuAndHotkeyTests: XCTestCase {
         let menu = NSMenu()
         controller.populate(menu)
         let titles = menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
-        // Commands first; a problem is one disabled line under Show Launcher; nothing about
-        // press counts. The timing summary shares Rescan Now's place while Option is held.
-        XCTAssertEqual(titles, ["Show Launcher", "visibleRowCount: 400 is outside 3...20; using 20", "-", "Theme", "Settings…",
-                                "Rescan Apps and Files", "Show Timing Summary", "-", "Clear Clipboard History", "-",
-                                "About Monocle", "Quit Monocle"])
-        XCTAssertTrue(menu.items[0].isEnabled)
-        XCTAssertEqual(menu.items[0].keyEquivalent, " ")
-        XCTAssertEqual(menu.items[0].keyEquivalentModifierMask, [.option])
-        XCTAssertFalse(menu.items[1].isEnabled)
-        XCTAssertFalse(menu.items[5].isAlternate)
-        XCTAssertTrue(menu.items[6].isAlternate)
-        XCTAssertEqual(menu.items[6].keyEquivalentModifierMask, [.option])
-        XCTAssertEqual(menu.items[11].keyEquivalent, "q")
-        XCTAssertEqual(menu.items[11].keyEquivalentModifierMask, [.command])
-        let themes = menu.items[3].submenu!
+        // P12, the order of Apple's status menus: About first, Quit last; a problem is one disabled
+        // line under Show Launcher; nothing about press counts. The timing summary shares Rescan's
+        // place while Option is held.
+        XCTAssertEqual(titles, ["About Monocle", "-", "Show Launcher", "visibleRowCount: 400 is outside 3...20; using 20", "-",
+                                "Clear Clipboard History", "-", "Theme", "Settings…", "Rescan Apps and Files", "Show Timing Summary",
+                                "-", "Quit Monocle"])
+        func item(_ title: String) -> NSMenuItem { menu.items.first { $0.title == title }! }
+        XCTAssertTrue(item("Show Launcher").isEnabled)
+        XCTAssertEqual(item("Show Launcher").keyEquivalent, " ")
+        XCTAssertEqual(item("Show Launcher").keyEquivalentModifierMask, [.option])
+        XCTAssertFalse(menu.items[3].isEnabled)
+        XCTAssertFalse(item("Rescan Apps and Files").isAlternate)
+        XCTAssertTrue(item("Show Timing Summary").isAlternate)
+        XCTAssertEqual(item("Show Timing Summary").keyEquivalentModifierMask, [.option])
+        XCTAssertEqual(item("Settings…").keyEquivalent, ",")
+        XCTAssertEqual(item("Quit Monocle").keyEquivalent, "q")
+        XCTAssertEqual(item("Quit Monocle").keyEquivalentModifierMask, [.command])
+        let themes = item("Theme").submenu!
         XCTAssertEqual(themes.items.map(\.title), ["Claude Dark", "Claude Light", "Monocle"])
         XCTAssertEqual(themes.items.map(\.state), [.off, .on, .off])
 
         func press(_ item: NSMenuItem) { _ = (item.target as? NSObject)?.perform(item.action, with: item) }
         press(themes.items[2])
-        press(menu.items[4])
-        press(menu.items[5])
-        press(menu.items[6])
-        press(menu.items[8])
-        press(menu.items[10])
-        press(menu.items[11])
+        for title in ["Settings…", "Rescan Apps and Files", "Show Timing Summary", "Clear Clipboard History", "About Monocle", "Quit Monocle"] {
+            press(item(title))
+        }
         XCTAssertEqual(log, ["theme Monocle", "settings", "reindex", "timing", "module 0", "about", "quit"])
 
         // Rebuilt on every open, never duplicated.

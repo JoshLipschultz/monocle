@@ -380,17 +380,17 @@ final class InterfaceReviewUITests: XCTestCase {
         let menu = NSMenu()
         controller.populate(menu)
         let titles = menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
-        XCTAssertEqual(titles, ["Show Launcher", "-", "Theme", "Settings…", "Index & Keywords…",
-                                "Rescan Apps and Files", "Show Timing Summary", "-", "Clipboard History", "Clear Clipboard History", "Learning",
-                                "-", "About Monocle", "Quit Monocle"])
-        XCTAssertEqual(menu.items[0].keyEquivalent, "", "no shortcut is active: none is shown")
-        XCTAssertEqual(menu.items[8...10].map(\.state), [.on, .off, .off])
-        XCTAssertEqual(menu.items[3].keyEquivalent, ",")
+        XCTAssertEqual(titles, ["About Monocle", "-", "Show Launcher", "-", "Clipboard History", "Clear Clipboard History", "Learning",
+                                "-", "Theme", "Settings…", "Index & Keywords…", "Rescan Apps and Files", "Show Timing Summary",
+                                "-", "Quit Monocle"])
+        XCTAssertEqual(menu.items[2].keyEquivalent, "", "no shortcut is active: none is shown")
+        XCTAssertEqual(menu.items[4...6].map(\.state), [.on, .off, .off])
+        XCTAssertEqual(menu.items[9].keyEquivalent, ",")
         // Index & Keywords… shows Option-Command-I beside it, the chord the panel also takes.
-        XCTAssertEqual(menu.items[4].keyEquivalent, "i")
-        XCTAssertEqual(menu.items[4].keyEquivalentModifierMask, [.option, .command])
+        XCTAssertEqual(menu.items[10].keyEquivalent, "i")
+        XCTAssertEqual(menu.items[10].keyEquivalentModifierMask, [.option, .command])
         func press(_ item: NSMenuItem) { _ = (item.target as? NSObject)?.perform(item.action, with: item) }
-        press(menu.items[3]); press(menu.items[4])
+        press(menu.items[9]); press(menu.items[10])
         XCTAssertEqual(log, ["settings", "index"])
     }
 }

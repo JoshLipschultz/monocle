@@ -88,9 +88,10 @@ final class ReviewCorrectnessUITests: XCTestCase {
         let previous = rig.icons.onUpdate
         rig.icons.onUpdate = { updates += 1; previous?() }
         c.type("sa")
-        XCTAssertEqual(rig.icons.pendingCount, 9, "one request per visible row, nothing rendered on the keystroke")
+        // Nine rows and the header's larger icon of the selected row (SPEC 19).
+        XCTAssertEqual(rig.icons.pendingCount, 10, "one request per visible row and the header, nothing rendered on the keystroke")
         for _ in 0..<400 where rig.icons.pendingCount > 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
-        XCTAssertEqual(rig.icons.cachedCount, 9)
+        XCTAssertEqual(rig.icons.cachedCount, 10)
         print("REVIEW icons: \(updates) separate redraws for the 9 icons of one keystroke")
         for _ in 0..<100 where updates == 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertEqual(updates, 1, "the nine icons of one keystroke are one request and one redraw")

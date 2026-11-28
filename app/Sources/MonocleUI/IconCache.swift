@@ -36,6 +36,8 @@ public final class IconCache {
     private var missFlushScheduled = false
     private var updateScheduled = false
     public private(set) var pixelSize: Int
+    /// The header's larger icon (SPEC 19: 40 pt), cached beside the row size; 0 until set.
+    public private(set) var headerPixelSize = 0
     /// Called on the main actor after icons have landed: once per turn of the
     /// main queue however many arrived, so one keystroke's icons cost one redraw.
     public var onUpdate: (() -> Void)?
@@ -63,6 +65,28 @@ public final class IconCache {
         prewarm(known)
     }
 
+    /// The header icon size changed (theme or display scale). Header bitmaps at other sizes go.
+    public func setHeaderPixelSize(_ px: Int) {
+        guard px != headerPixelSize, px >= 0 else { return }
+        let old = headerPixelSize
+        headerPixelSize = px
+        guard old != pixelSize else { return }
+        for key in cache.keys where key.px == old { cache[key] = nil }
+        insertionOrder.removeAll { $0.px == old }
+    }
+
+    /// The icon at the header's size, cached, or nil. Like `image(for:)` it never renders: a miss is
+    /// queued, and meanwhile the row-size bitmap is returned when there is one (scaled up for a
+    /// frame rather than an empty header).
+    public func headerImage(for icon: ItemIcon) -> CGImage? {
+        if case .none = icon { return nil }
+        guard headerPixelSize > 0, headerPixelSize != pixelSize else { return image(for: icon) }
+        let key = Key(icon: icon, px: headerPixelSize)
+        if let hit = cache[key] { return hit }
+        queueMiss(key)
+        return cache[Key(icon: icon, px: pixelSize)]
+    }
+
     /// Cached bitmap or nil. Never renders; a miss is noted at once (it counts
     /// in `pendingCount`) and all the misses of one pass over the visible rows
     /// go to the render queue as ONE request on the next turn of the main queue.
@@ -70,6 +94,11 @@ public final class IconCache {
         if case .none = icon { return nil }
         let key = Key(icon: icon, px: pixelSize)
         if let hit = cache[key] { return hit }
+        queueMiss(key)
+        return nil
+    }
+
+    private func queueMiss(_ key: Key) {
         if !failed.contains(key), inFlight.insert(key).inserted {
             queuedMisses.append(key)
             if !missFlushScheduled {
@@ -77,7 +106,18 @@ public final class IconCache {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self.flushMisses() } }
             }
         }
-        return nil
+    }
+
+    /// Render these at the header's size now, in the background.
+    public func prewarmHeader(_ icons: [ItemIcon]) {
+        guard headerPixelSize > 0 else { return }
+        var keys: [Key] = []
+        for icon in icons {
+            if case .none = icon { continue }
+            let key = Key(icon: icon, px: headerPixelSize)
+            if cache[key] == nil && !failed.contains(key) { keys.append(key) }
+        }
+        request(keys)
     }
 
     /// Whether the icon's bitmap is a mask to be filled with the row's text colour: every
@@ -140,7 +180,7 @@ public final class IconCache {
         for (icon, px, image, monochrome) in batch.results {
             let key = Key(icon: icon, px: px)
             inFlight.remove(key)
-            guard px == pixelSize else { continue }  // rendered for a size that is no longer shown
+            guard px == pixelSize || px == headerPixelSize else { continue }  // rendered for a size that is no longer shown
             if let image {
                 cache[key] = image
                 if monochrome { monochromeGlyphs.insert(icon) }
@@ -244,10 +284,10 @@ public final class IconCache {
             guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
                 .withSymbolConfiguration(config) else { return nil }
             image = symbol
+            // Centred at its own size, never fitted (R5): every symbol at the same point size.
             let s = symbol.size
-            let fit = min(1, CGFloat(px) * 0.8 / max(s.width, s.height, 1))
-            target = CGRect(x: (CGFloat(px) - s.width * fit) / 2, y: (CGFloat(px) - s.height * fit) / 2,
-                            width: s.width * fit, height: s.height * fit)
+            target = CGRect(x: ((CGFloat(px) - s.width) / 2).rounded(), y: ((CGFloat(px) - s.height) / 2).rounded(),
+                            width: s.width, height: s.height)
         }
         let gc = NSGraphicsContext(cgContext: ctx, flipped: false)
         NSGraphicsContext.saveGraphicsState()

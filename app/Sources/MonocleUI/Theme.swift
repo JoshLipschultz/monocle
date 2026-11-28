@@ -60,10 +60,31 @@ public struct Theme: Codable, Sendable, Equatable {
         public var subtitle: TextStyle
         public var shortcut: TextStyle
     }
-    /// The position indicator shown when there are more results than visible rows.
+    /// The position indicator shown when there are more results than visible rows, the thin
+    /// separators between rows, and whether the Command-digit hints are drawn (SPEC 19: off).
     public struct List: Codable, Sendable, Equatable {
         public var indicatorColor: String
         public var indicatorWidth: Double
+        /// The 0.5 pt lines between rows and under the header (SPEC 19).
+        public var separatorColor: String
+        /// Draw "⌘1" … "⌘9" (and "Tab ⇥", "↩") at the right of the rows. Off by default: the
+        /// chords work either way (SPEC 19).
+        public var showsShortcuts: Bool
+    }
+    /// The LaunchBar-style header (SPEC 19): the selected item's large icon and name, with the
+    /// typed text right-aligned in small capitals. In the text modes the band holds the field
+    /// instead, in `search.font` at `search.fontSize`, so the list never moves.
+    public struct Header: Codable, Sendable, Equatable {
+        /// The band's height; the field box fills it in the text modes.
+        public var height: Double
+        public var iconSize: Double
+        /// The item's name ("Chess").
+        public var font: String
+        /// The placeholder name ("Monocle", "No Results").
+        public var placeholderFont: String
+        public var size: Double
+        /// The typed text, in small capitals.
+        public var typedSize: Double
     }
 
     public var name: String
@@ -74,6 +95,7 @@ public struct Theme: Codable, Sendable, Equatable {
     public var search: Search
     public var row: Row
     public var list: List
+    public var header: Header
 
     public var slug: String { name.lowercased().replacingOccurrences(of: " ", with: "-") }
     public var isDark: Bool { appearance.lowercased() == "dark" }
@@ -81,20 +103,22 @@ public struct Theme: Codable, Sendable, Equatable {
 
     public static let materialNames = ["hudwindow", "popover", "menu", "sidebar", "underwindowbackground", "headerview", "glass"]
 
-    /// Used when no theme file can be read, and as the source of defaults for missing keys. Claude Dark's values.
+    /// Used when no theme file can be read, and as the source of defaults for missing keys.
+    /// Claude Dark's values, with the SPEC 19 metrics (design/launchbar-mockups/README.md).
     public static let fallback = Theme(
         name: "Claude Dark", appearance: "dark", material: nil,
-        window: .init(background: "#262624FF", borderColor: "#FAF9F514", borderWidth: 1, cornerRadius: 16,
-                      width: 700, paddingH: 10, paddingV: 10),
+        window: .init(background: "#262624FF", borderColor: "#FAF9F514", borderWidth: 0.5, cornerRadius: 16,
+                      width: 680, paddingH: 8, paddingV: 8),
         search: .init(background: "#30302EFF", text: "#FAF9F5FF", placeholder: "#B0AEA5FF", selection: "#D9775766",
-                      caret: "#D97757FF", font: "System Light", fontSize: 28, cornerRadius: 8,
+                      caret: "#D97757FF", font: "System", fontSize: 22, cornerRadius: 8,
                       paddingH: 12, paddingV: 8, spacing: 8),
-        row: .init(height: 52, cornerRadius: 8, paddingH: 8, iconSize: 40, iconPadding: 10, textSpacing: 1,
+        row: .init(height: 44, cornerRadius: 8, paddingH: 8, iconSize: 32, iconPadding: 8, textSpacing: 1,
                    selectedBackground: "#D97757FF", iconPlaceholder: "#FAF9F51F",
-                   title: .init(font: "System", size: 18, color: "#F0EEE6FF", selectedColor: "#141413FF"),
-                   subtitle: .init(font: "System", size: 12, color: "#B0AEA5FF", selectedColor: "#141413E0"),
-                   shortcut: .init(font: "System", size: 14, color: "#FAF9F580", selectedColor: "#141413FF")),
-        list: .init(indicatorColor: "#B0AEA599", indicatorWidth: 3))
+                   title: .init(font: "System", size: 15, color: "#F0EEE6FF", selectedColor: "#141413FF"),
+                   subtitle: .init(font: "System", size: 13, color: "#B0AEA5FF", selectedColor: "#141413D9"),
+                   shortcut: .init(font: "System", size: 12, color: "#FAF9F566", selectedColor: "#141413BF")),
+        list: .init(indicatorColor: "#B0AEA599", indicatorWidth: 3, separatorColor: "#FAF9F514", showsShortcuts: false),
+        header: .init(height: 56, iconSize: 40, font: "System Semibold", placeholderFont: "System", size: 22, typedSize: 15))
 }
 
 /// What happened while reading one theme file.
@@ -183,6 +207,21 @@ extension Theme {
         if let sub = RGBA(hex: t.row.subtitle.color) { indicatorDefault = RGBA(r: sub.r, g: sub.g, b: sub.b, a: sub.a * 0.5).hex }
         t.list.indicatorColor = list.string("indicatorColor", indicatorDefault)
         t.list.indicatorWidth = list.number("indicatorWidth", t.list.indicatorWidth, 1...12)
+        // A file without it gets its own title colour at 8 %, so a light theme's lines show on it.
+        var separatorDefault = defaults.list.separatorColor
+        if let title = RGBA(hex: t.row.title.color) { separatorDefault = RGBA(r: title.r, g: title.g, b: title.b, a: 0.08).hex }
+        else if ThemeColor.isSystem(t.row.title.color) { separatorDefault = "system:separatorColor" }
+        t.list.separatorColor = list.string("separatorColor", separatorDefault)
+        t.list.showsShortcuts = list.bool("showsShortcuts", t.list.showsShortcuts)
+
+        // Added with the SPEC 19 header: a file without it takes the defaults.
+        let header = r.child("header")
+        t.header.height = header.number("height", t.header.height, 32...120)
+        t.header.iconSize = header.number("iconSize", t.header.iconSize, 16...96)
+        t.header.font = header.string("font", t.header.font)
+        t.header.placeholderFont = header.string("placeholderFont", t.header.placeholderFont)
+        t.header.size = header.number("size", t.header.size, 10...48)
+        t.header.typedSize = header.number("typedSize", t.header.typedSize, 8...32)
 
         box.report.problems += t.repair(defaults: defaults)
         return (t, box.report)
@@ -236,6 +275,15 @@ extension Theme {
             }
             return v
         }
+        func bool(_ key: String, _ fallback: Bool) -> Bool {
+            guard let object else { return fallback }
+            guard let value = object[key] else { box.report.defaulted.append(here(key)); return fallback }
+            guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else {
+                box.report.problems.append("\(here(key)) is not true or false; using \(fallback)")
+                return fallback
+            }
+            return n.boolValue
+        }
     }
 
     /// Every colour token, with the path a report line names it by.
@@ -248,11 +296,12 @@ extension Theme {
         ("row.title.color", \.row.title.color), ("row.title.selectedColor", \.row.title.selectedColor),
         ("row.subtitle.color", \.row.subtitle.color), ("row.subtitle.selectedColor", \.row.subtitle.selectedColor),
         ("row.shortcut.color", \.row.shortcut.color), ("row.shortcut.selectedColor", \.row.shortcut.selectedColor),
-        ("list.indicatorColor", \.list.indicatorColor),
+        ("list.indicatorColor", \.list.indicatorColor), ("list.separatorColor", \.list.separatorColor),
     ] }
     static var fontFields: [(path: String, keyPath: WritableKeyPath<Theme, String>)] { [
         ("search.font", \.search.font), ("row.title.font", \.row.title.font),
         ("row.subtitle.font", \.row.subtitle.font), ("row.shortcut.font", \.row.shortcut.font),
+        ("header.font", \.header.font), ("header.placeholderFont", \.header.placeholderFont),
     ] }
 
     /// Replaces values the panel cannot use and returns one line per replacement,
@@ -346,6 +395,7 @@ public enum ThemeColor {
         case "selectedtextbackgroundcolor": return .selectedTextBackgroundColor
         case "selectedtextcolor": return .selectedTextColor
         case "separatorcolor": return .separatorColor
+        case "quaternarylabelcolor": return .quaternaryLabelColor
         case "windowbackgroundcolor": return .windowBackgroundColor
         default: return nil
         }
@@ -456,9 +506,10 @@ extension Theme {
         add("placeholder / search box", search.placeholder, on: searchBG, 4.5, true, win + [search.placeholder, search.background])
         add("search text / text selection", search.text, on: highlight, 4.5, true,
             win + [search.text, search.background, search.selection])
-        for (label, st) in [("title", row.title), ("subtitle", row.subtitle), ("shortcut", row.shortcut)] {
-            add("\(label) / window", st.color, on: base, 4.5, true, win + [st.color])
-            add("\(label) selected / selected row", st.selectedColor, on: selBG, 4.5, true,
+        // Hints ("⌘1", "Tab ⇥") need 3:1 (DESIGN 2.7); they are off unless the theme shows them.
+        for (label, st, need) in [("title", row.title, 4.5), ("subtitle", row.subtitle, 4.5), ("shortcut", row.shortcut, 3.0)] {
+            add("\(label) / window", st.color, on: base, need, true, win + [st.color])
+            add("\(label) selected / selected row", st.selectedColor, on: selBG, need, true,
                 win + [st.selectedColor, row.selectedBackground])
         }
         add("caret / search box", search.caret, on: searchBG, 3, false, win + [search.caret, search.background])

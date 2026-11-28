@@ -681,8 +681,8 @@ needed, not inside `register`**. Frozen service protocols:
 - `LauncherContentView`: the search box (an `NSTextField` plus our own
   placeholder label sharing its frame and font) and the list. It has no window
   reference and renders itself into a bitmap for tests.
-- A row whose subtitle is empty has its title centred in the row, not sitting
-  above a gap (`RowLayout.soloTitleBaseline`).
+- Rows are one line (SPEC 19, section 9.1): the title's capitals are centred in
+  the row; secondary text trails, right-aligned.
 - `LauncherController`: all behaviour without a window (text, keys, actions and
   their nested lists, picks, index changes, timing). `PanelController`: the
   panel around it, the confirmation alert, and the chords a menu bar would
@@ -701,8 +701,9 @@ needed, not inside `register`**. Frozen service protocols:
   the Tab list of a row whose title is a sentence about the typed text (a web
   search, an Ask row, a clipboard item, an answer) is headed "Actions" alone.
 - **Text that finds nothing** (in the results, or typed into an action list)
-  shows one line, "No Results", with the search symbol. It is drawn only: the
-  list model stays empty, so it has no selection and no Command-1 hint, and
+  says "No Results" in the header, with the search symbol and no rows (SPEC 19;
+  before wave 4 it was a line in the list). The list model stays empty, so it
+  has no selection and no Command-1 hint, and
   Return, a click and Tab do nothing on it. An empty field shows no line, and
   neither does a keyword with nothing after it yet ("="). In the results the
   line is the **settled** state: it is drawn once the text has stood for
@@ -772,6 +773,70 @@ needed, not inside `register`**. Frozen service protocols:
   defaults for missing keys, is still Claude Dark's values. Reading is
   tolerant: unknown keys ignored, missing keys defaulted, bad values replaced
   and reported; adding a token never breaks an older file.
+
+### 9.1 The SPEC 19 header and rows (wave 4)
+
+The approved look is `design/launchbar-mockups/out`; its README holds the metrics,
+which the six themes now carry (`Theme.header`, `Theme.List.separatorColor` and
+`showsShortcuts`, 680 wide, 8 inset, 56 header, 44 rows, 32 pt icons).
+
+- **Header** (`LauncherHeader`, `HeaderItem`, set by `LauncherController.pushRows`
+  on every change). `.item`: the selected row's 40 pt icon and name, the typed
+  text right-aligned in small capitals (`ThemeStyle.smallCaps`); "Monocle" with
+  the app icon when nothing is typed (`content.idleIcon`, from the bundle's
+  `Monocle.icns`); "No Results" with the magnifier. `.field`: the visible field,
+  its box, the magnifier or a scope's token, in the same 56 pt band so the list
+  never moves. The field is the first responder in both: in the item header it
+  is at alpha 0, never hidden (a hidden view gives up first responder), so
+  editing, paste, input methods and dictation keep working; marked text switches
+  to the field so a composition can be seen.
+- **Which header** is a pure function, `LauncherController.showsField`, of the
+  query and not of the selection, so arrowing never flips it: a scope, an
+  exclusive keyword ("=", "~/", "/", ":"), a first row that is about the text
+  (an answer, a clipboard entry, an Ask row, or the web search of the typed text
+  when nothing else answered), or composing. Text that continues what the field
+  showed and finds nothing for a moment ("12*7+") keeps the field.
+- **Cost.** The header is four layers (icon, name, typed text, send badge), each
+  redrawn only when what it shows changed: a keystroke that keeps the selected
+  item redraws the typed text alone; an arrow redraws the icon and the name. The
+  40 pt icons are a second size in `IconCache` (`headerImage(for:)`), never
+  rendered on the key path; until one lands the row-size bitmap is shown. A
+  picture icon is the layer's contents, so an arrow swaps it without drawing.
+  Measured with `KeystrokeUICostTests` (release with testing, 40 keys and 16
+  arrows by 200 rounds, three runs, off screen, the owner's Monocle running), from
+  the text change to the committed layers. Before wave 4 (System Light, popover
+  vibrancy): key median 27.6 to 28.6 µs, p99 491 to 500; arrow median 84 to 85,
+  p99 384 to 390. After, System Light with vibrancy: key 51.5 to 52.0, p99 260 to
+  264; arrow 59.1 to 59.7, p99 166 to 169 (Claude Dark: key 48, arrow 54). The
+  header adds about 20 µs to the median key; the single-line rows took more off
+  the arrows and the tails. With Liquid Glass in the view tree every commit costs
+  about 90 µs more off screen (key 146 to 149, arrow 138 to 141); whether that
+  holds on screen is not measured. The pipeline benchmark is unchanged (median
+  key with every provider 36.9 before, 37.7 after; the 61,542-entry index 0.458
+  and 0.473 ms median).
+- **Rows** (`RowLayer`): icon, title, and trailing secondary text only where SPEC
+  19 allows it (`LauncherController.secondaryText`: a file's parent folder name,
+  an answer's expression, an engine row's "Search …"; two visible rows with one
+  title are told apart by their folders). Folders end in a chevron
+  (`RowModel.browsable`). 0.5 pt separators from x = 56 to W − 20, none beside the
+  selection or after the last row. Hints ("⌘1", "Tab ⇥", "↩") are still in the
+  model and drawn only when a theme sets `list.showsShortcuts`. Symbols are drawn
+  in the secondary colour (white on the selection). The pointer moving over a row
+  selects it (`ResultListView.onHover`; a real move only).
+- **Instant Send** (SPEC 20). `LauncherSubject` (item and shown name) is the
+  contract with the Instant Send module: `present(subject:)` resets the launcher
+  and shows the subject in the header with an accent "Send" badge; typing finds
+  targets as usual (the header keeps the subject); Tab lists the subject's own
+  actions whatever is selected; Escape leaves a scope, then drops the subject,
+  then hides; `reset()` (every hide) drops it. What Return does with a target is
+  the target row's own default action: the Instant Send module supplies rows
+  whose actions send the subject.
+- **Material** (SPEC 18). The System themes say `"material": "glass"`;
+  `PanelMaterial` (Settings key `panelMaterial`, "glass" or "vibrancy") picks
+  `NSGlassEffectView` (the panel's body is its `contentView`, no tint colour) or
+  an `NSVisualEffectView` (`.popover`) under the body. Brand themes stay opaque.
+  `PanelController.panelMaterial` applies it. The off-screen renders paint a flat
+  stand-in for either (`ThemeStyle.renderBackdrop`).
 
 ## 10. Rules for module authors
 

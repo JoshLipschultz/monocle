@@ -9,11 +9,11 @@ import MonocleCore
 public enum TileDrawing {
     /// The monogram on a light tile.
     public static let darkText = RGBA(r: 0x1D / 255, g: 0x1D / 255, b: 0x1F / 255)
-    /// Of the icon box, the part a tile fills in a row: the body of an app icon on Apple's icon
-    /// grid (824 of 1024), so a tile sits level with the application icons around it.
-    public static let rowFill: CGFloat = 824.0 / 1024.0
-    /// Corner radius over side for a tile in a row (the app-icon squircle ratio, DESIGN 2.5).
-    public static let rowRadiusRatio: CGFloat = 0.225
+    /// Of the icon box, the part a tile fills in a row: 28 pt in the 32 pt box (README "Engine
+    /// tile in a row"), which keeps its optical size near the application icons around it.
+    public static let rowFill: CGFloat = 28.0 / 32.0
+    /// Corner radius over side for a tile in a row: 7 on the 28 pt tile.
+    public static let rowRadiusRatio: CGFloat = 7.0 / 28.0
     /// Monogram height over tile side (DESIGN 4).
     public static let monogramRatio: CGFloat = 0.45
 

@@ -101,6 +101,17 @@ public final class PanelController: NSObject, NSWindowDelegate {
         resize(height: launcher.content.preferredHeight(rows: launcher.content.list.shownRowCount))
     }
 
+    /// The System themes' panel material, glass or vibrancy (SPEC 18; the Settings value
+    /// `panelMaterial`, read with `PanelMaterial(setting:)`). Brand themes are not affected.
+    public var panelMaterial: PanelMaterial {
+        get { launcher.panelMaterial }
+        set {
+            guard newValue != launcher.panelMaterial else { return }
+            launcher.panelMaterial = newValue
+            resize(height: launcher.content.preferredHeight(rows: launcher.content.list.shownRowCount))
+        }
+    }
+
     /// Icons, baselines and layer contents are prepared per backing scale: redo them on another display.
     public func windowDidChangeBackingProperties(_ notification: Notification) {
         guard scale != appliedScale else { return }

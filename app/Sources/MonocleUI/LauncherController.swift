@@ -30,6 +30,10 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
 
     public private(set) var state: LauncherState
     public private(set) var results: [Candidate] = []
+    /// What Instant Send picked up (SPEC 20), or nil: the header shows it with a "Send" badge,
+    /// Tab lists its actions, typing searches for where to send it, and Escape drops it before
+    /// it hides the panel. Never kept after the panel closes (`reset`).
+    public private(set) var subject: LauncherSubject?
     /// The item whose action list is open, and the result row it is on.
     public private(set) var actionItem: Item?
     private var actionRow = 0
@@ -122,7 +126,10 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         content.placeholderText = LauncherController.searchPlaceholder
         content.list.onClick = { [weak self] slot in self?.click(slot: slot) }
         content.list.onScroll = { [weak self] rows in self?.scroll(byRows: rows) }
+        content.list.onHover = { [weak self] slot in self?.hover(slot: slot) }
+        content.idleIcon = LauncherController.appIcon(pixels: Int((CGFloat(theme.header.iconSize) * scale).rounded()))
         icons.setPixelSize(Int((CGFloat(theme.row.iconSize) * scale).rounded()))
+        icons.setHeaderPixelSize(Int((CGFloat(theme.header.iconSize) * scale).rounded()))
         icons.onUpdate = { [weak self] in self?.iconsChanged() }
         pipeline.onAsyncUpdate = { [weak self] rows in self?.lateResults(rows) }
         pipeline.onStreamsFinished = { [weak self] in self?.streamsFinished() }
@@ -140,12 +147,53 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     // MARK: Theme and settings
 
     public func apply(theme: Theme, scale: CGFloat) {
+        apply(theme: theme, scale: scale, material: content.material)
+    }
+
+    /// A theme and the System themes' panel material (SPEC 18) together.
+    public func apply(theme: Theme, scale: CGFloat, material: PanelMaterial) {
         icons.setPixelSize(Int((CGFloat(theme.row.iconSize) * scale).rounded()))
+        icons.setHeaderPixelSize(Int((CGFloat(theme.header.iconSize) * scale).rounded()))
+        if content.scale != scale || content.idleIcon == nil || CGFloat(content.style.theme.header.iconSize) != CGFloat(theme.header.iconSize) {
+            content.idleIcon = LauncherController.appIcon(pixels: Int((CGFloat(theme.header.iconSize) * scale).rounded())) ?? content.idleIcon
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        content.apply(theme: theme, scale: scale)
+        content.apply(theme: theme, scale: scale, material: material)
         pushRows()
         CATransaction.commit()
+    }
+
+    /// Glass or vibrancy for the System themes (the Settings value `panelMaterial`).
+    public var panelMaterial: PanelMaterial {
+        get { content.material }
+        set {
+            guard newValue != content.material else { return }
+            apply(theme: content.style.theme, scale: content.scale, material: newValue)
+        }
+    }
+
+    /// Monocle's own icon for the idle header ("Monocle"): the app bundle's icon file, or nil
+    /// outside the app (tests set `content.idleIcon` themselves). Drawn once per scale.
+    static func appIcon(pixels px: Int) -> CGImage? {
+        guard px > 0, let url = Bundle.main.url(forResource: "Monocle", withExtension: "icns"),
+              let image = NSImage(contentsOf: url) else { return nil }
+        return LauncherController.bitmap(of: image, pixels: px)
+    }
+
+    /// An image drawn into a square bitmap of `px` pixels.
+    public static func bitmap(of image: NSImage, pixels px: Int) -> CGImage? {
+        guard px > 0, let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                              | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        let gc = NSGraphicsContext(cgContext: ctx, flipped: false)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = gc
+        image.draw(in: CGRect(x: 0, y: 0, width: px, height: px), from: .zero, operation: .sourceOver, fraction: 1)
+        NSGraphicsContext.restoreGraphicsState()
+        return ctx.makeImage()
     }
 
     public func setVisibleRows(_ n: Int) {
@@ -292,26 +340,65 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             case .results:
                 let item = results[index].item
                 // A row that Tab takes into a search scope says so where its Command-digit would be;
-                // the active scope's own submit row says Return.
+                // the active scope's own submit row says Return. (Drawn only when the theme shows hints.)
                 var hint = hint
                 if let entry = item.scopeEntry, let scope = pipeline.scope(for: entry) {
                     hint = scope == state.scope ? RowLayout.returnHintText : RowLayout.scopeHintText
                 }
-                out.append(RowModel(key: item.id.description, title: shownTitle(of: item), subtitle: item.subtitle, hint: hint,
+                out.append(RowModel(key: item.id.description, title: shownTitle(of: item),
+                                    subtitle: LauncherController.secondaryText(for: item), hint: hint,
                                     icon: icons.image(for: item.icon), iconIsTemplate: icons.isTemplate(item.icon),
-                                    iconIsTile: item.icon.isTile))
+                                    iconIsTile: item.icon.isTile, browsable: LauncherController.isBrowsable(item)))
             case .actions:
                 let action = shownActions[index]
                 // A notice is not something to pick: no Command-digit beside it.
                 let isNotice = action.id == LauncherController.noticeID
                 out.append(RowModel(key: "action:" + action.id.rawValue,
                                     title: action.needsConfirmation ? LauncherController.withEllipsis(action.title) : action.title,
-                                    subtitle: action.subtitle, hint: isNotice ? "" : hint,
+                                    subtitle: "", hint: isNotice ? "" : hint,
                                     icon: icons.image(for: action.icon), iconIsTemplate: icons.isTemplate(action.icon),
                                     iconIsTile: action.icon.isTile))
             }
         }
+        if state.mode == .results { LauncherController.nameSharedTitles(&out, items: results, range: viewport.visibleRange) }
         return out
+    }
+
+    // MARK: Row text (SPEC 19)
+
+    /// The dimmed, trailing text a row carries, where it says something the title does not
+    /// (SPEC 19): a file's parent folder name, an answer's expression, an engine's "Search …".
+    /// Everything else (applications above all) is the title alone.
+    static func secondaryText(for item: Item) -> String {
+        if item.kind == .file { return parentFolderName(of: item) }
+        if item.kind == .calculation { return item.subtitle }
+        // An engine's own row ("eBay", "Search eBay"); a fallback row's title already says it all.
+        if let entry = item.scopeEntry, entry.text.isEmpty { return item.subtitle }
+        return ""
+    }
+
+    /// The name of the folder the item is in ("Garden Shed"), not its path.
+    static func parentFolderName(of item: Item) -> String {
+        if let url = item.payload.fileURL {
+            let parent = url.deletingLastPathComponent()
+            return parent.path == "/" ? "/" : parent.lastPathComponent
+        }
+        return (item.subtitle as NSString).lastPathComponent
+    }
+
+    /// A row that can be browsed into ends in a chevron: a folder.
+    static func isBrowsable(_ item: Item) -> Bool { item.kind == .folder }
+
+    /// Two visible rows with the same title tell themselves apart by their folders (SPEC 19: "shown
+    /// only when two results share a name"): a row that has no secondary text and is on disk gets
+    /// its parent folder name. At most 9 rows, so the pairwise check costs nothing.
+    static func nameSharedTitles(_ rows: inout [RowModel], items: [Candidate], range: Range<Int>) {
+        guard rows.count > 1 else { return }
+        for i in rows.indices where rows[i].subtitle.isEmpty {
+            guard rows.indices.contains(where: { $0 != i && rows[$0].title == rows[i].title }) else { continue }
+            let item = items[range.lowerBound + i].item
+            if item.payload.fileURL != nil { rows[i].subtitle = parentFolderName(of: item) }
+        }
     }
 
     /// The kinds whose default action can ask first: system commands (Restart, Empty Trash),
@@ -405,28 +492,103 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         return settled && !pipeline.isAwaitingStreams
     }
 
-    /// Hands the visible rows to the list. Cost depends on the visible row count only.
+    /// Hands the visible rows to the list and the header its state. Cost depends on the visible
+    /// row count only.
     private func pushRows() {
         let viewport = state.active
         if viewport.isEmpty, state.mode == .results, !noResultsLineIsDue, let heldRows {
             // The answer to the new text is not known yet: the previous rows stay as a picture.
             content.setRows(heldRows, selectedSlot: nil, indicator: nil)
-        } else if viewport.isEmpty, noResultsLineIsDue {
-            // Text that finds nothing says so, instead of looking like an empty field. The line is
-            // drawn only: the list model stays empty, so it cannot be selected and Return, a
-            // click and Command-1 do nothing on it.
-            let icon = LauncherController.noResultsIcon
-            content.setRows([RowModel(key: "monocle.noResults", title: LauncherController.noResultsTitle, subtitle: "", hint: "",
-                                      icon: icons.image(for: icon), iconIsTemplate: icons.isTemplate(icon))],
-                            selectedSlot: nil, indicator: nil)
         } else {
-            let models = rowModels()
+            // Text that finds nothing says so in the header (SPEC 19), with no rows: nothing to
+            // select, so Return, a click and Command-1 do nothing.
+            let models = viewport.isEmpty ? [] : rowModels()
             if state.mode == .results, !models.isEmpty { lastResultRows = models }
             content.setRows(models, selectedSlot: viewport.isEmpty ? nil : viewport.slot(for: viewport.selected),
                             indicator: viewport.indicator)
         }
+        content.setHeader(headerState())
         if state.mode == .results { pipeline.selectedIndex = state.results.selected }
     }
+
+    // MARK: Header (SPEC 19)
+
+    /// Kinds whose rows are about the text itself: with one of them on top the header is the field.
+    static let textModeKinds: Set<ItemKind> = [.calculation, .clipboard, ItemKind("ai.prompt")]
+
+    /// Whether the header shows the visible field (the text modes: a search scope, maths, ask, the
+    /// clipboard filter, browsing a folder) or LaunchBar's item header. Decided from the query, never
+    /// from the selection, so arrowing through the rows cannot flip it.
+    ///
+    /// - Parameters:
+    ///   - scoped: a search scope is active (its token is in the field).
+    ///   - exclusiveKeyword: the text starts with an exclusive keyword ("=", "~/", "/", ":").
+    ///   - topKind: the kind of the first result, or nil when there is none.
+    ///   - topSearchesTheText: the first result searches the web for the typed text (a fallback
+    ///     row, "Search Google for “how tall is…”"): nothing else answered, the text is the point.
+    ///   - composing: an input method is composing (marked text must be seen).
+    ///   - wasField: the header showed the field before this text: text that finds nothing for a
+    ///     moment ("12*7+" on the way to "12*7+3") keeps it.
+    ///   - hasText: something is typed.
+    public static func showsField(scoped: Bool, exclusiveKeyword: Bool, topKind: ItemKind?, topSearchesTheText: Bool = false,
+                                  composing: Bool, wasField: Bool, hasText: Bool) -> Bool {
+        if scoped || composing { return true }
+        guard hasText else { return false }
+        if exclusiveKeyword || topSearchesTheText { return true }
+        if let topKind { return textModeKinds.contains(topKind) }
+        return wasField
+    }
+
+    /// The text the header last showed the field for, or nil when it shows an item.
+    private var fieldText: String?
+
+    /// The header for the state now.
+    private func headerState() -> LauncherHeader {
+        let typed = content.text
+        let hasText = typed.contains { !$0.isWhitespace }
+        if let subject {
+            if state.scope != nil || content.hasMarkedText { return .field }
+            return .item(headerItem(for: subject.item, name: subject.title, typed: typed, sends: true))
+        }
+        switch state.mode {
+        case .actions:
+            if noResultsLineIsDue { return LauncherController.noResultsHeader(typed: typed, icons: icons) }
+            guard let item = actionItem else { return .item(HeaderItem(icon: nil, name: "", typed: typed)) }
+            return .item(headerItem(for: item, name: shownTitle(of: item), typed: typed))
+        case .results:
+            // Text that continues (or backs up over) what the field showed keeps the field while it finds nothing.
+            let continuesField = fieldText.map { typed.hasPrefix($0) || $0.hasPrefix(typed) } ?? false
+            if LauncherController.showsField(scoped: state.scope != nil, exclusiveKeyword: pipeline.query.keyword != nil,
+                                             topKind: results.first?.item.kind,
+                                             topSearchesTheText: !(results.first?.item.scopeEntry?.text.isEmpty ?? true),
+                                             composing: content.hasMarkedText,
+                                             wasField: continuesField, hasText: hasText) {
+                fieldText = typed
+                return .field
+            }
+            fieldText = nil
+            guard hasText else { return .item(HeaderItem(icon: nil, name: LauncherController.idleTitle, isPlaceholder: true)) }
+            if let item = selectedItem { return .item(headerItem(for: item, name: shownTitle(of: item), typed: typed)) }
+            if noResultsLineIsDue { return LauncherController.noResultsHeader(typed: typed, icons: icons) }
+            // The answer is not known yet: the held rows' header stays, or nothing but the typing.
+            if heldRows != nil, case .item = content.header { return content.header }
+            return .item(HeaderItem(icon: nil, name: "", typed: typed))
+        }
+    }
+
+    private func headerItem(for item: Item, name: String, typed: String, sends: Bool = false) -> HeaderItem {
+        HeaderItem(icon: icons.headerImage(for: item.icon), iconIsTemplate: icons.isTemplate(item.icon), iconIsTile: item.icon.isTile,
+                   name: name, typed: typed, sends: sends)
+    }
+
+    private static func noResultsHeader(typed: String, icons: IconCache) -> LauncherHeader {
+        let icon = LauncherController.noResultsIcon
+        return .item(HeaderItem(icon: icons.headerImage(for: icon), iconIsTemplate: icons.isTemplate(icon), name: noResultsTitle,
+                                isPlaceholder: true, typed: typed))
+    }
+
+    /// The header's name before anything is typed.
+    public static let idleTitle = "Monocle"
 
     public static let noResultsTitle = "No Results"
     static let noResultsSymbol = "magnifyingglass"
@@ -460,7 +622,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     }
 
     private func iconsChanged() {
-        guard !state.active.isEmpty || isNoResultsLineShown else { return }
+        guard !state.active.isEmpty || isNoResultsLineShown || subject != nil || state.mode == .actions else { return }
         redraw()
     }
 
@@ -568,6 +730,12 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     }
 
     public func handle(_ key: LauncherKey) {
+        // Instant Send (SPEC 20): Tab lists the subject's own actions at once, whatever row is
+        // selected; Escape drops the subject (after leaving a scope) before it would hide the panel.
+        if subject != nil, state.mode == .results {
+            if key == .tab { openSubjectActions(); return }
+            if key == .escape, state.scope == nil { clearSubject(); return }
+        }
         switch state.handle(key) {
         case .none: break
         case .redraw: redraw(recordAs: "select")
@@ -589,6 +757,42 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
 
     public func scroll(byRows rows: Int) {
         if state.active.scroll(byRows: rows) { redraw() }
+    }
+
+    /// The pointer moved onto a visible row: it becomes the selection (R9).
+    public func hover(slot: Int) {
+        guard let index = state.active.index(forSlot: slot), index != state.active.selected else { return }
+        state.active.selectVisible(index)
+        redraw()
+    }
+
+    // MARK: Instant Send (SPEC 20)
+
+    /// Shows the launcher in the Instant Send state for `subject`: the header shows it with a
+    /// "Send" badge, the field is empty and typing searches for where to send it. Whatever the
+    /// launcher showed before is dropped. The caller puts the panel on screen.
+    public func present(subject: LauncherSubject) {
+        reset()
+        self.subject = subject
+        redraw()
+    }
+
+    /// Drops the subject and returns to the ordinary, empty launcher (Escape does this).
+    public func clearSubject() {
+        guard subject != nil else { return }
+        reset()
+        redraw()
+    }
+
+    /// Tab with a subject: its actions, right away (Open, Open With…, Quick Look, …).
+    private func openSubjectActions() {
+        guard let subject else { return }
+        let list = actions.actions(for: context(for: subject.item))
+        guard !list.isEmpty else { return }
+        actionItem = subject.item
+        actionRow = 0
+        levels = []
+        push(ActionLevel(title: LauncherController.actionsTitle(for: subject.item), actions: list))
     }
 
     // MARK: Actions
@@ -757,6 +961,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         heldRows = nil
         lastResultRows = []
         state.resetAll()
+        subject = nil
+        fieldText = nil
+        content.list.forgetPointer()
         scopeTypedWord = nil
         suppressedScopeWord = nil
         content.setScope(nil)

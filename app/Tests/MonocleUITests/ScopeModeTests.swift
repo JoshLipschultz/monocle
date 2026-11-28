@@ -38,6 +38,8 @@ final class FakeEngines: Provider {
         .shipped("mdn"),
     ]
     var recent: [String: [String]] = ["ebay": ["lego technic", "lego castle"]]
+    /// The "Search Google for …" row under every text (off for the mockup states, which leave it out).
+    var offersFallback = true
     private(set) var queries: [Query] = []
 
     var keywords: [ProviderKeyword] {
@@ -77,6 +79,7 @@ final class FakeEngines: Provider {
                                                 scopeEntry: ScopeEntry(provider: id, keyword: e.keyword)),
                                      score: ScoreScale.prefixMatch(queryLength: typed.count)))
         }
+        guard offersFallback else { return }
         let google = engine("g")!
         results.append(Candidate(item: Item(id: ItemID(provider: id, key: "fallback"), kind: .webSearch,
                                             title: "Search Google for “\(query.text)”", subtitle: google.host, icon: .tile(google.tile),

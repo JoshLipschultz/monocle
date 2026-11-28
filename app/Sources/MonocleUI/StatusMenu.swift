@@ -140,6 +140,10 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
             (target ?? menu).addItem(i)
             return i
         }
+        // P12: the order of Apple's status menus. About first; Show Launcher (and any problem under
+        // it); the modules' switches; Theme, Settings…, Index & Keywords… and Rescan together; Quit last.
+        _ = command("About Monocle", #selector(about))
+        menu.addItem(.separator())
         let show = command("Show Launcher", #selector(showLauncher))
         if let shortcut = m.launcherShortcut {
             show.keyEquivalent = shortcut.key
@@ -147,6 +151,13 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
         }
         for p in m.problems.prefix(5) { info(p) }
         menu.addItem(.separator())
+        if !m.moduleCommands.isEmpty {
+            for (i, title) in m.moduleCommands.enumerated() {
+                let item = command(title, #selector(moduleCommand(_:)), tag: i)
+                if m.moduleCommandStates.indices.contains(i), let on = m.moduleCommandStates[i] { item.state = on ? .on : .off }
+            }
+            menu.addItem(.separator())
+        }
 
         let themeParent = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
         let themes = NSMenu(title: "Theme")
@@ -170,15 +181,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
         let timingItem = command(StatusMenuController.timingTitle, #selector(timing))
         timingItem.isAlternate = true
         timingItem.keyEquivalentModifierMask = [.option]
-        if !m.moduleCommands.isEmpty {
-            menu.addItem(.separator())
-            for (i, title) in m.moduleCommands.enumerated() {
-                let item = command(title, #selector(moduleCommand(_:)), tag: i)
-                if m.moduleCommandStates.indices.contains(i), let on = m.moduleCommandStates[i] { item.state = on ? .on : .off }
-            }
-        }
         menu.addItem(.separator())
-        _ = command("About Monocle", #selector(about))
         let quitItem = command("Quit Monocle", #selector(quit))
         quitItem.keyEquivalent = "q"
         quitItem.keyEquivalentModifierMask = [.command]

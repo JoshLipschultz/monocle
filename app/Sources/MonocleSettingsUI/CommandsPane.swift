@@ -1,11 +1,13 @@
 import AppKit
+import Observation
+import SwiftUI
 import MonocleCore
 import MonocleUI
 
 /// What the modules contributed to the settings window, as one list.
 @MainActor
 enum CommandsModel {
-    /// The sidebar's order: the answers typed most, then the searches, then what acts on the
+    /// The list's order: the answers typed most, then the searches, then what acts on the
     /// Mac, then how the launcher learns. A page not listed here (a module added later) goes
     /// after these, by title.
     static let order = ["Calc", "Currency", "WebSearch", "Clipboard", "Emoji", "AI", "RunningApps",
@@ -27,153 +29,229 @@ enum CommandsModel {
             return a.offset < b.offset
         }.map(\.element)
     }
+
+    /// Each feature's tile (DESIGN 6.3): a white symbol on a rounded square in a system colour.
+    /// A page this table does not know keeps its own symbol on gray.
+    static let tiles: [String: (symbol: String, color: Color)] = [
+        "Calc": ("equal", .orange),
+        "Currency": ("dollarsign", .green),
+        "WebSearch": ("magnifyingglass", .indigo),
+        "Clipboard": ("list.clipboard", .teal),
+        "Emoji": ("face.smiling", .yellow),
+        "AI": ("bubble.left.and.text.bubble.right", .orange),
+        "RunningApps": ("square.stack.3d.up", .blue),
+        "SystemCommands": ("power", .red),
+        "SettingsPanes": ("gearshape", .gray),
+        "Actions": ("terminal", .gray),
+        "Learning": ("sparkles", .purple),
+    ]
+
+    static func tile(for pane: SettingsPane) -> (symbol: String, color: Color) {
+        tiles[pane.id] ?? (pane.symbol, .gray)
+    }
 }
 
-/// The tab for everything the feature modules registered: a list of them on
-/// the left, the selected one's settings on the right. One tab for all of
-/// them, because a toolbar tab each would not fit the toolbar.
+/// The Features tab's state: which feature is selected, and its fields.
 @MainActor
-final class CommandsPaneViewController: NSViewController {
+@Observable
+final class FeaturesPaneModel {
+    @ObservationIgnored let panes: [SettingsPane]
+    @ObservationIgnored let services: ModuleFieldServices
+    @ObservationIgnored var window: () -> NSWindow? = { nil }
+    private(set) var selectedPaneID: String?
+    private(set) var fields: ModuleFieldsModel?
+
+    init(panes: [SettingsPane], services: ModuleFieldServices) {
+        self.panes = panes
+        self.services = services
+        if let first = panes.first { select(first.id) }
+    }
+
+    var selectedPane: SettingsPane? { panes.first { $0.id == selectedPaneID } }
+
+    /// Clicking the empty part of the list selects nothing; the page that was showing stays.
+    func select(_ id: String?) {
+        guard let pane = panes.first(where: { $0.id == id }), pane.id != selectedPaneID else { return }
+        fields?.commitAllDrafts()
+        selectedPaneID = pane.id
+        let model = ModuleFieldsModel(services: services, fields: pane.fields)
+        model.window = window
+        fields = model
+    }
+
+    /// Up and down arrows in the list.
+    func moveSelection(by step: Int) { select(movedSelection(selectedPaneID, by: step, in: panes.map(\.id))) }
+}
+
+struct FeaturesPaneView: View {
+    @Bindable var model: FeaturesPaneModel
+
+    var body: some View {
+        HStack(spacing: 0) {
+            FeatureList(model: model)
+                .frame(width: PaneMetrics.featureListWidth)
+                .padding([.leading, .vertical], 20)
+            if let fields = model.fields, let pane = model.selectedPane {
+                let tile = CommandsModel.tile(for: pane)
+                Form {
+                    ModuleFieldsSections(model: fields, title: pane.title, symbol: tile.symbol, tint: tile.color)
+                }
+                .formStyle(.grouped)
+                .id(pane.id)
+            } else {
+                Spacer()
+            }
+        }
+        .frame(width: PaneMetrics.featuresSize.width, height: PaneMetrics.featuresSize.height)
+    }
+}
+
+/// The features, as a bordered list of tiles and names (the list-and-detail of Mail's Accounts
+/// and Safari's Websites settings).
+struct FeatureList: View {
+    var model: FeaturesPaneModel
+
+    var body: some View {
+        VStack(spacing: 2) {
+            ForEach(model.panes, id: \.id) { pane in
+                let tile = CommandsModel.tile(for: pane)
+                let selected = model.selectedPaneID == pane.id
+                HStack(spacing: 6) {
+                    SymbolTile(symbol: tile.symbol, color: tile.color)
+                    Text(pane.title).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 6)
+                .frame(height: 28)
+                .foregroundStyle(selected ? AnyShapeStyle(Color.white) : AnyShapeStyle(.primary))
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color(nsColor: .selectedContentBackgroundColor))
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { model.select(pane.id) }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(6)
+        .frame(maxHeight: .infinity)
+        .background {
+            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .controlBackgroundColor))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+        }
+        .focusable()
+        .focusEffectDisabled()
+        .onKeyPress(.upArrow) { model.moveSelection(by: -1); return .handled }
+        .onKeyPress(.downArrow) { model.moveSelection(by: 1); return .handled }
+    }
+}
+
+/// The Features tab: every feature module's page, a list of them on the left and the selected
+/// one's grouped form on the right. One tab for all of them: a toolbar tab each would not fit.
+@MainActor
+final class CommandsPaneViewController: PaneHostingController<FeaturesPaneView> {
     /// The tab's name. Its pages are Calculator, Currency, Emoji, the assistants and so on: the
     /// launcher's features, of which commands are only some.
     static let tabTitle = "Features"
     static let tabSymbol = "square.grid.2x2"
-    static let sidebarWidth: CGFloat = 200
-    static let height: CGFloat = 440
+    static var height: CGFloat { PaneMetrics.featuresSize.height }
 
-    let panes: [SettingsPane]
-    /// The applications and the confirmation alert the pages may need. Inert unless the
-    /// settings window passes the real ones.
-    private let services: ModuleFieldServices
-    let sidebar = SimpleListView(rowHeight: 28, isSidebar: true)
-    private let scroll = NSScrollView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private(set) var fieldsView: ModuleFieldsView?
-    private(set) var selectedPaneID: String?
+    /// The list, for selecting a page by id (tests and the presenter).
+    @MainActor
+    struct Sidebar {
+        let model: FeaturesPaneModel
+        func select(_ id: String?) { model.select(id) }
+        var selectedID: String? { model.selectedPaneID }
+    }
+
+    let model: FeaturesPaneModel
+    var panes: [SettingsPane] { model.panes }
 
     init(panes: [SettingsPane], services: ModuleFieldServices = .inert) {
-        self.panes = panes
-        self.services = services
-        super.init(nibName: nil, bundle: nil)
-        title = CommandsPaneViewController.tabTitle
-    }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    private var detailWidth: CGFloat { PaneMetrics.width - CommandsPaneViewController.sidebarWidth - 1 }
-
-    override func loadView() {
-        let root = makePaneRoot(height: CommandsPaneViewController.height)
-        preferredContentSize = root.frame.size
-        let h = root.frame.height
-        let sw = CommandsPaneViewController.sidebarWidth
-
-        sidebar.frame = NSRect(x: 10, y: 12, width: sw - 20, height: h - 24)
-        sidebar.setRows(panes.map { ListRow(id: $0.id, symbol: $0.symbol, title: $0.title) }, selecting: nil)
-        sidebar.onSelectionChange = { [weak self] id in self?.show(paneID: id) }
-        root.addSubview(sidebar)
-
-        let divider = NSBox(frame: NSRect(x: sw, y: 0, width: 1, height: h))
-        divider.boxType = .separator
-        root.addSubview(divider)
-
-        titleLabel.font = .boldSystemFont(ofSize: 15)
-        titleLabel.frame = NSRect(x: sw + 1 + PaneMetrics.margin, y: 14, width: detailWidth - 2 * PaneMetrics.margin, height: 20)
-        root.addSubview(titleLabel)
-
-        scroll.frame = NSRect(x: sw + 1, y: 40, width: detailWidth, height: h - 40)
-        scroll.drawsBackground = false
-        scroll.borderType = .noBorder
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        root.addSubview(scroll)
-
-        view = root
-        if let first = panes.first { sidebar.select(first.id) }
-    }
-
-    override func viewWillAppear() {
-        super.viewWillAppear()
+        let model = FeaturesPaneModel(panes: panes, services: services)
+        self.model = model
+        super.init(rootView: FeaturesPaneView(model: model), title: CommandsPaneViewController.tabTitle, sizing: [])
+        preferredContentSize = PaneMetrics.featuresSize
+        model.window = { [weak self] in self?.view.window }
         // Values may have changed elsewhere (the status menu, a hand edit) since the tab was last shown.
-        fieldsView?.sync()
+        onAppear = { [weak model] in model?.fields?.sync() }
+        onDisappear = { [weak model] in model?.fields?.commitAllDrafts() }
     }
+
+    @available(*, unavailable)
+    @MainActor required dynamic init?(coder: NSCoder) { fatalError("not used") }
+
+    var sidebar: Sidebar { Sidebar(model: model) }
+    var selectedPaneID: String? { model.selectedPaneID }
+    /// The selected page's fields.
+    var fieldsView: ModuleFieldsModel? { model.fields }
+
+    func show(paneID: String?) { model.select(paneID) }
 
     /// A module said its page changed by itself (`ModuleRegistrar.settingsPaneDidChange`): if
     /// that page is the one showing, its fields are read again; the controls stay where they are.
     func paneDidChange(_ id: String) {
-        guard id == selectedPaneID else { return }
-        fieldsView?.sync()
-    }
-
-    func show(paneID: String?) {
-        // Clicking the empty part of the list selects nothing; the page that was showing stays.
-        guard let pane = panes.first(where: { $0.id == paneID }) else {
-            if let current = selectedPaneID { sidebar.select(current, notify: false) }
-            return
-        }
-        guard pane.id != selectedPaneID else { return }
-        selectedPaneID = pane.id
-        titleLabel.stringValue = pane.title
-        let fields = ModuleFieldsView(width: detailWidth, services: services, fields: pane.fields)
-        fieldsView = fields
-        scroll.documentView = fields
-        fields.scroll(.zero)
+        guard id == model.selectedPaneID else { return }
+        model.fields?.sync()
     }
 }
 
-/// The About tab: what this is and which version.
+// MARK: About
+
+struct AboutView: View {
+    var icon: NSImage?
+    var version: String
+    var tagline: String
+
+    var body: some View {
+        VStack(spacing: 0) {
+            AppIconImage(icon: icon, side: 96)
+                .padding(.bottom, 12)
+            Text("Monocle")
+                .font(.system(size: 22, weight: .semibold))
+            Text(AboutPaneViewController.versionText(version))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .padding(.top, 2)
+            Text(tagline)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 14)
+        }
+        .padding(.horizontal, 40)
+        .padding(.top, 28)
+        .padding(.bottom, 32)
+        .frame(width: PaneMetrics.aboutWidth)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The About tab (also the status menu's About Monocle): the icon, the version, what this is.
 @MainActor
-final class AboutPaneViewController: NSViewController {
+final class AboutPaneViewController: PaneHostingController<AboutView> {
     /// What this build does; files are named when a module provides file search.
     static let tagline = "A fast keyboard launcher for apps, commands and quick answers."
     static let taglineWithFiles = "A fast keyboard launcher for apps, files, commands and quick answers."
 
+    static func versionText(_ version: String) -> String { "Version \(version)" }
+
     let version: String
     let icon: NSImage?
-    let nameLabel = NSTextField(labelWithString: "Monocle")
-    let versionLabel = NSTextField(labelWithString: "")
-    let taglineLabel: NSTextField
+    let tagline: String
 
     init(version: String, icon: NSImage?, findsFiles: Bool = false) {
-        taglineLabel = NSTextField(labelWithString: findsFiles ? AboutPaneViewController.taglineWithFiles : AboutPaneViewController.tagline)
         self.version = version
         self.icon = icon
-        super.init(nibName: nil, bundle: nil)
-        title = "About"
+        tagline = findsFiles ? AboutPaneViewController.taglineWithFiles : AboutPaneViewController.tagline
+        super.init(rootView: AboutView(icon: icon, version: version, tagline: tagline), title: "About")
     }
+
     @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    override func loadView() {
-        let root = makePaneRoot(height: 250)
-        preferredContentSize = root.frame.size
-
-        let image = NSImageView()
-        image.image = icon ?? StatusMenuController.glyph()
-        image.imageScaling = .scaleProportionallyUpOrDown
-        image.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 64, weight: .regular)
-        image.contentTintColor = .secondaryLabelColor
-        image.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([image.widthAnchor.constraint(equalToConstant: 96), image.heightAnchor.constraint(equalToConstant: 96)])
-
-        nameLabel.font = .systemFont(ofSize: 22, weight: .semibold)
-        versionLabel.stringValue = "Version \(version)"
-        versionLabel.textColor = .secondaryLabelColor
-        versionLabel.isSelectable = true
-        taglineLabel.alignment = .center
-
-        let stack = NSStackView(views: [image, nameLabel, versionLabel, taglineLabel])
-        stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = 6
-        stack.setCustomSpacing(12, after: image)
-        stack.setCustomSpacing(14, after: versionLabel)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 28),
-        ])
-        view = root
-    }
+    @MainActor required dynamic init?(coder: NSCoder) { fatalError("not used") }
 }

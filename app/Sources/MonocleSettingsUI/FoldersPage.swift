@@ -63,7 +63,9 @@ struct FoldersPageServices {
 final class FoldersPageModel {
     nonisolated static let pageTitle = "Folders"
     static let emptyListText = "No folders. Click + to add one."
-    static let exclusionsFooter = "Folders with these names are skipped wherever they are, and so is anything whose name matches a pattern such as *.log. A pattern with a slash is matched against the path inside the folder. Separate entries with commas."
+    static let exclusionsFooter = "Separate entries with commas. A pattern such as *.log matches names; one with a slash, such as Archive/**, matches paths inside the folder."
+    static let accessTitle = "Folder access"
+    static let accessDetail = "macOS asks once for each folder. To change an answer, use Privacy & Security."
 
     @ObservationIgnored let services: FoldersPageServices
     @ObservationIgnored private var source: (any IndexStatusSource)?
@@ -214,6 +216,7 @@ struct FoldersPageView: View {
         SwiftUI.Form {
             Section {
                 Toggle(IndexPaneModel.enableTitle, isOn: Binding(get: { model.isEnabled }, set: { model.setFileSearch($0) }))
+                    .settingsSwitch()
                     .disabled(!model.hasIndex)
             } footer: {
                 FooterText(model.summary)
@@ -252,15 +255,12 @@ struct FoldersPageView: View {
             }
 
             Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(IndexPaneModel.permissionNote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                LabeledContent {
                     Button(IndexPaneModel.openPrivacyTitle) { model.openPrivacySettings() }
+                } label: {
+                    RowLabel(title: FoldersPageModel.accessTitle, detail: FoldersPageModel.accessDetail)
                 }
-                .padding(.vertical, 2)
-            } header: {
-                Text("Access")
+                .help(IndexPaneModel.permissionNote)
             }
 
             Section {

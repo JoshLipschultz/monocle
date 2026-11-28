@@ -1,12 +1,15 @@
 import AppKit
+import Observation
+import SwiftUI
 import MonocleCore
 import MonocleUI
 
-/// The General tab: the shortcut, theme, visible rows, launch at login. Every control
-/// writes through the `SettingsStore` at once; the app observes the store and
-/// re-registers the hotkey, switches theme and resizes the list by itself.
+/// The General tab's state: the shortcut, the theme and panel material, the list, Instant Send,
+/// and open at login. Every change is written through the `SettingsStore` at once; the app
+/// observes the store and re-registers the hotkey, switches theme and resizes the list by itself.
 @MainActor
-final class GeneralPaneViewController: NSViewController {
+@Observable
+final class GeneralPaneModel {
     struct Services {
         var store: SettingsStore
         var hotkey: (any HotkeyStatusSource)?
@@ -15,131 +18,77 @@ final class GeneralPaneViewController: NSViewController {
         var keyName: (Int) -> String
         /// The first launch: the line under the recorder says which shortcut opens the launcher.
         var showsWelcome = false
-        /// A picture of the launcher in the named theme, or nil when only names are known.
+        /// A thumbnail of the launcher in the named theme, or nil when only names are known.
         var themePreview: (String) -> CGImage?
     }
 
-    static let hotkeyHelp = "Click the shortcut, then press the keys you want. Escape keeps the current one."
+    static let hotkeyHelp = "Click to record a new shortcut."
 
-    /// The first thing a new user needs to know, shown once (see `Services.showsWelcome`).
+    /// The first thing a new user needs to know (see `Services.showsWelcome`).
     static func welcomeLine(shortcut: String) -> String {
-        "Press \(shortcut) anywhere to open Monocle. To change it, click the shortcut, then press the keys you want."
+        "Press \(shortcut) anywhere to open Monocle. Click the shortcut to choose another."
     }
-    static let previewSize = NSSize(width: 300, height: 100)
 
-    private let services: Services
-    private var observation: SettingsStore.Observation?
-    private var form = Form()
+    static func unavailableMessage(_ chord: String, kept: String) -> String {
+        "\(chord) is in use by another app or by macOS. Monocle still opens with \(kept)."
+    }
 
-    let recorder: HotkeyRecorderControl
-    let hotkeyNote = Form.note(GeneralPaneViewController.hotkeyHelp, width: PaneMetrics.controlColumn)
-    let themePopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let previewView = NSImageView()
-    let rowsField = NSTextField(string: "")
-    let rowsStepper = NSStepper()
-    let loginCheckbox = NSButton(checkboxWithTitle: "Launch Monocle at login", target: nil, action: nil)
-    let loginNote = Form.note("", width: PaneMetrics.controlColumn)
+    static let materialDetail = "Used by the System themes."
+    static let rowShortcutsDetail = "⌘1 to ⌘9 open a result whether or not the hints show."
+    static let instantSendTitle = "Read selected text in other apps"
+    static let instantSendFootnote = "Needs the Accessibility permission. Monocle reads the selection only while you hold the shortcut and keeps nothing after the panel closes."
+
+    static func instantSendIntro(shortcut: String) -> String {
+        "Select files in Finder or text in any app, then press and hold \(shortcut) to open, move or search for it. A short press opens Monocle as usual."
+    }
+
+    @ObservationIgnored let services: Services
+    @ObservationIgnored let recorder: HotkeyRecorderControl
+    @ObservationIgnored private var observation: SettingsStore.Observation?
     /// The chord last written by the recorder, until the app has accepted or reverted it.
-    private var pendingChord: HotkeyChord?
-    private var loginNoteRow: NSGridRow?
+    @ObservationIgnored private var pendingChord: HotkeyChord?
+    @ObservationIgnored private var thumbnails: [String: NSImage] = [:]
+
+    private(set) var shortcut = ""
+    private(set) var hotkeyNote = ""
+    private(set) var hotkeyNoteIsProblem = false
+    private(set) var themeNames: [String] = []
+    private(set) var themeName = ""
+    private(set) var visibleRows = 9
+    private(set) var material = ExtraSettings.defaultPanelMaterial
+    private(set) var showRowShortcuts = false
+    private(set) var instantSendText = false
+    private(set) var opensAtLogin = false
+    private(set) var canChangeLogin = true
+    private(set) var loginNote = ""
+    private(set) var loginNoteIsProblem = false
 
     init(services: Services) {
         self.services = services
         recorder = HotkeyRecorderControl(chord: services.store.settings.hotkey, keyName: services.keyName)
-        super.init(nibName: nil, bundle: nil)
-        title = "General"
-    }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    private var hasPreview: Bool { services.themePreview(services.store.settings.themeName) != nil
-        || (services.themes?.themeNames ?? []).contains { services.themePreview($0) != nil } }
-
-    override func loadView() {
-        let showsPreview = hasPreview
-        let root = makePaneRoot(height: 300)
-
-        // Hotkey
-        form.row("Shortcut", recorder)
-        form.noteRow(hotkeyNote)
-        showHotkeyMessage(nil, isProblem: false)
         recorder.onRecordingChange = { [weak self] recording in self?.recordingChanged(recording) }
         recorder.onCommit = { [weak self] chord in self?.commit(chord) }
         recorder.onMessage = { [weak self] message in self?.showHotkeyMessage(message, isProblem: message != nil) }
-        form.separator()
-
-        // Theme
-        themePopup.translatesAutoresizingMaskIntoConstraints = false
-        themePopup.widthAnchor.constraint(equalToConstant: 200).isActive = true
-        form.onAction(themePopup) { [weak self] _ in self?.themePicked() }
-        form.row("Theme", themePopup)
-        if showsPreview {
-            previewView.imageScaling = .scaleProportionallyUpOrDown
-            previewView.imageAlignment = .alignTopLeft
-            previewView.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                previewView.widthAnchor.constraint(equalToConstant: GeneralPaneViewController.previewSize.width),
-                previewView.heightAnchor.constraint(equalToConstant: GeneralPaneViewController.previewSize.height),
-            ])
-            form.row("", previewView, top: true)
-        }
-
-        // Visible rows
-        rowsField.alignment = .right
-        rowsField.translatesAutoresizingMaskIntoConstraints = false
-        rowsField.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .none
-        formatter.minimum = NSNumber(value: Settings.visibleRowRange.lowerBound)
-        formatter.maximum = NSNumber(value: Settings.visibleRowRange.upperBound)
-        formatter.allowsFloats = false
-        rowsField.formatter = formatter
-        rowsStepper.minValue = Double(Settings.visibleRowRange.lowerBound)
-        rowsStepper.maxValue = Double(Settings.visibleRowRange.upperBound)
-        rowsStepper.increment = 1
-        rowsStepper.valueWraps = false
-        form.onAction(rowsField) { [weak self] c in self?.setRows(c.integerValue) }
-        form.onAction(rowsStepper) { [weak self] c in self?.setRows(c.integerValue) }
-        form.row("Visible rows", hstack([rowsField, rowsStepper], spacing: 4))
-        form.note("The list scrolls when there are more results than rows.")
-        form.separator()
-
-        // Launch at login
-        form.onAction(loginCheckbox) { [weak self] _ in self?.loginToggled() }
-        form.row("Startup", loginCheckbox)
-        loginNoteRow = form.noteRow(loginNote)
-
-        form.install(in: root)
-        view = root
         refresh()
+        showHotkeyMessage(nil, isProblem: false)
         refreshLogin(error: nil)
     }
 
-    /// The tab is as tall as its form; a message that appears or wraps makes the window grow with it.
-    private func updateHeight() {
-        guard isViewLoaded else { return }
-        let size = NSSize(width: PaneMetrics.width, height: form.fittingHeight())
-        if size != preferredContentSize {
-            preferredContentSize = size
-            onSizeChange?()
-        }
+    /// The material applies to the System themes only; for the others the choice is shown but off.
+    var materialApplies: Bool { ExtraSettings.isSystemTheme(themeName) }
+
+    /// Themes can be drawn (the app's catalog is a `ThemeStore`).
+    var hasThumbnails: Bool { themeNames.contains { thumbnail($0) != nil } }
+
+    func thumbnail(_ name: String) -> NSImage? {
+        if let cached = thumbnails[name] { return cached }
+        guard let image = services.themePreview(name) else { return nil }
+        let picture = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        thumbnails[name] = picture
+        return picture
     }
 
-    /// Told when the tab's height changed, for a container that is not a tab view (the first launch).
-    var onSizeChange: (() -> Void)?
-
-    /// The label column, for layout tests.
-    var formLabels: [NSTextField] { form.labels }
-
-    override func viewWillAppear() {
-        super.viewWillAppear()
-        activate()
-    }
-
-    override func viewDidDisappear() {
-        super.viewDidDisappear()
-        deactivate()
-    }
+    // MARK: Following the store
 
     /// Starts following the store (the status menu and hand edits change it too).
     func activate() {
@@ -155,58 +104,43 @@ final class GeneralPaneViewController: NSViewController {
         observation = nil
     }
 
-    // MARK: Showing the settings
-
     func refresh() {
         let settings = services.store.settings
         if !recorder.isRecording { recorder.setChord(settings.hotkey) }
-
-        let names = services.themes?.themeNames ?? []
-        var shown = names
-        // A theme named in settings.json that is not installed is still listed, so the pop-up says what is saved.
-        if !names.contains(where: { $0.caseInsensitiveCompare(settings.themeName) == .orderedSame }) { shown.append(settings.themeName) }
-        if themePopup.itemTitles != shown {
-            themePopup.removeAllItems()
-            themePopup.addItems(withTitles: shown)
-        }
-        if let match = shown.first(where: { $0.caseInsensitiveCompare(settings.themeName) == .orderedSame }) {
-            themePopup.selectItem(withTitle: match)
-        }
-        themePopup.isEnabled = shown.count > 1
-        if let image = services.themePreview(settings.themeName) {
-            previewView.image = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-        } else {
-            previewView.image = nil
-        }
-
-        rowsField.integerValue = settings.visibleRowCount
-        rowsStepper.integerValue = settings.visibleRowCount
+        shortcut = HotkeyRecorderModel.display(settings.hotkey, keyName: services.keyName)
+        var names = services.themes?.themeNames ?? []
+        // A theme named in settings.json that is not installed is still listed, so the page says what is saved.
+        if !names.contains(where: { $0.caseInsensitiveCompare(settings.themeName) == .orderedSame }) { names.append(settings.themeName) }
+        themeNames = ThemeGrid.ordered(names)
+        themeName = names.first { $0.caseInsensitiveCompare(settings.themeName) == .orderedSame } ?? settings.themeName
+        visibleRows = settings.visibleRowCount
+        material = ExtraSettings.panelMaterial(in: settings)
+        showRowShortcuts = ExtraSettings.showRowShortcuts(in: settings)
+        instantSendText = ExtraSettings.instantSendText(in: settings)
+        if !hotkeyNoteIsProblem { hotkeyNote = restingHotkeyNote }
     }
 
-    private func settingsChanged(from old: Settings, to new: Settings) {
+    private func settingsChanged(from old: MonocleCore.Settings, to new: MonocleCore.Settings) {
         // The app goes back to the previous chord when the new one cannot be registered, and
         // writes that back to the settings: that is the only way a pending chord changes again.
         if let pending = pendingChord, old.hotkey == pending, new.hotkey != pending {
             pendingChord = nil
             let name = HotkeyRecorderModel.display(pending, keyName: services.keyName)
             let kept = HotkeyRecorderModel.display(new.hotkey, keyName: services.keyName)
-            showHotkeyMessage("\(name) is not available; another app or the system may be using it. Still using \(kept).",
-                              isProblem: true)
+            showHotkeyMessage(GeneralPaneModel.unavailableMessage(name, kept: kept), isProblem: true)
         }
         refresh()
     }
 
     /// What the line under the recorder says when there is nothing to report.
     var restingHotkeyNote: String {
-        guard services.showsWelcome else { return GeneralPaneViewController.hotkeyHelp }
-        let shortcut = HotkeyRecorderModel.display(services.store.settings.hotkey, keyName: services.keyName)
-        return GeneralPaneViewController.welcomeLine(shortcut: shortcut)
+        guard services.showsWelcome else { return GeneralPaneModel.hotkeyHelp }
+        return GeneralPaneModel.welcomeLine(shortcut: HotkeyRecorderModel.display(services.store.settings.hotkey, keyName: services.keyName))
     }
 
     func showHotkeyMessage(_ message: String?, isProblem: Bool) {
-        hotkeyNote.stringValue = message ?? restingHotkeyNote
-        hotkeyNote.textColor = isProblem ? .systemRed : .secondaryLabelColor
-        updateHeight()
+        hotkeyNote = message ?? restingHotkeyNote
+        hotkeyNoteIsProblem = isProblem && message != nil
     }
 
     // MARK: Changes
@@ -222,23 +156,43 @@ final class GeneralPaneViewController: NSViewController {
         services.store.update { $0.hotkey = chord }
     }
 
-    private func themePicked() {
-        guard let name = themePopup.titleOfSelectedItem, name != services.store.settings.themeName else { return }
+    func setTheme(_ name: String) {
+        guard name != services.store.settings.themeName else { return }
         services.store.update { $0.themeName = name }
+        refresh()
     }
 
-    private func setRows(_ n: Int) {
-        let clamped = min(max(n, Settings.visibleRowRange.lowerBound), Settings.visibleRowRange.upperBound)
+    func setRows(_ n: Int) {
+        let clamped = min(max(n, MonocleCore.Settings.visibleRowRange.lowerBound), MonocleCore.Settings.visibleRowRange.upperBound)
         if clamped != services.store.settings.visibleRowCount {
             services.store.update { $0.visibleRowCount = clamped }
         }
         refresh()
     }
 
-    private func loginToggled() {
+    func setMaterial(_ choice: PanelMaterialChoice) {
+        guard choice != ExtraSettings.panelMaterial(in: services.store.settings) else { return }
+        services.store.update { ExtraSettings.setPanelMaterial(choice, in: &$0) }
+        refresh()
+    }
+
+    func setShowRowShortcuts(_ on: Bool) {
+        guard on != ExtraSettings.showRowShortcuts(in: services.store.settings) else { return }
+        services.store.update { ExtraSettings.setShowRowShortcuts(on, in: &$0) }
+        refresh()
+    }
+
+    /// Only the setting: the permission is asked for by the app, at the moment it is needed (SPEC 14, 20).
+    func setInstantSendText(_ on: Bool) {
+        guard on != ExtraSettings.instantSendText(in: services.store.settings) else { return }
+        services.store.update { ExtraSettings.setInstantSendText(on, in: &$0) }
+        refresh()
+    }
+
+    func setOpensAtLogin(_ on: Bool) {
         var problem: String?
         do {
-            try services.launchAtLogin.setEnabled(loginCheckbox.state == .on)
+            try services.launchAtLogin.setEnabled(on)
         } catch {
             problem = (error as? LaunchAtLoginError)?.description ?? error.localizedDescription
         }
@@ -249,24 +203,132 @@ final class GeneralPaneViewController: NSViewController {
         var note = ""
         switch services.launchAtLogin.state {
         case .enabled:
-            loginCheckbox.state = .on
-            loginCheckbox.isEnabled = true
+            opensAtLogin = true
+            canChangeLogin = true
         case .disabled:
-            loginCheckbox.state = .off
-            loginCheckbox.isEnabled = true
+            opensAtLogin = false
+            canChangeLogin = true
         case .requiresApproval:
-            loginCheckbox.state = .on
-            loginCheckbox.isEnabled = true
+            opensAtLogin = true
+            canChangeLogin = true
             note = SystemLaunchAtLogin.approvalMessage
         case .unavailable(let why):
-            loginCheckbox.state = .off
-            loginCheckbox.isEnabled = false
+            opensAtLogin = false
+            canChangeLogin = false
             note = why
         }
         if let error { note = error }
-        loginNote.stringValue = note
-        loginNote.textColor = error == nil ? .secondaryLabelColor : .systemRed
-        loginNoteRow?.isHidden = note.isEmpty
-        updateHeight()
+        loginNote = note
+        loginNoteIsProblem = error != nil
     }
+}
+
+struct GeneralPaneView: View {
+    @Bindable var model: GeneralPaneModel
+    var width: CGFloat = PaneMetrics.formWidth
+
+    var body: some View {
+        Form {
+            Section {
+                ShortcutRow(model: model)
+                Toggle("Open at login", isOn: Binding(get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) }))
+                    .settingsSwitch()
+                    .disabled(!model.canChangeLogin)
+            } footer: {
+                if !model.loginNote.isEmpty { NoteText(text: model.loginNote, isProblem: model.loginNoteIsProblem) }
+            }
+
+            Section("Appearance") {
+                if model.hasThumbnails {
+                    ThemeGrid(names: model.themeNames, selected: model.themeName, thumbnail: { model.thumbnail($0) },
+                              select: { model.setTheme($0) })
+                        .frame(maxWidth: .infinity, alignment: .center)
+                } else {
+                    Picker("Theme", selection: Binding(get: { model.themeName }, set: { model.setTheme($0) })) {
+                        ForEach(model.themeNames, id: \.self) { Text($0).tag($0) }
+                    }
+                    .disabled(model.themeNames.count < 2)
+                }
+                Picker(selection: Binding(get: { model.material }, set: { model.setMaterial($0) })) {
+                    ForEach(PanelMaterialChoice.allCases, id: \.self) { Text($0.title).tag($0) }
+                } label: {
+                    RowLabel(title: "Panel material", detail: GeneralPaneModel.materialDetail)
+                }
+                .disabled(!model.materialApplies)
+                LabeledContent("Visible rows") {
+                    HStack(spacing: 4) {
+                        Text("\(model.visibleRows)")
+                            .monospacedDigit()
+                        Stepper("Visible rows", value: Binding(get: { model.visibleRows }, set: { model.setRows($0) }),
+                                in: MonocleCore.Settings.visibleRowRange)
+                            .labelsHidden()
+                    }
+                }
+                Toggle(isOn: Binding(get: { model.showRowShortcuts }, set: { model.setShowRowShortcuts($0) })) {
+                    RowLabel(title: "Show ⌘-number hints", detail: GeneralPaneModel.rowShortcutsDetail)
+                }
+                .settingsSwitch()
+            }
+
+            Section {
+                InstantSendIntroRow(shortcut: model.shortcut)
+                Toggle(GeneralPaneModel.instantSendTitle,
+                       isOn: Binding(get: { model.instantSendText }, set: { model.setInstantSendText($0) }))
+                    .settingsSwitch()
+            } header: {
+                Text("Instant Send")
+            } footer: {
+                NoteText(text: GeneralPaneModel.instantSendFootnote)
+            }
+
+        }
+        .paneForm(width: width)
+    }
+}
+
+/// The shortcut row, with the line about it under its label; the General tab and the first-run window share it.
+struct ShortcutRow: View {
+    var model: GeneralPaneModel
+    var body: some View {
+        HStack {
+            RowLabel(title: "Keyboard shortcut", detail: model.hotkeyNote, isProblem: model.hotkeyNoteIsProblem)
+            Spacer(minLength: 12)
+            RecorderField(control: model.recorder)
+                .frame(width: HotkeyRecorderControl.size.width, height: HotkeyRecorderControl.size.height)
+        }
+    }
+}
+
+/// What holding the shortcut does (SPEC 20), as an introductory row with its own tile.
+struct InstantSendIntroRow: View {
+    var shortcut: String
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            SymbolTile(symbol: "hand.point.up.left", color: .orange, side: 26)
+            RowLabel(title: "Hold the shortcut to send what’s selected", detail: GeneralPaneModel.instantSendIntro(shortcut: shortcut))
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// The General tab.
+@MainActor
+final class GeneralPaneViewController: PaneHostingController<GeneralPaneView> {
+    typealias Services = GeneralPaneModel.Services
+    let model: GeneralPaneModel
+
+    init(services: Services) {
+        let model = GeneralPaneModel(services: services)
+        self.model = model
+        super.init(rootView: GeneralPaneView(model: model), title: "General")
+        onAppear = { [weak model] in model?.activate() }
+        onDisappear = { [weak model] in model?.deactivate() }
+    }
+
+    @available(*, unavailable)
+    @MainActor required dynamic init?(coder: NSCoder) { fatalError("not used") }
+
+    var recorder: HotkeyRecorderControl { model.recorder }
+    func activate() { model.activate() }
+    func deactivate() { model.deactivate() }
 }

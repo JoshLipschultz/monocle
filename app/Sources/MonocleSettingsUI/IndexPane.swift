@@ -1,4 +1,6 @@
 import AppKit
+import Observation
+import SwiftUI
 import MonocleCore
 
 /// Asks the user for folders to index. The real one runs an open panel; tests pass a fake.
@@ -94,7 +96,7 @@ enum IndexPaneModel {
     /// (pane `com.apple.settings.PrivacySecurity.extension`, anchor `Privacy_FilesAndFolders`).
     /// Only ever handed to the presenter's URL hook.
     static let filesAndFoldersURL = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders")!
-    static let openPrivacyTitle = "Open Files & Folders Settings"
+    static let openPrivacyTitle = "Open Privacy & Security"
 
     /// Always shown under the list: why a prompt appears, and where to change the answer.
     static let permissionNote = "macOS asks before Monocle may read some folders, such as Desktop, Documents and Downloads: once for each folder, the first time it is scanned. If you chose Don’t Allow, turn the folder on for Monocle in System Settings > Privacy & Security > Files & Folders, then click Rescan Now."
@@ -111,7 +113,7 @@ enum IndexPaneModel {
         case "Could not be read": return "Unreadable"
         case "Listed twice": return "Duplicate"
         case "Not a full path": return "Not a Full Path"
-        default: return "Problem"
+        default: return "Needs Attention"
         }
     }
 
@@ -205,16 +207,12 @@ enum IndexPaneModel {
     }
 }
 
-/// The File Search tab of Settings: the on/off switch, one line about what is found, and
-/// Manage Folders…, which opens the Folders page of the Index & Keywords window where the
-/// folders, their state and the rules are (SPEC 16, 18).
+/// The File Search tab's state: the index's switch and one line about what is found. The
+/// folders, their state and the rules are on the Folders page of the Index & Keywords window
+/// (SPEC 16, 18), which Manage Folders… opens.
 @MainActor
-final class IndexPaneViewController: NSViewController {
-    /// The tab's name: what it is about (which folders are searched), not how (an index).
-    static let tabTitle = "File Search"
-    static let manageTitle = "Manage Folders…"
-    static let manageNote = "Choose the folders to search, see what each holds, and leave out files and folders by name. Option-Command-I opens the same window from the launcher."
-
+@Observable
+final class FileSearchTabModel {
     struct Services {
         var store: SettingsStore
         /// Looked up each time the tab is shown: the index may register after this module.
@@ -234,47 +232,19 @@ final class IndexPaneViewController: NSViewController {
         }
     }
 
-    private let services: Services
-    private var source: (any IndexStatusSource)?
-    private var relayToken: Int?
-    private var observation: SettingsStore.Observation?
-    private let form = Form()
+    @ObservationIgnored let services: Services
+    @ObservationIgnored private var source: (any IndexStatusSource)?
+    @ObservationIgnored private var relayToken: Int?
+    @ObservationIgnored private var observation: SettingsStore.Observation?
 
-    let enableCheckbox = NSButton(checkboxWithTitle: IndexPaneModel.enableTitle, target: nil, action: nil)
-    let summaryLabel = Form.note("", width: PaneMetrics.controlColumn)
-    let manageButton = NSButton(title: IndexPaneViewController.manageTitle, target: nil, action: nil)
+    private(set) var isEnabled = false
+    private(set) var hasIndex = false
+    private(set) var summary = ""
+    private(set) var folderCount = 0
 
     init(services: Services) {
         self.services = services
-        super.init(nibName: nil, bundle: nil)
-        title = IndexPaneViewController.tabTitle
-    }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    var formLabels: [NSTextField] { form.labels }
-
-    override func loadView() {
-        let root = makePaneRoot(height: 200)
-        form.onAction(enableCheckbox) { [weak self] c in self?.setFileSearch((c as? NSButton)?.state == .on) }
-        form.row("File search", enableCheckbox)
-        form.noteRow(summaryLabel)
-        form.onAction(manageButton) { [weak self] _ in self?.services.manageFolders() }
-        form.row("Folders", manageButton)
-        form.note(IndexPaneViewController.manageNote)
-        form.install(in: root)
-        view = root
         refresh()
-    }
-
-    override func viewWillAppear() {
-        super.viewWillAppear()
-        activate()
-    }
-
-    override func viewDidDisappear() {
-        super.viewDidDisappear()
-        deactivate()
     }
 
     /// Starts following the index (through the relay, which the Folders page shares) and the store.
@@ -296,16 +266,12 @@ final class IndexPaneViewController: NSViewController {
     }
 
     func refresh() {
-        guard isViewLoaded else { return }
         let live = source ?? services.indexStatus()
-        let enabled = live?.isEnabled ?? false
-        enableCheckbox.state = enabled ? .on : .off
-        enableCheckbox.isEnabled = live != nil
+        isEnabled = live?.isEnabled ?? false
+        hasIndex = live != nil
         let folders = services.store.settings.indexedFolders
-        summaryLabel.stringValue = IndexPaneModel.summary(folders: folders, status: live?.indexFolders, enabled: enabled,
-                                                          locale: services.locale)
-        let size = NSSize(width: PaneMetrics.width, height: form.fittingHeight())
-        if size != preferredContentSize { preferredContentSize = size }
+        folderCount = folders.count
+        summary = IndexPaneModel.summary(folders: folders, status: live?.indexFolders, enabled: isEnabled, locale: services.locale)
     }
 
     /// The switch. Turning it on is when the index first reads the folders, and so when macOS
@@ -314,4 +280,62 @@ final class IndexPaneViewController: NSViewController {
         (source ?? services.indexStatus())?.setEnabled(on)
         refresh()
     }
+
+    func manageFolders() { services.manageFolders() }
+}
+
+struct FileSearchTabView: View {
+    var model: FileSearchTabModel
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(IndexPaneModel.enableTitle, isOn: Binding(get: { model.isEnabled }, set: { model.setFileSearch($0) }))
+                    .settingsSwitch()
+                    .disabled(!model.hasIndex)
+            } footer: {
+                NoteText(text: model.summary)
+            }
+            Section {
+                LabeledContent {
+                    Button(IndexPaneViewController.manageTitle) { model.manageFolders() }
+                } label: {
+                    RowLabel(title: "Folders and exclusions", detail: IndexPaneViewController.manageDetail(folders: model.folderCount))
+                }
+            } footer: {
+                NoteText(text: IndexPaneViewController.manageNote)
+            }
+        }
+        .paneForm(width: PaneMetrics.formWidth)
+    }
+}
+
+/// The File Search tab of Settings.
+@MainActor
+final class IndexPaneViewController: PaneHostingController<FileSearchTabView> {
+    typealias Services = FileSearchTabModel.Services
+    /// The tab's name: what it is about (which folders are searched), not how (an index).
+    static let tabTitle = "File Search"
+    static let manageTitle = "Manage Folders…"
+    static let manageNote = "Index & Keywords also opens from the launcher with ⌥⌘I."
+
+    static func manageDetail(folders n: Int) -> String {
+        n == 0 ? "No folders chosen" : "\(n) folder\(n == 1 ? "" : "s") chosen"
+    }
+
+    let model: FileSearchTabModel
+
+    init(services: Services) {
+        let model = FileSearchTabModel(services: services)
+        self.model = model
+        super.init(rootView: FileSearchTabView(model: model), title: IndexPaneViewController.tabTitle)
+        onAppear = { [weak model] in model?.activate() }
+        onDisappear = { [weak model] in model?.deactivate() }
+    }
+
+    @available(*, unavailable)
+    @MainActor required dynamic init?(coder: NSCoder) { fatalError("not used") }
+
+    func activate() { model.activate() }
+    func deactivate() { model.deactivate() }
 }

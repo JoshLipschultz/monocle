@@ -11,6 +11,28 @@ import MonocleUI
 // inside a window, so an off-screen picture of the page showed an empty table. Rows in the
 // section draw anywhere and look like the system's grouped lists.
 
+/// One row of a list in a settings page: a folder, an application.
+struct ListRow: Equatable {
+    var id: String
+    /// SF Symbol shown before the title, or nil.
+    var symbol: String?
+    /// A picture shown before the title in place of the symbol (an application's icon), or nil.
+    var image: NSImage?
+    var title: String
+    /// Secondary text at the right edge.
+    var detail: String = ""
+    /// A small capsule at the right edge, after the detail text ("Scanning", "No Access").
+    var badge: ListBadge?
+    var toolTip: String?
+}
+
+/// A state shown as a capsule in a list row.
+struct ListBadge: Equatable {
+    enum Style: Equatable { case progress, warning }
+    var text: String
+    var style: Style
+}
+
 /// Column widths shared by the header and the rows of a list, so they line up.
 enum ListColumns {
     static let keyword: CGFloat = 112

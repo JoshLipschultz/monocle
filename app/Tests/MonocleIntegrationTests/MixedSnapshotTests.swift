@@ -352,8 +352,9 @@ final class MixedSnapshotTests: XCTestCase {
             XCTAssertFalse(fields.currentFields.isEmpty, "\(pane.title) has no settings")
             XCTAssertEqual(Set(fields.currentFields.map(\.id)).count, fields.currentFields.count, "\(pane.title): a field id twice")
             // A page taller than the tab scrolls: the whole of it, for looking at.
-            if fields.frame.height > CommandsPaneViewController.height - 40 {
-                try writeSnapshot(try renderWhole(fields), "settings-module-\(pane.id.lowercased())-whole.png")
+            let whole = fields.wholePageView(title: pane.title)
+            if whole.frame.height > CommandsPaneViewController.height - 40 {
+                try writeSnapshot(try renderWhole(whole), "settings-module-\(pane.id.lowercased())-whole.png")
             }
         }
         // Dark appearance, the page with the most rows.
@@ -377,7 +378,7 @@ final class MixedSnapshotTests: XCTestCase {
 
         vc.sidebar.select("Currency")
         let fields = try XCTUnwrap(vc.fieldsView)
-        func lastUpdate() -> String? { (fields.controls["lastUpdate"] as? NSTextField)?.stringValue }
+        func lastUpdate() -> String? { fields.values["lastUpdate"]?.stringValue }
         let before = try XCTUnwrap(lastUpdate())
         XCTAssertFalse(before.isEmpty)
         let button = try XCTUnwrap(fields.currentFields.first { if case .button = $0.kind { return true } else { return false } })
@@ -391,9 +392,9 @@ final class MixedSnapshotTests: XCTestCase {
         XCTAssertNotEqual(lastUpdate(), before)
 
         // A page that is not showing is not touched by another module's news.
-        let control = fields.controls["lastUpdate"]
+        let reads = fields.reads
         vc.paneDidChange("SystemCommands")
-        XCTAssertTrue(fields.controls["lastUpdate"] === control)
+        XCTAssertEqual(fields.reads, reads)
     }
 
     // MARK: Symbols
@@ -450,6 +451,8 @@ func renderWhole(_ view: NSView, dark: Bool = false) throws -> CGImage {
     let frame = view.frame
     view.frame = host.bounds
     host.addSubview(view)
+    host.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.15))   // SwiftUI settles over a turn of the run loop
     host.layoutSubtreeIfNeeded()
     let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
                                              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -526,6 +529,7 @@ func renderTab(_ controller: NSViewController, dark: Bool = false) throws -> CGI
     view.frame = host.bounds
     host.addSubview(view)
     host.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.15))   // SwiftUI settles over a turn of the run loop
     host.layoutSubtreeIfNeeded()
     let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
                                              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,

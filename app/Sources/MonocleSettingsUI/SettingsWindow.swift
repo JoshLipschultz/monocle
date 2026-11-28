@@ -2,13 +2,15 @@ import AppKit
 import MonocleCore
 import MonocleUI
 
-/// Where the settings window was last left. Kept in the module's own folder
-/// (not in the user defaults), as the top-left corner: the window's height
-/// changes from tab to tab, its top-left corner does not.
+/// Where the settings window was last left, and on which tab. Kept in the module's own folder
+/// (not in the user defaults), as the top-left corner: the window's size changes from tab to
+/// tab, its top-left corner does not.
 enum WindowPlacement {
     struct Saved: Codable, Equatable {
         var x: Double
         var y: Double
+        /// The tab shown last. Absent in files written before tabs were remembered.
+        var tab: String?
     }
 
     static func file(in storage: StorageRoot) -> URL {
@@ -22,9 +24,17 @@ enum WindowPlacement {
         return CGPoint(x: saved.x, y: saved.y)
     }
 
+    /// The tab the window showed last, or nil.
+    static func loadTab(from storage: StorageRoot) -> String? {
+        guard let data = try? Data(contentsOf: file(in: storage)) else { return nil }
+        return (try? JSONDecoder().decode(Saved.self, from: data))?.tab
+    }
+
+    /// Saves the corner and, when given, the tab; without a tab the one saved before is kept.
     @discardableResult
-    static func save(topLeft: CGPoint, to storage: StorageRoot) -> Bool {
-        guard let data = try? JSONEncoder().encode(Saved(x: Double(topLeft.x), y: Double(topLeft.y))) else { return false }
+    static func save(topLeft: CGPoint, tab: String? = nil, to storage: StorageRoot) -> Bool {
+        let saved = Saved(x: Double(topLeft.x), y: Double(topLeft.y), tab: tab ?? loadTab(from: storage))
+        guard let data = try? JSONEncoder().encode(saved) else { return false }
         return (try? storage.write(data, to: file(in: storage))) != nil
     }
 
@@ -51,8 +61,9 @@ enum WindowPlacement {
 @MainActor
 final class SettingsWindow: ChordWindow {}
 
-/// Toolbar-style tabs, as in every system Settings window: the window takes
-/// the selected tab's name and height, and its top-left corner stays put.
+/// Toolbar-style tabs, as in every system Settings window: the window takes the selected tab's
+/// name and size (each pane has its own width, and is as tall as its content), and its top-left
+/// corner stays put.
 @MainActor
 final class SettingsTabViewController: NSTabViewController {
     struct Tab {
@@ -64,6 +75,8 @@ final class SettingsTabViewController: NSTabViewController {
     static let generalID = "general", indexID = "index", commandsID = "commands", aboutID = "about"
 
     private(set) var tabs: [Tab] = []
+    /// Told the tab the user moved to.
+    var onTabChange: (String) -> Void = { _ in }
 
     init(tabs: [Tab]) {
         super.init(nibName: nil, bundle: nil)
@@ -84,9 +97,14 @@ final class SettingsTabViewController: NSTabViewController {
         if let index = tabs.firstIndex(where: { $0.id == id }) { selectedTabViewItemIndex = index }
     }
 
+    var selectedTabID: String? {
+        tabs.indices.contains(selectedTabViewItemIndex) ? tabs[selectedTabViewItemIndex].id : nil
+    }
+
     override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         super.tabView(tabView, didSelect: tabViewItem)
         fitWindow(animated: true)
+        if let id = selectedTabID { onTabChange(id) }
     }
 
     /// A tab grew or shrank (a message appeared, a folder was denied): the window follows.
@@ -128,13 +146,12 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
     /// button that deletes something asks with. The real ones are made in `register`.
     private let fieldServices: ModuleFieldServices
     private var welcomeController: WelcomeViewController?
+    private var welcomeWindow: SettingsWindow?
     private var window: SettingsWindow?
     private var tabController: SettingsTabViewController?
     private var previewCache: [String: CGImage] = [:]
     /// The registrar's token for hearing that a module's page changed, while the tabs exist.
     private var paneObserver: Int?
-    /// Set while the window is being opened for the first launch.
-    private var welcome = false
 
     init(registrar: ModuleRegistrar, launchAtLogin: any LaunchAtLoginService, chooser: any FolderChooser,
          openURL: @escaping (URL) -> Void, fieldServices: ModuleFieldServices = .inert) {
@@ -149,12 +166,12 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0-dev"
     }
 
-    /// The tabs for what is registered right now. Services are looked up here,
-    /// when the window opens, never while modules are still registering.
-    private func makeGeneral(keyName: @escaping (Int) -> String, showsWelcome: Bool) -> GeneralPaneViewController {
+    /// What the General tab and the first launch are made from. Services are looked up here,
+    /// when a window opens, never while modules are still registering.
+    private func generalServices(keyName: @escaping (Int) -> String, showsWelcome: Bool) -> GeneralPaneModel.Services {
         let catalog = registrar.service(ThemeCatalog.self)
         previewCache = [:]
-        return GeneralPaneViewController(services: .init(
+        return GeneralPaneModel.Services(
             store: registrar.settings,
             hotkey: registrar.service(HotkeyStatusSource.self),
             themes: catalog,
@@ -163,26 +180,25 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
             showsWelcome: showsWelcome,
             themePreview: { [weak self] name in
                 if let cached = self?.previewCache[name] { return cached }
-                guard let theme = ThemePreview.theme(named: name, in: catalog), let image = ThemePreview.image(for: theme) else { return nil }
+                guard let theme = ThemePreview.theme(named: name, in: catalog), let image = ThemePreview.thumbnail(for: theme) else { return nil }
                 self?.previewCache[name] = image
                 return image
-            }))
+            })
     }
 
-    /// The two steps of the first launch, or nil when no module provides file search: then
-    /// there is nothing to choose and the first launch is the General tab alone.
-    func makeWelcome(keyName: @escaping (Int) -> String) -> WelcomeViewController? {
-        guard hasIndex else { return nil }
-        return WelcomeViewController(
-            general: makeGeneral(keyName: keyName, showsWelcome: true),
-            files: FileSearchStepViewController(services: .init(
-                store: registrar.settings,
-                index: { [registrar] in registrar.service(IndexStatusSource.self) },
-                home: NSHomeDirectory())))
+    /// The first launch: the shortcut, the folders (when a module provides file search) and the theme.
+    func makeWelcome(keyName: @escaping (Int) -> String, icon: NSImage? = nil) -> WelcomeViewController {
+        let files = hasIndex ? FileSearchStepModel(services: .init(
+            store: registrar.settings,
+            index: { [registrar] in registrar.service(IndexStatusSource.self) },
+            home: NSHomeDirectory())) : nil
+        return WelcomeViewController(general: GeneralPaneModel(services: generalServices(keyName: keyName, showsWelcome: true)),
+                                     files: files, icon: icon)
     }
 
+    /// The tabs for what is registered right now: General, Features, File Search, About.
     func makeTabs(version: String, icon: NSImage?, keyName: @escaping (Int) -> String) -> [SettingsTabViewController.Tab] {
-        let general = makeGeneral(keyName: keyName, showsWelcome: welcome)
+        let general = GeneralPaneViewController(services: generalServices(keyName: keyName, showsWelcome: false))
         let index = IndexPaneViewController(services: .init(
             store: registrar.settings,
             indexStatus: { [registrar] in registrar.service(IndexStatusSource.self) },
@@ -192,10 +208,6 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
         var tabs: [SettingsTabViewController.Tab] = [
             .init(id: SettingsTabViewController.generalID, symbol: "gearshape", controller: general),
         ]
-        // The File Search tab is about file search: it is offered once a module provides an index.
-        if hasIndex {
-            tabs.append(.init(id: SettingsTabViewController.indexID, symbol: "folder.badge.gearshape", controller: index))
-        }
         // Once a module publishes the engine table to the Index & Keywords window, its old page here goes.
         let enginesElsewhere = registrar.service(SearchEngineSettingsSource.self) != nil
         let panes = CommandsModel.panes(settingsPanes: registrar.settingsPanes.filter {
@@ -209,6 +221,10 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
                               controller: commands))
             // A page whose content changes by itself (rates updated, a command failed) is redrawn while it shows.
             paneObserver = registrar.observeSettingsPanes { [weak commands] id in commands?.paneDidChange(id) }
+        }
+        // The File Search tab is about file search: it is offered once a module provides an index.
+        if hasIndex {
+            tabs.append(.init(id: SettingsTabViewController.indexID, symbol: "doc.text.magnifyingglass", controller: index))
         }
         tabs.append(.init(id: SettingsTabViewController.aboutID, symbol: "info.circle",
                           controller: AboutPaneViewController(version: version, icon: icon, findsFiles: hasIndex)))
@@ -264,36 +280,42 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
 
     func showAbout() { show(tab: SettingsTabViewController.aboutID) }
 
-    /// The first launch. With file search: two steps in the window, the shortcut (the General
-    /// tab, with a line saying which shortcut opens the launcher) and then whether to find files
-    /// and in which folders; Done writes the folders, switches file search on and closes the
-    /// window. Without it: the General tab alone.
-    /// Either way the ordinary tabs are what the window shows the next time it opens.
+    /// The first launch (SPEC 17, DESIGN 6.5): a window of its own, 520 pt wide, with the
+    /// shortcut, the folders file search reads (when a module provides it) and the theme. Done
+    /// writes the folders, switches file search on and closes the window; closing it any other
+    /// way leaves file search off. The ordinary tabs are what Settings shows afterwards.
     func showWelcome() {
-        guard let controller = makeWelcome(keyName: KeyNames.currentLayout) else {
-            welcome = true
-            show(tab: SettingsTabViewController.generalID)
-            welcome = false
+        if let welcomeWindow, welcomeWindow.isVisible {
+            NSApp.activate()
+            welcomeWindow.makeKeyAndOrderFront(nil)
             return
         }
-        dropContent()
-        controller.onFinish = { [weak self] in
-            guard let window = self?.window else { return }
+        registrar.settings.reloadIfChangedOnDisk()
+        let controller = makeWelcome(keyName: KeyNames.currentLayout, icon: NSApp.applicationIconImage)
+        controller.model.onFinish = { [weak self] in
+            guard let window = self?.welcomeWindow else { return }
             window.makeFirstResponder(nil)
             window.close()
         }
-        controller.onSizeChange = { [weak self, weak controller] in
-            guard let self, let controller, let window = self.window, self.welcomeController === controller else { return }
-            SettingsWindowPresenter.fit(window, toContent: controller.preferredContentSize, animated: true)
-        }
-        let window = self.window ?? makeWindow()
+        let window = welcomeWindow ?? makeWelcomeWindow()
         window.contentViewController = controller
+        window.setContentSize(controller.preferredContentSize)
         welcomeController = controller
-        window.title = WelcomeViewController.windowTitle
-        SettingsWindowPresenter.fit(window, toContent: controller.preferredContentSize, animated: false)
-        place(window)
+        window.center()
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeWelcomeWindow() -> SettingsWindow {
+        let window = SettingsWindow(contentRect: NSRect(origin: .zero, size: WelcomeView.size),
+                                    styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.title = WelcomeModel.windowTitle
+        window.delegate = self
+        welcomeWindow = window
+        return window
     }
 
     /// Sizes a window to its content, keeping the title bar where it is.
@@ -316,8 +338,6 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
             (tab.controller as? GeneralPaneViewController)?.deactivate()
             (tab.controller as? IndexPaneViewController)?.deactivate()
         }
-        welcomeController?.deactivate()
-        welcomeController = nil
     }
 
     /// The one place Monocle makes itself the active application: a settings
@@ -334,7 +354,12 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
             let controller = SettingsTabViewController(tabs: makeTabs(version: SettingsWindowPresenter.appVersion,
                                                                       icon: NSApp.applicationIconImage,
                                                                       keyName: KeyNames.currentLayout))
-            if let tab { controller.select(tab: tab) }
+            // The tab asked for, else the one shown last.
+            if let tab = tab ?? WindowPlacement.loadTab(from: registrar.storage) { controller.select(tab: tab) }
+            // About is not a place to come back to: the status menu's About Monocle opens it.
+            controller.onTabChange = { [weak self] id in
+                if id != SettingsTabViewController.aboutID { self?.savePlacement(tab: id) }
+            }
             let window = self.window ?? makeWindow()
             window.contentViewController = controller
             tabController = controller
@@ -346,7 +371,7 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
     }
 
     private func makeWindow() -> SettingsWindow {
-        let window = SettingsWindow(contentRect: NSRect(x: 0, y: 0, width: PaneMetrics.width, height: 300),
+        let window = SettingsWindow(contentRect: NSRect(x: 0, y: 0, width: PaneMetrics.formWidth, height: 300),
                                     styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.toolbarStyle = .preference
@@ -366,14 +391,18 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
         }
     }
 
-    private func savePlacement() {
+    private func savePlacement(tab: String? = nil) {
         guard let window, window.isVisible else { return }
-        WindowPlacement.save(topLeft: CGPoint(x: window.frame.minX, y: window.frame.maxY), to: registrar.storage)
+        let shown = tabController?.selectedTabID == SettingsTabViewController.aboutID ? nil : tabController?.selectedTabID
+        WindowPlacement.save(topLeft: CGPoint(x: window.frame.minX, y: window.frame.maxY), tab: tab ?? shown, to: registrar.storage)
     }
 
     // MARK: NSWindowDelegate
 
-    func windowDidMove(_ notification: Notification) { savePlacement() }
+    func windowDidMove(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === window else { return }
+        savePlacement()
+    }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         // Ends editing, so a half-typed text field is saved, and stops the hotkey recorder.
@@ -382,6 +411,15 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let closing = notification.object as? NSWindow, closing === welcomeWindow {
+            welcomeController?.deactivate()
+            welcomeController = nil
+            closing.contentViewController = nil
+            if !NSApp.windows.contains(where: { $0 !== closing && $0.isVisible && $0.canBecomeKey && !($0 is NSPanel) }) {
+                NSApp.deactivate()
+            }
+            return
+        }
         savePlacement()
         window?.makeFirstResponder(nil)
         // The tabs are made again next time; dropping them now also returns the index's change callback.

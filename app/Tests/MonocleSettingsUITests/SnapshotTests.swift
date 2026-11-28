@@ -1,12 +1,14 @@
 import AppKit
+import SwiftUI
 import XCTest
 import MonocleCore
 import MonocleUI
 import MonocleTestSupport
 @testable import MonocleSettingsUI
 
-/// Every tab, laid out at its own size and drawn into build/snapshots/settings-*.png.
-/// No window, no open panel, no login item, no real folder: fakes and fixtures only.
+/// Every Settings tab and every step of the first-run window, laid out at its own size and drawn
+/// into build/snapshots/settings-*.png and welcome-*.png in light and dark. No window, no open
+/// panel, no login item, no real folder: fakes and fixtures only.
 @MainActor
 final class SnapshotTests: XCTestCase {
     private var storages: [StorageRoot] = []
@@ -14,95 +16,74 @@ final class SnapshotTests: XCTestCase {
         await MainActor.run { storages.forEach(TemporaryStorage.remove); storages = [] }
     }
 
-    func general(catalog: (any ThemeCatalog)?, login: FakeLogin = FakeLogin(), hotkey: FakeHotkey = FakeHotkey(), welcome: Bool = false,
-                 change: (inout Settings) -> Void = { _ in }) -> (GeneralPaneViewController, SettingsStore) {
+    func themes(dark: Bool = false) -> ThemeStore {
+        let store = ThemeStore(shippedDirectory: shippedThemes, userDirectory: nil)
+        store.systemIsDark = { dark }
+        return store
+    }
+
+    func generalServices(catalog: (any ThemeCatalog)?, login: FakeLogin = FakeLogin(), hotkey: FakeHotkey = FakeHotkey(),
+                         welcome: Bool = false, change: (inout MonocleCore.Settings) -> Void = { _ in })
+        -> (GeneralPaneModel.Services, SettingsStore) {
         let (storage, store) = makeStore(change)
         storages.append(storage)
         var cache: [String: CGImage] = [:]
-        let vc = GeneralPaneViewController(services: .init(
+        return (GeneralPaneModel.Services(
             store: store, hotkey: hotkey, themes: catalog, launchAtLogin: login, keyName: KeyNames.usANSI, showsWelcome: welcome,
             themePreview: { name in
                 if let c = cache[name] { return c }
                 guard let theme = ThemePreview.theme(named: name, in: catalog) else { return nil }
-                cache[name] = ThemePreview.image(for: theme)
+                cache[name] = ThemePreview.thumbnail(for: theme)
                 return cache[name]
-            }))
-        return (vc, store)
+            }), store)
     }
 
-    func index(source: FakeIndex?, change: (inout Settings) -> Void = { _ in }) -> (IndexPaneViewController, SettingsStore, Counter) {
-        let (storage, store) = makeStore(change)
-        storages.append(storage)
-        let manage = Counter()
-        let vc = IndexPaneViewController(services: .init(store: store, indexStatus: { source }, relay: IndexChangeRelay(),
-                                                         locale: Locale(identifier: "en_US"), manageFolders: { manage.count += 1 }))
-        return (vc, store, manage)
+    func testGeneral() throws {
+        let catalog = themes()
+        let (services, store) = generalServices(catalog: catalog)
+        let vc = GeneralPaneViewController(services: services)
+        XCTAssertEqual(vc.model.themeNames, ["System", "System Light", "System Dark", "Claude Dark", "Claude Light", "Claude Code", "Monocle"])
+        XCTAssertTrue(vc.model.hasThumbnails)
+        XCTAssertTrue(vc.model.materialApplies)
+        try writeSnapshot(try render(vc).image, "settings-general-light.png")
+        XCTAssertEqual(vc.preferredContentSize.width, PaneMetrics.formWidth)
+
+        // Dark, with a theme the material does not apply to and the options switched on (a
+        // page opened on these values: a switch flipped in place animates, and a picture of it
+        // mid-animation shows nothing useful).
+        // A shortcut other than the default, so the recorder shows its clear button.
+        store.update { $0.themeName = "Claude Dark"; $0.visibleRowCount = 12; $0.hotkey = .optionCommandSpace }
+        vc.model.setShowRowShortcuts(true)
+        vc.model.setInstantSendText(true)
+        XCTAssertFalse(vc.model.materialApplies)
+        XCTAssertTrue(vc.model.showRowShortcuts)
+        let reopened = GeneralPaneViewController(services: services)
+        XCTAssertTrue(reopened.model.instantSendText)
+        try writeSnapshot(try render(reopened, dark: true).image, "settings-general-dark.png")
     }
 
-    func testGeneralWithThemePreview() throws {
-        let themes = ThemeStore(shippedDirectory: shippedThemes, userDirectory: nil)
-        XCTAssertEqual(themes.themes.count, 6)
-        let (vc, store) = general(catalog: themes)
-        let r = try render(vc)
-        try writeSnapshot(r.image, "settings-general.png")
-        assertNothingClipped(vc.view)
-        assertLabelColumn(vc.formLabels, in: vc.view)
-        XCTAssertEqual(vc.themePopup.itemTitles, themes.themeNames)
-        XCTAssertEqual(vc.themePopup.titleOfSelectedItem, "System", "a fresh install's theme (SPEC 18)")
-        XCTAssertNotNil(vc.previewView.image)
-        XCTAssertEqual(vc.recorder.displayText, "⌥Space")
-        XCTAssertEqual(vc.rowsField.integerValue, 9)
-
-        // Dark appearance, another theme, a chord with every modifier.
-        store.update { $0.themeName = "Claude Light"; $0.visibleRowCount = 12 }
-        vc.refresh()
-        XCTAssertEqual(vc.themePopup.titleOfSelectedItem, "Claude Light")
-        let dark = try render(vc, dark: true)
-        try writeSnapshot(dark.image, "settings-general-dark.png")
-    }
-
-    /// The first launch, with the theme that follows the Mac's appearance picked.
-    func testGeneralOnTheFirstLaunchWithTheSystemTheme() throws {
-        let themes = ThemeStore(shippedDirectory: shippedThemes, userDirectory: nil)
-        themes.systemIsDark = { true }
-        let (vc, store) = general(catalog: themes, welcome: true) { $0.themeName = "System" }
-        let r = try render(vc)
-        try writeSnapshot(r.image, "settings-general-welcome.png")
-        assertNothingClipped(vc.view)
-        assertLabelColumn(vc.formLabels, in: vc.view)
-        XCTAssertTrue(vc.hotkeyNote.stringValue.hasPrefix("Press ⌥Space anywhere to open Monocle."))
-        XCTAssertEqual(vc.themePopup.titleOfSelectedItem, "System", "the pop-up shows what is saved, not what it resolves to")
-        XCTAssertEqual(vc.themePopup.itemTitles, ["Claude Dark", "Claude Light", "Claude Code", "System", "System Light", "System Dark", "Monocle"])
-        XCTAssertNotNil(vc.previewView.image, "the preview is the system theme for the Mac's appearance")
-        XCTAssertEqual(store.settings.themeName, "System")
-    }
-
+    /// Only names known (no theme to draw), a refused key while recording, and no login item.
     func testGeneralNamesOnlyAndMessages() throws {
         let login = FakeLogin(.unavailable(SystemLaunchAtLogin.notAnAppMessage))
-        let (vc, _) = general(catalog: NamesOnlyCatalog(), login: login)
-        _ = vc.view
-        XCTAssertNil(vc.previewView.superview, "no preview without themes to draw")
+        let (services, _) = generalServices(catalog: NamesOnlyCatalog(), login: login) { $0.themeName = "Claude Dark" }
+        let vc = GeneralPaneViewController(services: services)
+        XCTAssertFalse(vc.model.hasThumbnails, "no thumbnails without themes to draw: a pop-up instead")
         vc.recorder.beginRecording()
         vc.recorder.handleKey(keyCode: 0, modifiers: [])
-        XCTAssertEqual(vc.hotkeyNote.stringValue, HotkeyRecorderModel.needsModifierMessage)
-        XCTAssertFalse(vc.loginCheckbox.isEnabled)
-        let r = try render(vc)
-        try writeSnapshot(r.image, "settings-general-names-only-recording.png")
-        assertNothingClipped(vc.view)
-        assertLabelColumn(vc.formLabels, in: vc.view)
+        XCTAssertEqual(vc.model.hotkeyNote, HotkeyRecorderModel.needsModifierMessage)
+        XCTAssertFalse(vc.model.canChangeLogin)
+        try writeSnapshot(try render(vc).image, "settings-general-names-only-recording.png")
         vc.recorder.cancelRecording()
     }
 
-    func testGeneralWithoutCatalogStillShowsSavedTheme() throws {
-        let (vc, _) = general(catalog: nil) { $0.themeName = "Hand Written" }
-        _ = try render(vc)
-        XCTAssertEqual(vc.themePopup.itemTitles, ["Hand Written"])
-        XCTAssertFalse(vc.themePopup.isEnabled)
-        assertNothingClipped(vc.view)
+    func fileSearch(source: FakeIndex?, change: (inout MonocleCore.Settings) -> Void = { _ in }) -> IndexPaneViewController {
+        let (storage, store) = makeStore(change)
+        storages.append(storage)
+        return IndexPaneViewController(services: .init(store: store, indexStatus: { source }, relay: IndexChangeRelay(),
+                                                       locale: Locale(identifier: "en_US"), manageFolders: {}))
     }
 
-    /// The File Search tab is the switch, a line about what is found, and Manage Folders….
-    func testIndexWithStatus() throws {
+    func testFileSearch() throws {
         let folders = ["~/Desktop", "~/Documents", "~/Downloads", "~/Archive"]
         let source = FakeIndex([
             IndexFolderStatus(path: folders[0], entryCount: 412, lastScan: fixedNow.addingTimeInterval(-300)),
@@ -110,152 +91,105 @@ final class SnapshotTests: XCTestCase {
             IndexFolderStatus(path: folders[2], entryCount: 1, isScanning: true),
             IndexFolderStatus(path: folders[3], entryCount: 0, accessDenied: true),
         ])
-        let (vc, _, manage) = index(source: source) { $0.indexedFolders = folders }
-        _ = vc.view
+        let vc = fileSearch(source: source) { $0.indexedFolders = folders }
         vc.activate()
-        let r = try render(vc)
-        try writeSnapshot(r.image, "settings-index.png")
-        assertNothingClipped(vc.view)
-        assertLabelColumn(vc.formLabels, in: vc.view)
-        XCTAssertEqual(vc.enableCheckbox.state, .on)
-        XCTAssertEqual(vc.summaryLabel.stringValue, "48,624 items in 4 folders. macOS has not allowed access to 1 folder.")
-        XCTAssertEqual(vc.manageButton.title, "Manage Folders…")
-        vc.manageButton.performClick(nil)
-        XCTAssertEqual(manage.count, 1, "Manage Folders… opens the Folders page")
-        XCTAssertNotNil(source.onChange)
-        try writeSnapshot(try render(vc, dark: true).image, "settings-index-dark.png")
-        vc.deactivate()
-        XCTAssertNil(source.onChange, "the index's one listener slot is given back")
-    }
-
-    /// File search switched off (a fresh installation), and no index at all.
-    func testIndexSwitchedOffAndWithoutAnIndex() throws {
-        let off = FakeIndex([], enabled: false)
-        let (vc, _, _) = index(source: off)
-        _ = vc.view
-        vc.activate()
-        try writeSnapshot(try render(vc).image, "settings-index-off.png")
-        assertNothingClipped(vc.view)
-        XCTAssertEqual(vc.enableCheckbox.state, .off)
-        XCTAssertEqual(vc.summaryLabel.stringValue, IndexPaneModel.offMessage)
-        vc.enableCheckbox.performClick(nil)
-        XCTAssertEqual(off.switched, [true])
-        vc.deactivate()
-
-        let (none, _, _) = index(source: nil)
-        _ = none.view
-        none.activate()
-        try writeSnapshot(try render(none).image, "settings-index-no-source.png")
-        XCTAssertFalse(none.enableCheckbox.isEnabled)
-        XCTAssertEqual(none.summaryLabel.stringValue, IndexPaneModel.noIndexMessage)
-        none.deactivate()
-    }
-
-    func testCommands() throws {
-        var values: [String: JSONValue] = ["on": true, "confirm": true, "engine": "Second", "max": 200, "name": ""]
-        func field(_ id: String, _ label: String, _ kind: SettingsField.Kind, help: String = "") -> SettingsField {
-            SettingsField(id: id, label: label, help: help, kind: kind, get: { values[id] ?? .null }, set: { values[id] = $0 })
+        for dark in [false, true] {
+            try writeSnapshot(try render(vc, dark: dark).image, "settings-file-search-\(dark ? "dark" : "light").png")
         }
-        let panes = [
-            SettingsPane(id: "A", title: "Sample Commands", symbol: "power") {
-                [field("on", "Show sample commands in results", .toggle, help: "Type a command’s name, such as Sleep or Lock Screen, and press Return."),
-                 field("confirm", "Ask before commands that end your session", .toggle),
-                 field("name", "Opens with", .text(placeholder: "Terminal"), help: "Leave empty for the standard application."),
-                 field("engine", "Default engine", .choice(["First", "Second", "Third"])),
-                 field("max", "History size", .number(min: 10, max: 1000, step: 10), help: "Older entries are removed."),
-                 SettingsField(id: "info", label: "A label that is much too long for its column", kind: .info,
-                               get: { "Read-only text that is long enough to wrap onto a second line inside the control column of the form." }),
-                 field("clear", "History", .button(title: "Clear History…")),
-                 SettingsField(id: "table", label: "Keywords", kind: .table(columns: ["Keyword", "Name", "URL"]),
-                               get: { [["g", "Sample Search", "https://example.com/?q={query}"], ["w", "Sample Wiki", "https://example.org/{query}"]] })]
-            },
-            SettingsPane(id: "B", title: "Calculator", symbol: "equal.square") { [field("on", "Show calculations in results", .toggle)] },
-            SettingsPane(id: "C", title: "Emoji", symbol: "face.smiling") { [] },
-        ]
-        var clip = true
-        let all = CommandsModel.panes(settingsPanes: panes, menuCommands: [
-            MenuCommand(title: "Update Rates Now") {},
-            MenuCommand(title: "Clipboard History", isChecked: { clip }) { clip.toggle() },
-        ])
-        // A page with nothing on it is left out, and the status menu's switches get no page of
-        // their own (each is on its module's page). Pages no order knows are listed by title.
-        XCTAssertEqual(all.map(\.title), ["Calculator", "Sample Commands"])
-        let vc = CommandsPaneViewController(panes: all)
-        _ = vc.view
-        vc.sidebar.select("A")
-        let r = try render(vc)
-        try writeSnapshot(r.image, "settings-commands.png")
-        assertNothingClipped(vc.view)
-        XCTAssertEqual(vc.selectedPaneID, "A")
-        let fields = try XCTUnwrap(vc.fieldsView)
-        assertLabelColumn(fields.formLabels, in: fields)
+        vc.deactivate()
 
-        // A change goes to the module at once and the control stays (same fields came back).
-        let box = try XCTUnwrap(fields.controls["on"] as? NSButton)
-        box.state = .off
-        _ = box.target?.perform(box.action, with: box)
-        XCTAssertEqual(values["on"], false)
-        XCTAssertTrue(fields.controls["on"] === box)
-        let popup = try XCTUnwrap(fields.controls["engine"] as? NSPopUpButton)
-        XCTAssertEqual(popup.titleOfSelectedItem, "Second")
-
-        _ = clip
-
-        // Clicking the empty part of the list keeps the page.
-        vc.sidebar.select(nil)
-        XCTAssertEqual(vc.selectedPaneID, "A")
-        XCTAssertEqual(vc.sidebar.selectedID, "A")
+        let off = fileSearch(source: FakeIndex([], enabled: false))
+        off.activate()
+        try writeSnapshot(try render(off).image, "settings-file-search-off.png")
+        off.deactivate()
     }
 
-    func welcome(_ change: (inout Settings) -> Void = { _ in }) -> WelcomeViewController {
-        let themes = ThemeStore(shippedDirectory: shippedThemes, userDirectory: nil)
-        let (general, store) = general(catalog: themes, welcome: true, change: change)
-        return WelcomeViewController(general: general,
-                                     files: FileSearchStepViewController(services: .init(store: store, index: { nil }, home: fixtureHome)))
+    func featurePanes(values: @escaping () -> [String: JSONValue], set: @escaping (String, JSONValue) -> Void) -> [SettingsPane] {
+        func field(_ id: String, _ label: String, _ kind: SettingsField.Kind, help: String = "") -> SettingsField {
+            SettingsField(id: id, label: label, help: help, kind: kind, get: { values()[id] ?? .null }, set: { set(id, $0) })
+        }
+        return [
+            SettingsPane(id: "Calc", title: "Calculator", symbol: "equal.square") {
+                [field("on", "Show calculations in results", .toggle, help: "Type a sum such as 12 * 4 to see the answer as you type."),
+                 field("format", "Number format", .choice(["Automatic", "1,234.5", "1.234,5"])),
+                 SettingsField(id: "currency", label: "Currencies", kind: .info, get: { "Rates from 28 Nov 2026" })]
+            },
+            SettingsPane(id: "Clipboard", title: "Clipboard History", symbol: "list.clipboard") {
+                [field("clip", "Keep a history of what you copy", .toggle,
+                       help: "Text and file paths you copy are kept on this Mac only. Type “clip” and a space to search them."),
+                 SettingsField(id: "status", label: "Status", kind: .info, get: { "Recording · 3 items" }),
+                 field("max", "Items to keep", .number(min: 10, max: 1000, step: 10), help: "Pinned items do not count."),
+                 field("apps", "Never record from", .applicationList, help: "Copies made while one of these apps is in front are skipped."),
+                 field("clear", "Clear Clipboard History…", .button(title: "Clear Clipboard History…"),
+                       help: "Deletes every item, pinned ones included.")]
+            },
+            SettingsPane(id: "Actions", title: "Open in Terminal", symbol: "terminal") {
+                [field("term", "Open folders in", .application(placeholder: "Terminal")),
+                 SettingsField(id: "problem", label: "Problem", kind: .info, get: { "The app chosen before is not installed." })]
+            },
+            SettingsPane(id: "Sample", title: "Keywords Sample", symbol: "star") {
+                [field("rows", "Searches", .table(columns: ["Keyword", "Name", "URL"]), help: "Type a keyword and a space, then the search.")]
+            },
+        ]
+    }
+
+    func testFeatures() throws {
+        var values: [String: JSONValue] = ["on": true, "format": "Automatic", "clip": true, "max": 200,
+                                           "apps": ["fixture.quill", "com.bitwarden.desktop"], "term": "",
+                                           "rows": [["g", "Google", "https://www.google.com/search?q={searchTerms}"],
+                                                    ["w", "Wikipedia", "https://en.wikipedia.org/w/index.php?search={searchTerms}"]]]
+        let panes = featurePanes(values: { values }, set: { values[$0] = $1 })
+        let vc = CommandsPaneViewController(panes: CommandsModel.panes(settingsPanes: panes),
+                                            services: ModuleFieldServices(applications: FakeApplications(), confirmer: RefusingConfirmer()))
+        XCTAssertEqual(vc.panes.map(\.title), ["Calculator", "Clipboard History", "Open in Terminal", "Keywords Sample"])
+        XCTAssertEqual(vc.selectedPaneID, "Calc", "the first page shows")
+        for pane in vc.panes {
+            vc.sidebar.select(pane.id)
+            XCTAssertEqual(vc.selectedPaneID, pane.id)
+            for dark in [false, true] {
+                try writeSnapshot(try render(vc, dark: dark).image, "settings-features-\(pane.id.lowercased())-\(dark ? "dark" : "light").png")
+            }
+        }
+        XCTAssertEqual(vc.preferredContentSize, PaneMetrics.featuresSize)
+    }
+
+    func welcome(index: FakeIndex?, dark: Bool = false) -> WelcomeViewController {
+        let (services, store) = generalServices(catalog: themes(dark: dark), welcome: true)
+        let files = index.map { source in FileSearchStepModel(services: .init(store: store, index: { source }, home: fixtureHome)) }
+        return WelcomeViewController(general: GeneralPaneModel(services: services), files: files, icon: appIcon)
     }
 
     func testWelcomeSteps() throws {
-        let vc = welcome()
-        _ = vc.view
-        var r = try render(vc)
-        try writeSnapshot(r.image, "settings-welcome-shortcut.png")
-        assertNothingClipped(vc.view)
-        assertLabelColumn(vc.general.formLabels, in: vc.view)
-
-        vc.next()
-        r = try render(vc)
-        try writeSnapshot(r.image, "settings-welcome-files.png")
-        assertNothingClipped(vc.view)
-        assertLabelColumn(vc.files.formLabels, in: vc.view)
-        // The buttons sit in the bar under the step, Done at the right margin.
-        let done = vc.nextButton.convert(vc.nextButton.bounds, to: vc.view)
-        let back = vc.backButton.convert(vc.backButton.bounds, to: vc.view)
-        XCTAssertEqual(done.maxX, PaneMetrics.width - PaneMetrics.margin, accuracy: 0.5)
-        XCTAssertLessThan(back.maxX, done.minX)
-        XCTAssertGreaterThanOrEqual(done.minY, vc.files.view.frame.maxY)
-        try writeSnapshot(try render(vc, dark: true).image, "settings-welcome-files-dark.png")
-
-        vc.files.enableCheckbox.performClick(nil)
-        r = try render(vc)
-        try writeSnapshot(r.image, "settings-welcome-files-off.png")
-        assertNothingClipped(vc.view)
-        vc.deactivate()
-    }
-
-    func testAboutWithFiles() throws {
-        let vc = AboutPaneViewController(version: "0.1.0", icon: nil, findsFiles: true)
-        let r = try render(vc)
-        try writeSnapshot(r.image, "settings-about-files.png")
-        assertNothingClipped(vc.view)
-        XCTAssertEqual(vc.taglineLabel.stringValue, "A fast keyboard launcher for apps, files, commands and quick answers.")
+        for dark in [false, true] {
+            let vc = welcome(index: FakeIndex([], enabled: false), dark: dark)
+            let suffix = dark ? "dark" : "light"
+            XCTAssertEqual(vc.model.steps, [.shortcut, .folders, .theme])
+            try writeSnapshot(try render(vc, dark: dark).image, "welcome-1-shortcut-\(suffix).png")
+            vc.model.next()
+            try writeSnapshot(try render(vc, dark: dark).image, "welcome-2-folders-\(suffix).png")
+            vc.model.next()
+            try writeSnapshot(try render(vc, dark: dark).image, "welcome-3-theme-\(suffix).png")
+            XCTAssertEqual(vc.model.nextTitle, "Done")
+            XCTAssertEqual(vc.preferredContentSize, WelcomeView.size, "the window keeps one size through the steps")
+            vc.deactivate()
+        }
+        // File search switched off on the folders step.
+        let off = welcome(index: FakeIndex([], enabled: false))
+        off.model.next()
+        off.model.files?.setEnabled(false)
+        try writeSnapshot(try render(off).image, "welcome-2-folders-off.png")
+        off.deactivate()
     }
 
     func testAbout() throws {
-        let vc = AboutPaneViewController(version: "0.1.0", icon: nil)
-        let r = try render(vc)
-        try writeSnapshot(r.image, "settings-about.png")
-        assertNothingClipped(vc.view)
-        XCTAssertEqual(vc.versionLabel.stringValue, "Version 0.1.0")
-        XCTAssertEqual(vc.nameLabel.stringValue, "Monocle")
+        XCTAssertNotNil(appIcon, "the bundle's icon, concept A")
+        let vc = AboutPaneViewController(version: "0.4.0", icon: appIcon, findsFiles: true)
+        XCTAssertEqual(vc.tagline, AboutPaneViewController.taglineWithFiles)
+        for dark in [false, true] {
+            try writeSnapshot(try render(vc, dark: dark).image, "settings-about-\(dark ? "dark" : "light").png")
+        }
+        XCTAssertEqual(vc.preferredContentSize.width, PaneMetrics.aboutWidth)
+        XCTAssertEqual(AboutPaneViewController.versionText("0.4.0"), "Version 0.4.0")
+        XCTAssertEqual(AboutPaneViewController(version: "1", icon: nil).tagline, AboutPaneViewController.tagline)
     }
 }

@@ -30,13 +30,26 @@ final class SettingsUIModuleTests: XCTestCase {
         let registrar = ModuleRegistrar(storage: storage, settings: SettingsStore(storage: storage), clock: FixedClock(date: fixedNow))
         let presenter = SettingsWindowPresenter(registrar: registrar, launchAtLogin: FakeLogin(), chooser: FakeChooser())
         var tabs = presenter.makeTabs(version: "1.2", icon: nil, keyName: KeyNames.usANSI)
-        XCTAssertEqual(tabs.map(\.id), ["general", "index", "about"], "no Commands tab when no module registered a page")
-        XCTAssertEqual(tabs.map { $0.controller.title }, ["General", "Index", "About"])
+        XCTAssertEqual(tabs.map(\.id), ["general", "about"],
+                       "no Index tab without a file index, no Features tab when no module registered a page")
+        XCTAssertEqual(tabs.map { $0.controller.title }, ["General", "About"])
+        XCTAssertFalse(presenter.hasIndex)
 
-        registrar.add(settingsPane: SettingsPane(id: "X", title: "Sample", symbol: "star") { [] })
-        registrar.provide(ThemeCatalog.self, ThemeStore(shippedDirectory: shippedThemes, userDirectory: nil))
+        // A page with nothing on it (a module whose settings do not apply yet) is no reason for a tab.
+        registrar.add(settingsPane: SettingsPane(id: "E", title: "Nothing Yet", symbol: "star") { [] })
         tabs = presenter.makeTabs(version: "1.2", icon: nil, keyName: KeyNames.usANSI)
+        XCTAssertEqual(tabs.map(\.id), ["general", "about"])
+
+        registrar.add(settingsPane: SettingsPane(id: "X", title: "Sample", symbol: "star") {
+            [SettingsField(id: "on", label: "Sample switch", kind: .toggle, get: { .bool(true) })]
+        })
+        registrar.provide(ThemeCatalog.self, ThemeStore(shippedDirectory: shippedThemes, userDirectory: nil))
+        registrar.provide(IndexStatusSource.self, FakeIndex([]))
+        tabs = presenter.makeTabs(version: "1.2", icon: nil, keyName: KeyNames.usANSI)
+        XCTAssertTrue(presenter.hasIndex)
         XCTAssertEqual(tabs.map(\.id), ["general", "index", "commands", "about"])
+        XCTAssertEqual(tabs.map { $0.controller.title }, ["General", "Index", "Features", "About"])
+        XCTAssertEqual((tabs[2].controller as? CommandsPaneViewController)?.panes.map(\.id), ["X"], "the empty page is left out")
         let general = try XCTUnwrap(tabs[0].controller as? GeneralPaneViewController)
         _ = general.view
         XCTAssertNotNil(general.previewView.image, "the app's catalog is a ThemeStore: the preview is drawn")
@@ -53,6 +66,8 @@ final class SettingsUIModuleTests: XCTestCase {
         XCTAssertEqual(WindowChord.chord(modifiers: [.command, .shift], characters: "z"), .edit(Selector(("redo:"))))
         XCTAssertNil(WindowChord.chord(modifiers: [.command, .option], characters: "w"))
         XCTAssertNil(WindowChord.chord(modifiers: [], characters: "w"))
+        // Emoji & Symbols, which the Edit menu would carry.
+        XCTAssertEqual(WindowChord.chord(modifiers: [.command, .control], characters: " "), .characterPalette)
     }
 
     func testWindowPlacement() {
@@ -189,6 +204,25 @@ final class HotkeyRecorderTests: XCTestCase {
         XCTAssertEqual(vc.hotkeyNote.stringValue, GeneralPaneViewController.hotkeyHelp)
         XCTAssertEqual(vc.recorder.displayText, "⌥⌘Space")
         vc.deactivate()
+    }
+
+    /// The first launch: the line under the recorder says which shortcut opens the launcher. A
+    /// problem still replaces it, and it comes back when the problem is cleared.
+    func testTheFirstLaunchSaysWhichShortcutOpensTheLauncher() {
+        let (storage, store) = makeStore()
+        defer { TemporaryStorage.remove(storage) }
+        let vc = GeneralPaneViewController(services: .init(store: store, hotkey: FakeHotkey(), themes: NamesOnlyCatalog(),
+                                                           launchAtLogin: FakeLogin(), keyName: KeyNames.usANSI, showsWelcome: true,
+                                                           themePreview: { _ in nil }))
+        _ = vc.view
+        XCTAssertEqual(vc.hotkeyNote.stringValue,
+                       "Press ⌥Space anywhere to open Monocle. To change it, click the shortcut, then press the keys you want.")
+        vc.showHotkeyMessage(HotkeyRecorderModel.needsModifierMessage, isProblem: true)
+        XCTAssertEqual(vc.hotkeyNote.stringValue, HotkeyRecorderModel.needsModifierMessage)
+        vc.showHotkeyMessage(nil, isProblem: false)
+        XCTAssertTrue(vc.hotkeyNote.stringValue.hasPrefix("Press ⌥Space anywhere"))
+        XCTAssertEqual(vc.formLabels.first?.stringValue, "Shortcut:")
+        XCTAssertTrue(GeneralPaneViewController.hotkeyHelp.contains("Escape keeps the current one"))
     }
 
     func testThemeRowsAndLogin() throws {

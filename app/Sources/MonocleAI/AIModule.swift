@@ -11,15 +11,16 @@ import MonocleCore
 ///   installed;
 /// - a provider (`AIProvider`, id "ai") with the non-exclusive keywords "ask", "claude" and
 ///   "gemini", issuing "Ask Claude: <text>" / "Ask Gemini: <text>" rows (`ItemKind("ai.prompt")`)
-///   in the fallback tier, and the command rows "New Gemini chat", "New temporary Gemini chat"
-///   and, only when unconfirmed routes are switched on, "New Claude chat" (`ItemKind("ai.command")`);
+///   in the fallback tier, and the command rows "New Gemini Chat", "New Temporary Gemini Chat"
+///   and, only when unconfirmed routes are switched on in settings.json, "New Claude Chat"
+///   (`ItemKind("ai.command")`);
 /// - the default action of those two kinds;
 /// - a settings pane ("Assistants") over `Settings.modules["AI"]`.
 ///
 /// Side effects are `context.host.openURL(...)` and, for Gemini text, `copyToPasteboard` first
 /// (HandoffKit's two-step plan: no way to pass Gemini a prompt by URL is confirmed). Which
 /// assistants are installed is a read-only Launch Services lookup (`WorkspaceAppResolver`), made
-/// at start, on Reindex and at most once a minute when an action list opens; nothing is launched.
+/// at start, on Rescan Now and at most once a minute when an action list opens; nothing is launched.
 ///
 /// SPEC 15's ask mode (Command-Return, the assistant's accent in the field) is not part of this
 /// module: the launcher's key set is closed.
@@ -63,7 +64,7 @@ public enum AIModule: MonocleModule {
 
         let names = HandoffApp.allCases.map(\.displayName)
         registrar.add(settingsPane: SettingsPane(id: moduleName, title: "Assistants", symbol: "bubble.left.and.text.bubble.right") {
-            [SettingsField(id: "installed", label: "Installed", kind: .info,
+            [SettingsField(id: "installed", label: "Apps", kind: .info,
                            get: { .string(installedLine(environment.availability)) }),
              SettingsField(id: "defaultAssistant", label: "Default assistant",
                            help: "Listed first when both are offered.",
@@ -73,26 +74,45 @@ public enum AIModule: MonocleModule {
                                guard let app = HandoffApp.allCases.first(where: { $0.displayName == v.stringValue }) else { return }
                                change { $0.defaultAssistant = app.rawValue }
                            }),
-             SettingsField(id: "askFallback", label: "Offer to ask about typed questions",
-                           help: "Adds “Ask Claude” and “Ask Gemini” under the results for three or more words, or text ending in “?”. The keywords ask, claude and gemini always work.",
+             SettingsField(id: "askFallback", label: "Offer Ask Claude and Ask Gemini",
+                           help: "Shown under the results for a question: three or more words, or text ending in a question mark. The keywords ask, claude and gemini always work.",
                            kind: .toggle,
                            get: { .bool(options().askFallback) },
-                           set: { v in change { $0.askFallback = v.boolValue ?? true } }),
-             SettingsField(id: "showUnconfirmedRoutes", label: "Show “New Claude chat”",
-                           help: "The link for an empty Claude chat has not been confirmed to work, so it is hidden by default.",
-                           kind: .toggle,
-                           get: { .bool(options().showUnconfirmedRoutes) },
-                           set: { v in change { $0.showUnconfirmedRoutes = v.boolValue ?? false } })]
+                           set: { v in change { $0.askFallback = v.boolValue ?? true } })]
+            // `showUnconfirmedRoutes` ("New Claude Chat", whose link is not confirmed to work) has no
+            // control here: a setting that says it may not work is not one to ship. The key stays in
+            // settings.json (`modules.AI.showUnconfirmedRoutes`) for whoever wants to try the link.
         })
         return provider
     }
 
+    /// Which of the two apps are on this Mac, as the value next to the label "Apps".
     nonisolated static func installedLine(_ availability: HandoffAvailability) -> String {
         let installed = HandoffApp.allCases.filter { availability.isAvailable($0) }.map(\.displayName)
         switch installed.count {
-        case 0: return "Neither Claude nor Gemini was found on this Mac."
-        case 1: return "\(installed[0]) is installed."
-        default: return installed.joined(separator: " and ") + " are installed."
+        case 0: return "Neither Claude nor Gemini is installed"
+        case 1: return installed[0]
+        default: return installed.joined(separator: " and ")
         }
+    }
+}
+
+/// The module's wording where it differs from the kit's.
+enum AIText {
+    /// Command rows are Title Case, like every other command in the list ("Lock Screen",
+    /// "Hide Others"); the kit writes them in sentence case.
+    private static let titles: [String: String] = [
+        "handoff.claude.newchat": "New Claude Chat",
+        "handoff.gemini.newchat": "New Gemini Chat",
+        "handoff.gemini.tempchat": "New Temporary Gemini Chat",
+    ]
+
+    static func title(for action: HandoffAction) -> String { titles[action.id] ?? action.title }
+
+    /// The app's rule for subtitles (MODULE_GUIDE, "Wording"): a fragment has no full stop; two
+    /// sentences keep theirs. The kit ends every line with one.
+    static func subtitle(_ text: String) -> String {
+        guard text.hasSuffix("."), !text.dropLast().contains(". ") else { return text }
+        return String(text.dropLast())
     }
 }

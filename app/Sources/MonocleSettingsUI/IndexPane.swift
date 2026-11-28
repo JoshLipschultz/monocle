@@ -88,7 +88,7 @@ enum IndexPaneModel {
         return "on " + f.string(from: date)
     }
 
-    static let deniedToolTip = "macOS did not let Monocle read this folder. Allow it under System Settings > Privacy & Security > Files and Folders, then click Rescan."
+    static let deniedToolTip = "macOS did not let Monocle read this folder. Allow it under System Settings > Privacy & Security > Files and Folders, then click Rescan Now."
 
     /// One list row per folder in the settings, joined with the index status by the path string.
     static func rows(folders: [String], status: [IndexFolderStatus]?, now: Date, locale: Locale) -> [ListRow] {
@@ -114,7 +114,7 @@ enum IndexPaneModel {
         }
     }
 
-    static let noIndexMessage = "The file index is not running in this version of Monocle. Folders and rules are saved and will be used when it is."
+    static let noIndexMessage = "File search is not part of this version of Monocle yet. Folders and rules set here are saved for when it is."
 
     /// The line under the list.
     static func summary(folders: [String], status: [IndexFolderStatus]?, locale: Locale) -> String {
@@ -129,7 +129,7 @@ enum IndexPaneModel {
             parts.append("\(count(total, locale: locale)) in \(folders.count) folder\(folders.count == 1 ? "" : "s").")
         }
         if denied > 0 {
-            parts.append("macOS denied access to \(denied) folder\(denied == 1 ? "" : "s"): allow Monocle under System Settings > Privacy & Security > Files and Folders, then click Rescan.")
+            parts.append("macOS denied access to \(denied) folder\(denied == 1 ? "" : "s"): allow Monocle under System Settings > Privacy & Security > Files and Folders, then click Rescan Now.")
         }
         return parts.joined(separator: " ")
     }

@@ -55,6 +55,104 @@ final class LauncherControllerTests: XCTestCase {
         XCTAssertFalse(c.content.field.stringValue.contains("\n"))
     }
 
+    /// Text that finds nothing shows one line saying so. It is drawn only: Return, a click and
+    /// Command-1 do nothing on it, and it goes as soon as something matches or the field is empty.
+    func testTextThatFindsNothingSaysSoAndCannotBeActedOn() {
+        let rig = Rig(theme: .fallback)
+        let c = rig.controller
+        var hides = 0
+        c.onRequestHide = { hides += 1; c.reset() }
+        XCTAssertFalse(c.showsNoResults, "an empty field is just empty")
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        c.type("   ")
+        XCTAssertFalse(c.showsNoResults, "spaces are not a search")
+        c.type("zzzzqq")
+        XCTAssertTrue(c.showsNoResults)
+        XCTAssertEqual(c.content.list.shownRowCount, 1)
+        XCTAssertNil(c.selectedItem)
+        c.handle(.returnKey)
+        c.handle(.commandDigit(1))
+        c.handle(.tab)
+        c.click(slot: 0)
+        XCTAssertEqual(rig.host.effects, [])
+        XCTAssertEqual(rig.ranker.events.count, 0)
+        XCTAssertEqual(hides, 0)
+        XCTAssertEqual(c.mode, .results)
+        c.type("sa")
+        XCTAssertFalse(c.showsNoResults)
+        XCTAssertGreaterThan(c.content.list.shownRowCount, 1)
+        // The same in an action list filtered down to nothing.
+        c.handle(.tab)
+        XCTAssertEqual(c.mode, .actions)
+        c.type("zzzzqq")
+        XCTAssertTrue(c.showsNoResults)
+        XCTAssertEqual(c.content.list.shownRowCount, 1)
+        c.handle(.returnKey)
+        XCTAssertEqual(rig.host.effects, [])
+        c.handle(.escape)
+        XCTAssertEqual(c.mode, .results)
+        XCTAssertFalse(c.showsNoResults)
+        c.handle(.escape)
+        XCTAssertEqual(hides, 1)
+    }
+
+    /// The chords a menu bar would carry, in the panel: Command-W closes it, Command-Q closes it
+    /// too (it does not quit Monocle), and Control-Command-Space is Emoji & Symbols.
+    func testPanelChords() {
+        func chord(_ modifiers: NSEvent.ModifierFlags, _ characters: String) -> WindowChord? {
+            WindowChord.chord(modifiers: modifiers, characters: characters)
+        }
+        XCTAssertTrue(PanelController.closesPanel(chord(.command, "w")))
+        XCTAssertTrue(PanelController.closesPanel(chord([.command, .capsLock], "W")))
+        XCTAssertTrue(PanelController.closesPanel(chord(.command, "q")))
+        XCTAssertFalse(PanelController.closesPanel(chord(.command, "m")))
+        XCTAssertFalse(PanelController.closesPanel(chord(.command, "c")))
+        XCTAssertFalse(PanelController.closesPanel(chord([.command, .option], "w")))
+        XCTAssertFalse(PanelController.closesPanel(nil))
+        XCTAssertEqual(chord([.command, .control], " "), .characterPalette)
+        XCTAssertEqual(chord([.command, .control, .capsLock], " "), .characterPalette)
+        XCTAssertNil(chord(.command, " "))
+        XCTAssertNil(chord([.option], " "), "the launcher's own shortcut is not a window chord")
+        XCTAssertNil(PanelController.editAction(modifiers: [.command, .control], characters: " "))
+    }
+
+    /// The shortcut next to Show Launcher, and what the menu says when it is not working.
+    func testShortcutInTheMenuAndItsProblemLine() {
+        let space = KeyNames.menuKeyEquivalent(.optionSpace, keyName: KeyNames.usANSI)
+        XCTAssertEqual(space?.key, " ")
+        XCTAssertEqual(space?.modifiers, [.option])
+        let k = try! HotkeyChord.validated(keyCode: 40, modifiers: Int(HotkeyChord.control | HotkeyChord.command)).get()
+        XCTAssertEqual(KeyNames.menuKeyEquivalent(k, keyName: KeyNames.usANSI)?.key, "k", "lower case: a capital would add Shift")
+        XCTAssertEqual(KeyNames.menuKeyEquivalent(k, keyName: KeyNames.usANSI)?.modifiers, [.control, .command])
+        let f5 = try! HotkeyChord.validated(keyCode: 96, modifiers: Int(HotkeyChord.command)).get()
+        XCTAssertEqual(KeyNames.menuKeyEquivalent(f5, keyName: KeyNames.usANSI)?.key, "\u{F708}")
+        let keypad = try! HotkeyChord.validated(keyCode: 82, modifiers: Int(HotkeyChord.command)).get()
+        XCTAssertNil(KeyNames.menuKeyEquivalent(keypad, keyName: KeyNames.usANSI), "a key a menu cannot show gets no shortcut beside it")
+        XCTAssertEqual(KeyNames.display(k, keyName: KeyNames.usANSI), "⌃⌘K", "the recorder's own name for the chord, not \"key 40\"")
+
+        func problem(_ registration: HotkeyCenter.Registration?, handler: Int32 = 0, suspended: Bool = false) -> String? {
+            HotkeyCenter.problem(registration: registration, handlerStatus: handler, suspended: suspended) {
+                KeyNames.display($0, keyName: KeyNames.usANSI)
+            }
+        }
+        XCTAssertNil(problem(.init(requested: .optionSpace, requestedStatus: 0, active: .optionSpace)),
+                     "registered as asked: nothing to say, whether or not a press has arrived yet")
+        XCTAssertEqual(problem(.init(requested: k, requestedStatus: -9878, fallback: .optionSpace, fallbackStatus: 0, active: .optionSpace)),
+                       "⌃⌘K is not available. Using ⌥Space.")
+        XCTAssertEqual(problem(nil), "No shortcut is active. Choose one in Settings.")
+        XCTAssertEqual(problem(.init(requested: k, requestedStatus: -9878)), "No shortcut is active. Choose one in Settings.")
+        XCTAssertEqual(problem(.init(requested: .optionSpace, requestedStatus: 0, active: .optionSpace, systemConflict: "entry")),
+                       "⌥Space is also a system shortcut and may not reach Monocle")
+        XCTAssertEqual(problem(nil, suspended: true), "The shortcut is paused while a new one is recorded")
+        let broken = problem(.init(requested: .optionSpace, requestedStatus: 0, active: .optionSpace), handler: -50)
+        XCTAssertEqual(broken, "The shortcut could not be set up. Use Show Launcher.")
+        for line in [broken, problem(nil), problem(.init(requested: k, requestedStatus: -9878, fallback: .optionSpace, fallbackStatus: 0,
+                                                         active: .optionSpace))] {
+            XCTAssertFalse(line?.contains("OSStatus") ?? true, "status numbers are for the log")
+            XCTAssertFalse(line?.contains("-9878") ?? true)
+        }
+    }
+
     func testReturnRunsTheDefaultActionAndReportsThePick() {
         let rig = Rig(theme: .fallback)
         let c = rig.controller

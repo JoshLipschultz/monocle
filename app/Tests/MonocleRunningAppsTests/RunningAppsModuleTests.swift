@@ -118,9 +118,41 @@ final class RunningAppsModuleTests: XCTestCase {
         XCTAssertEqual(control.calls, [])
     }
 
-    func testKeywordsAreExclusiveAndNeedASpace() {
+    func testKeywordsNeedASpaceAndOnlySwitchLetsOthersAnswer() {
         XCTAssertEqual(provider.keywords.map(\.prefix), ["running", "quit", "switch"])
-        XCTAssertTrue(provider.keywords.allSatisfy { $0.exclusive && $0.requiresSpace && !$0.title.isEmpty })
+        XCTAssertTrue(provider.keywords.allSatisfy { $0.requiresSpace && !$0.title.isEmpty })
+        // "switch" is not exclusive: a System Settings page is called Switch Control.
+        XCTAssertEqual(provider.keywords.map(\.exclusive), [true, true, false])
+    }
+
+    /// Under "switch" the others still answer the text as typed; the running apps stay on top.
+    func testSwitchKeepsRunningAppsAboveWhatOthersAnswer() {
+        start()
+        let neighbour = FixtureProvider(id: "panes", kind: .text, names: ["Switch Control", "Switch Hub Manager"])
+        let pipeline = QueryPipeline(providers: [neighbour] + registrar.providers)
+        pipeline.kindRank.merge(registrar.kindRanks) { _, new in new }
+        XCTAssertEqual(pipeline.setQuery("switch").map(\.item.title), ["Switch Control", "Switch Hub Manager"])
+        XCTAssertEqual(pipeline.setQuery("switch ").map(\.item.title),
+                       ["Saffron Notes", "Quill", "Finder", "Harbor Mail", "Lantern", "Switch Control", "Switch Hub Manager"],
+                       "Return still goes to the previous app")
+        XCTAssertEqual(pipeline.setQuery("switch hm").map(\.item.title), ["Harbor Mail", "Switch Hub Manager"],
+                       "a running app found by two scattered letters is still above a title that starts with the whole text")
+        XCTAssertEqual(pipeline.setQuery("switch con").map(\.item.title), ["Switch Control"])
+        // "quit" and "running" stay exclusive.
+        XCTAssertEqual(pipeline.setQuery("quit ").map(\.item.id.provider).filter { $0 != "runningApps" }, [])
+    }
+
+    /// Under "quit" Return quits, and the row says so; under the other keywords it does not.
+    func testRowsUnderQuitSayThatReturnQuits() throws {
+        start()
+        XCTAssertEqual(try item("Lantern", in: "quit ").subtitle, "Return quits Lantern · Current app")
+        XCTAssertEqual(try item("Quill", in: "quit ").subtitle, "Return quits Quill · Hidden")
+        XCTAssertEqual(try item("Saffron Notes", in: "quit saf").subtitle, "Return quits Saffron Notes")
+        XCTAssertEqual(try item("Saffron Notes", in: "running saf").subtitle, "Running")
+        XCTAssertEqual(try item("Saffron Notes", in: "switch saf").subtitle, "Running")
+        XCTAssertEqual(try item("Lantern", in: "running ").subtitle, "Current app")
+        // The row is the same item under every keyword: same id, same actions.
+        XCTAssertEqual(try item("Lantern", in: "quit ").id, try item("Lantern", in: "running ").id)
     }
 
     // MARK: Listing
@@ -185,6 +217,24 @@ final class RunningAppsModuleTests: XCTestCase {
         XCTAssertEqual(titles(""), [])
     }
 
+    /// Without a keyword a command answers to the start of its own name and to nothing else:
+    /// not to scattered letters ("the", "hot" and "her" used to find Hide Others, which runs
+    /// unasked) and not to a later word.
+    func testWithoutAKeywordACommandAnswersOnlyToTheStartOfItsName() {
+        start()
+        for text in ["the", "hot", "her", "ies", "tes", "ot", "al", "all", "others", "other apps", "apps", "ho", "qa"] {
+            XCTAssertEqual(titles(text), [], text)
+        }
+        XCTAssertEqual(titles("hi"), ["Hide Others"])
+        XCTAssertEqual(titles("Hide  o"), ["Hide Others"], "case and doubled spaces aside")
+        XCTAssertEqual(titles("qu"), ["Quit All Other Apps"])
+        XCTAssertEqual(titles("quit all other apps"), ["Quit All Other Apps"])
+        XCTAssertEqual(titles("quit all other apps now"), [])
+        // Under a keyword the user has asked for these rows: the looser matching stays.
+        XCTAssertEqual(titles("running others").first, "Hide Others")
+        XCTAssertEqual(titles("quit oth"), ["Quit All Other Apps"])
+    }
+
     func testKeywordSilencesOtherProviders() {
         start()
         let neighbour = FixtureProvider(id: "apps", kind: .app, names: ["Quitter", "Saffron Notes"])
@@ -222,8 +272,8 @@ final class RunningAppsModuleTests: XCTestCase {
         XCTAssertEqual(list.filter(\.isDefault).map(\.id), ["switchTo"])
         XCTAssertEqual(list.filter(\.needsConfirmation).map(\.id), ["forceQuit"])
         XCTAssertEqual(list.filter(\.isDestructive).map(\.id), ["quit", "forceQuit"])
-        XCTAssertEqual(list[4].confirmationMessage, "Force “Saffron Notes” to quit?")
-        XCTAssertEqual(list[4].confirmationDetail, "Unsaved changes will be lost.")
+        XCTAssertEqual(list[4].confirmationMessage, "Do you want to force “Saffron Notes” to quit?", "the system's own wording")
+        XCTAssertEqual(list[4].confirmationDetail, "You will lose any unsaved changes.")
         XCTAssertEqual(list[4].confirmationButton, "Force Quit")
         XCTAssertTrue(list.allSatisfy { $0.icon != .none })
         XCTAssertEqual(try actions("Quill", typed: "running ").map(\.title)[1], "Show", "a hidden app offers Show, not Hide")
@@ -430,7 +480,7 @@ final class RunningAppsModuleTests: XCTestCase {
         let pane = try XCTUnwrap(registrar.settingsPanes.first)
         let fields = pane.fields()
         XCTAssertEqual(fields.map(\.id), ["enabled", "includeMenuBarApps", "keepRunning"])
-        XCTAssertEqual(fields[2].kind, .table(columns: ["Bundle Identifier"]))
+        XCTAssertEqual(fields[2].kind, .table(columns: ["App (bundle identifier)"]))
         fields[2].set(.array([.array([.string("test.fixture.harbormail")]), .array([.string(" ")]),
                               .array([.string("TEST.FIXTURE.HARBORMAIL")])]))
         XCTAssertEqual(pane.fields()[2].get(), .array([.array([.string("test.fixture.harbormail")])]))

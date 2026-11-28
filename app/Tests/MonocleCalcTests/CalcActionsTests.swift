@@ -33,7 +33,7 @@ final class CalcActionsTests: XCTestCase {
         let list = f.registrar.actions.actions(for: item, query: "5 km in miles", host: host)
         XCTAssertEqual(list.map(\.id), ["copyResult", "copyNumber", "continueCalculating"])
         XCTAssertEqual(list.map(\.title), ["Copy Result", "Copy Number", "Continue Calculating"])
-        XCTAssertEqual(list.map(\.subtitle), ["3.106855961 mi", "3.106855961", "Put the result in the search field"])
+        XCTAssertEqual(list.map(\.subtitle), ["3.106855961 mi", "3.106855961", "Puts the result in the search field"])
         XCTAssertEqual(list.filter(\.isDefault).map(\.id), ["copyResult"])
         XCTAssertTrue(list.allSatisfy { !$0.countsAsPick && !$0.needsConfirmation })
         for action in list {

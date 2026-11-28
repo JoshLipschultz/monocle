@@ -94,4 +94,38 @@ final class KeystrokeBenchmarkTests: XCTestCase {
         XCTAssertLessThan(allMedians.max() ?? 0, slowestLimit, "microseconds for the slowest plain keystroke with every provider")
         XCTAssertLessThan(a - b, addedLimit, "microseconds the other providers add to a plain application keystroke")
     }
+
+    /// Where the added time goes: each provider's own `query(_:into:)` for plain texts, asked
+    /// directly (no routing, no sort). Printed; only a loose ceiling is asserted.
+    func testCostOfEachProviderOnAPlainKeystroke() async {
+        let h = await AppHarness()
+        defer { h.remove() }
+        #if DEBUG
+        let runs = 60, limit = 50_000.0
+        #else
+        let runs = 600, limit = 250.0
+        #endif
+        let keys = ["s", "sa", "saf", "safari", "stu a"]
+        print("PROVIDER BENCH (microseconds per query, median of \(runs)); keys: " + keys.map { "\"\($0)\"" }.joined(separator: " "))
+        for provider in h.registrar.providers {
+            var cells: [String] = []
+            for key in keys {
+                let query = Query(raw: key, text: key)
+                var out: [Candidate] = []
+                out.reserveCapacity(64)
+                var times: [Double] = []
+                times.reserveCapacity(runs)
+                for _ in 0..<runs {
+                    out.removeAll(keepingCapacity: true)
+                    let t0 = DispatchTime.now().uptimeNanoseconds
+                    provider.query(query, into: &out)
+                    times.append(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000)
+                }
+                let m = median(times)
+                cells.append(String(format: "%6.2f", m))
+                XCTAssertLessThan(m, limit, "\(provider.id) on \"\(key)\"")
+            }
+            print("PROVIDER BENCH  " + provider.id.rawValue.padding(toLength: 14, withPad: " ", startingAt: 0) + cells.joined(separator: "  "))
+        }
+    }
 }

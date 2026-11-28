@@ -5,11 +5,12 @@ import SystemCommandsKit
 /// The one action of a system command row: run it. Return runs it; the Tab list shows it
 /// under the command's own name.
 ///
-/// Confirmation is MonocleCore's: the action carries `needsConfirmation` for the kit's
-/// confirming commands (restart, shut down, log out, empty the Trash, eject all disks), so
-/// the launcher asks with the kit's question, its sentence about what will be lost and its
-/// button name before `perform` is called, and refuses the action outright when it has no
-/// way to ask.
+/// Confirmation is MonocleCore's: the action carries `needsConfirmation` for every command
+/// of the app's catalogue that has a confirmation (the kit's restart, shut down, log out,
+/// empty the Trash and eject all disks, and the three the app adds in
+/// `SystemCommandCatalogue.rewordings`), so the launcher asks with the command's question, its
+/// sentence about what will be lost or changed and its button name before `perform` is called,
+/// and refuses the action outright when it has no way to ask.
 ///
 /// The command itself does not go through `ActionContext.host`: `ActionHost` has no call
 /// for locking, sleeping and the rest, so the seam is the kit's `SystemControl`, which the

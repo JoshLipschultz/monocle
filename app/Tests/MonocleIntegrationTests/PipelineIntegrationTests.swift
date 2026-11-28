@@ -2,9 +2,19 @@ import XCTest
 import MonocleCore
 import MonocleTestSupport
 import SystemCommandsKit
+import SettingsPanesKit
+import HandoffKit
 @testable import MonocleAI
+@testable import MonocleActions
+@testable import MonocleApps
 @testable import MonocleCalc
+@testable import MonocleClipboard
+@testable import MonocleCurrency
 @testable import MonocleEmoji
+@testable import MonocleFiles
+@testable import MonocleLearning
+@testable import MonocleSettingsUI
+@testable import MonocleWebSearch
 @testable import MonocleRunningApps
 @testable import MonocleSettingsPanes
 @testable import MonocleSystemCommands
@@ -36,6 +46,35 @@ final class PipelineIntegrationTests: XCTestCase {
         }
         XCTAssertEqual(names, AppHarness.moduleOrder)
         XCTAssertEqual(h.registered, AppHarness.moduleOrder)
+    }
+
+    /// The entry points the app itself calls (`register(in:)` of every module, which hold the
+    /// real mechanisms), in the app's order. They only register, so nothing is started, read or
+    /// sent here; a provider or settings page registered twice would stop the app at launch,
+    /// and would stop this test.
+    func testTheAppsOwnRegistrationsFitTogether() throws {
+        let storage = TemporaryStorage.make("monocle-composition")
+        defer { TemporaryStorage.remove(storage) }
+        let registrar = ModuleRegistrar(storage: storage, settings: SettingsStore(storage: storage),
+                                        clock: FixedClock(date: AppHarness.now))
+        let modules: [any MonocleModule.Type] = [
+            AppsModule.self, RunningAppsModule.self, FilesModule.self, CalcModule.self, CurrencyModule.self,
+            WebSearchModule.self, ClipboardModule.self, EmojiModule.self, SystemCommandsModule.self,
+            SettingsPanesModule.self, ActionsModule.self, AIModule.self, LearningModule.self, SettingsUIModule.self,
+        ]
+        registrar.register(modules: modules)
+        XCTAssertEqual(registrar.registeredModules, AppHarness.moduleOrder)
+        XCTAssertEqual(registrar.providers.map(\.id), h.registrar.providers.map(\.id), "the harness stands for the same providers")
+        XCTAssertEqual(registrar.settingsPanes.map(\.id), h.registrar.settingsPanes.map(\.id))
+        XCTAssertEqual(registrar.settingsPanes.map(\.title), h.registrar.settingsPanes.map(\.title))
+        XCTAssertEqual(registrar.menuCommands.map(\.title), h.registrar.menuCommands.map(\.title))
+        XCTAssertEqual(registrar.kindRanks, h.registrar.kindRanks)
+        XCTAssertNotNil(registrar.settingsPresenter, "the settings window is registered")
+        XCTAssertNotNil(registrar.service(CurrencyRateSource.self))
+        XCTAssertEqual(registrar.makePipeline().keywordConflicts, [])
+        // Registering wrote nothing: files appear only once the modules are started or used.
+        let written = try FileManager.default.contentsOfDirectory(atPath: storage.url.path)
+        XCTAssertEqual(written, [], "registration left files behind")
     }
 
     func testProvidersKeywordsAndPagesDoNotClash() {
@@ -122,6 +161,7 @@ final class PipelineIntegrationTests: XCTestCase {
         let rows = h.rows("100 usd in eur")
         XCTAssertEqual(rows.first?.item.title, "50.00 EUR", summary(rows))
         XCTAssertEqual(rows.first?.item.kind, .calculation)
+        XCTAssertEqual(rows.first?.item.subtitle, "100 usd in eur · Rates from Nov 27, 2026", "the day in the rates file, not today")
         XCTAssertEqual(h.top("100 usd in gbp")?.title, "40.00 GBP")
         XCTAssertEqual(h.top("10 eur in usd")?.title, "20.00 USD")
         XCTAssertNil(h.rows("100 usd in xyz").first { $0.item.kind == .calculation }, "an unknown code gives no answer")
@@ -165,9 +205,10 @@ final class PipelineIntegrationTests: XCTestCase {
         // A command found by another name does not push down the pane whose title was typed.
         XCTAssertEqual(h.rows("display").prefix(2).map(\.item.title), ["Displays", "Sleep Displays"])
         XCTAssertEqual(h.rows("display").prefix(2).map(\.item.kind), [.settingsPane, .systemCommand])
-        XCTAssertEqual(h.rows("restart").map(\.item.title), ["Restart", "Restart Finder", "Restart Dock"])
+        // Restart is the Mac; the other two are found by their old names and are called Relaunch.
+        XCTAssertEqual(h.rows("restart").map(\.item.title), ["Restart", "Relaunch Finder", "Relaunch Dock"])
         XCTAssertEqual(h.top("empty trash")?.kind, .systemCommand)
-        XCTAssertEqual(h.top("dark")?.title, "Toggle Dark Mode")
+        XCTAssertEqual(h.top("dark")?.title, "Turn Dark Mode On or Off")
         // The ones that end the session or lose something ask first, with the full wording.
         let restart = try XCTUnwrap(h.actions(for: try XCTUnwrap(h.top("restart"))).first)
         XCTAssertTrue(restart.needsConfirmation)
@@ -204,7 +245,7 @@ final class PipelineIntegrationTests: XCTestCase {
         // Without the keyword a question still offers both, under everything else.
         XCTAssertEqual(h.rows("why is the sky blue?").map(\.item.kind), [.aiPrompt, .aiPrompt])
         XCTAssertEqual(h.rows("claude hello there").map(\.item.title), ["Ask Claude: hello there"])
-        XCTAssertEqual(h.top("new gem")?.title, "New Gemini chat")
+        XCTAssertEqual(h.top("new gem")?.title, "New Gemini Chat")
     }
 
     func testQuitAndTheRunningApps() throws {
@@ -230,6 +271,10 @@ final class PipelineIntegrationTests: XCTestCase {
         XCTAssertEqual(h.rows("running ").first?.item.kind, RunningAppsProvider.appKind)
         XCTAssertEqual(h.rows("switch ").last { $0.item.kind == RunningAppsProvider.appKind }?.item.title, "Safari",
                        "the app in front goes last under switch")
+        // Under "quit" Return quits, and every app row says so; under "running" it does not.
+        XCTAssertEqual(h.rows("quit ").filter { $0.item.kind == RunningAppsProvider.appKind }.map(\.item.subtitle).sorted(),
+                       ["Return quits Notes · Hidden", "Return quits Safari · Current app", "Return quits Slack"])
+        XCTAssertFalse(h.rows("running ").contains { $0.item.subtitle.contains("Return quits") })
     }
 
     // MARK: Staying quiet
@@ -256,7 +301,7 @@ final class PipelineIntegrationTests: XCTestCase {
 
     func testAnExclusiveKeywordSilencesEveryoneElse() {
         for (text, provider) in [(":smile", "emoji"), ("emoji smile", "emoji"), ("=2+2", "calc"), ("=saf", "calc"),
-                                 ("quit s", "runningApps"), ("running ", "runningApps"), ("switch sl", "runningApps")] {
+                                 ("quit s", "runningApps"), ("running ", "runningApps")] {
             let rows = h.rows(text)
             XCTAssertTrue(rows.allSatisfy { $0.item.id.provider.rawValue == provider }, "\"\(text)\": \(summary(rows))")
         }
@@ -266,23 +311,138 @@ final class PipelineIntegrationTests: XCTestCase {
         XCTAssertEqual(h.rows("=2+2").map(\.item.title), ["4"])
     }
 
+    /// "switch" is not exclusive (a System Settings page is called Switch Control), but the
+    /// running apps it asks for stay on top: Return still switches.
+    func testSwitchListsRunningAppsFirstAndLetsOthersAnswer() throws {
+        let bare = h.rows("switch ")
+        XCTAssertEqual(bare.prefix(3).map(\.item.title), ["Notes", "Slack", "Safari"], "the previous app first, the one in front last")
+        XCTAssertEqual(bare.prefix(3).map(\.item.kind), Array(repeating: RunningAppsProvider.appKind, count: 3))
+        XCTAssertTrue(bare.dropFirst(3).contains { $0.item.title == "Switch Control" })
+        for text in ["switch s", "switch sl", "switch c", "switch n"] {
+            let rows = h.rows(text)
+            XCTAssertEqual(rows.first?.item.kind, RunningAppsProvider.appKind, "\"\(text)\": \(summary(rows))")
+        }
+        let slack = try XCTUnwrap(h.top("switch sl"))
+        XCTAssertEqual(slack.title, "Slack")
+        let go = try XCTUnwrap(h.actions(for: slack, query: "switch sl").first)
+        XCTAssertEqual(go.title, "Switch To")
+        XCTAssertEqual(go.perform(ActionContext(item: slack, query: "switch sl", host: h.actionHost)), .dismiss)
+        XCTAssertEqual(h.appControl.calls, ["activate Slack"], "recorded by the fake control")
+        // No running app answers: the page is on row 0.
+        XCTAssertEqual(h.top("switch con")?.title, "Switch Control")
+    }
+
+    /// No row is shadowed by an exclusive keyword: nothing any provider can list (a pane, a
+    /// section, a command or one of its other names) starts with an exclusive keyword and the
+    /// space that arms it. ("Switch Control" was, until "switch" stopped being exclusive.)
+    func testNoTitleStartsWithAnExclusiveKeyword() {
+        var exclusive: [String] = []
+        for p in h.registrar.providers {
+            for k in p.keywords where k.exclusive && k.requiresSpace { exclusive.append(k.prefix.lowercased() + " ") }
+        }
+        XCTAssertEqual(exclusive.sorted(), ["emoji ", "quit ", "running "])
+        var names = SettingsPaneCatalog.bundled.destinations.flatMap { [$0.title] + $0.keywords }
+        names += SystemCommandCatalogue.monocle.commands.flatMap(\.searchTerms)
+        names += HandoffCatalog.allActions.map { AIText.title(for: $0) }
+        XCTAssertGreaterThan(names.count, 400)
+        for name in names {
+            for keyword in exclusive where name.lowercased().hasPrefix(keyword) {
+                // The owner's own rows are found under its keyword.
+                if keyword == "quit ", name == "Quit All Other Apps" { continue }
+                XCTFail("\"\(name)\" cannot be typed in full: \"\(keyword)\" hands the field to one provider")
+            }
+        }
+        // The running-app commands themselves: "Quit All Other Apps" is listed under "quit ".
+        XCTAssertEqual(h.top("quit all")?.title, "Quit All Other Apps")
+    }
+
+    // MARK: Explaining a row
+
+    /// A pane found through a hidden keyword names it; one found only through scattered letters
+    /// of a keyword is not listed ("blue" used to find Startup Disk through "Boot Volume").
+    func testAPaneFoundThroughAKeywordSaysWhich() {
+        let blue = h.rows("blue")
+        XCTAssertFalse(blue.contains { $0.item.title == "Startup Disk" }, summary(blue))
+        XCTAssertEqual(blue.first { $0.item.title == "Night Shift" }?.item.subtitle, "System Settings › Displays · Blue Light")
+        XCTAssertEqual(h.top("boot")?.title, "Startup Disk")
+        XCTAssertEqual(h.top("boot")?.subtitle, "System Settings › General · Boot Disk")
+        // Found by its own title, a row has nothing to add.
+        XCTAssertEqual(h.top("night")?.subtitle, "System Settings › Displays")
+        XCTAssertEqual(h.top("bluetooth")?.subtitle, "System Settings")
+        XCTAssertEqual(h.top("wifi")?.subtitle, "System Settings", "\"wifi\" is the title Wi-Fi without its hyphen")
+        // The item itself is unchanged: the same id, and looked up again without the note.
+        let night = blue.first { $0.item.title == "Night Shift" }!.item
+        XCTAssertEqual(h.registrar.providers.first { $0.id == "settingsPanes" }?.item(for: night.id)?.subtitle, "System Settings › Displays")
+    }
+
+    /// One wording rule for every subtitle in the launcher (MODULE_GUIDE, "Wording"): no full
+    /// stop at the end unless the line is more than one sentence.
+    func testSubtitlesEndAlike() {
+        var seen = 0
+        for text in ["s", "lock", "restart", "dark", "quit ", "running ", "switch ", ":smile", "2+2", "100 usd in eur", "new",
+                     "ask why is the sky blue?", "blue", "hide", "screen", "empty", "eject", "relaunch"] {
+            for row in h.rows(text).prefix(12) {
+                var lines = [("row \(row.item.title)", row.item.subtitle)]
+                for action in h.actions(for: row.item, query: text) { lines.append(("action \(action.title)", action.subtitle)) }
+                for (what, line) in lines where line.hasSuffix(".") {
+                    seen += 1
+                    XCTAssertTrue(line.dropLast().contains(". "), "\(what): \"\(line)\" is one sentence with a full stop")
+                }
+                seen += lines.count
+            }
+        }
+        XCTAssertGreaterThan(seen, 200)
+    }
+
     // MARK: Lifecycle
 
-    func testShowingTheLauncherIsPassedToEveryProvider() async {
-        // Only the providers that depend on the moment react; nobody answers differently because of it.
+    /// Showing the launcher reaches the providers that depend on the moment: the running-app
+    /// list is read again and the system commands ask the machine again, once their snapshots are
+    /// older than a moment. (The harness's clock is moved by hand; the re-read and the state
+    /// query are the harness's recording seams.)
+    func testShowingTheLauncherIsPassedToEveryProvider() async throws {
+        let running = try XCTUnwrap(h.runningApps), system = try XCTUnwrap(h.system)
         let before = h.titles("sa")
+        let resyncs = running.resyncCount, scheduled = h.resyncs.count, asked = h.stateQuery.calls
+        let firstCheck = system.availabilityTask
+        XCTAssertNotNil(firstCheck, "asked once at start")
+
+        // Shown straight after start: both snapshots are fresh, nothing is asked again.
         h.pipeline.launcherDidShow()
+        XCTAssertEqual(running.resyncCount, resyncs)
+        XCTAssertEqual(system.availabilityTask, firstCheck)
+
+        // Shown again a while later.
+        h.clock.advance(by: max(RunningAppsProvider.resyncInterval, SystemCommandsProvider.availabilityMaxAge) + 1)
+        h.pipeline.launcherDidShow()
+        XCTAssertEqual(running.resyncCount, resyncs + 1, "the running-app list is read again")
+        XCTAssertEqual(h.resyncs.count, scheduled + 1, "through the scheduler, off the keystroke path")
+        XCTAssertNotEqual(system.availabilityTask, firstCheck, "a new availability check was started")
+        await system.availabilityTask?.value
+        XCTAssertGreaterThan(h.stateQuery.calls, asked, "and it asked the machine")
+
+        // Nobody answers differently because of it.
         XCTAssertEqual(h.titles("sa"), before)
     }
 
     func testEveryProviderStatusAndItemLookupWork() {
+        let texts: [ProviderID: [String]] = ["emoji": [":smile"], "calc": ["2+2"], "runningApps": ["running ", "quit "],
+                                             "ai": ["new gem", "ask x", "why is the sky blue?"]]
         for p in h.registrar.providers {
             _ = p.status
-            for row in h.rows(p.id == "emoji" ? ":smile" : p.id == "calc" ? "2+2" : p.id == "runningApps" ? "running " : "s")
-            where row.item.id.provider == p.id {
-                // Calculations are answers, not things: they are not looked up again.
-                if p.id != "calc" { XCTAssertEqual(p.item(for: row.item.id)?.id, row.item.id, "\(p.id) cannot find its own row again") }
+            for text in texts[p.id] ?? ["s"] {
+                let own = h.rows(text).filter { $0.item.id.provider == p.id }
+                XCTAssertFalse(own.isEmpty, "\(p.id) has no row for \"\(text)\": the loop below would check nothing")
+                for row in own {
+                    // A calculation and an ask row carry what was typed: the provider gives back
+                    // the one it issued last, which is this one.
+                    XCTAssertEqual(p.item(for: row.item.id)?.id, row.item.id, "\(p.id) cannot find its own row again for \"\(text)\"")
+                }
             }
         }
+        // The ask row found again is the one for the text typed last.
+        _ = h.rows("ask first question")
+        let ask = h.rows("ask second question").first { $0.item.kind == .aiPrompt }!
+        XCTAssertEqual(h.registrar.providers.first { $0.id == "ai" }?.item(for: ask.item.id)?.payload, .text("second question"))
     }
 }

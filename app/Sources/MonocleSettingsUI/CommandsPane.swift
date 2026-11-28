@@ -6,11 +6,12 @@ import MonocleCore
 enum CommandsModel {
     static let menuPaneID = "SettingsUI.menuSwitches"
 
-    /// The modules' own pages, in registration order, then one page for the
+    /// The modules' own pages that have something on them, in registration order, then one page for the
     /// on/off switches of the status menu (if any module added one). Empty
     /// when nothing is registered: the tab is then left out altogether.
     static func panes(settingsPanes: [SettingsPane], menuCommands: [MenuCommand]) -> [SettingsPane] {
-        var out = settingsPanes
+        // A page with nothing on it is left out (a module whose settings do not apply yet).
+        var out = settingsPanes.filter { !$0.fields().isEmpty }
         let switches = menuCommands.enumerated().filter { $0.element.isChecked != nil }
         if !switches.isEmpty {
             out.append(SettingsPane(id: menuPaneID, title: "Menu Bar", symbol: "menubar.rectangle") {
@@ -35,7 +36,10 @@ enum CommandsModel {
 /// them, because a toolbar tab each would not fit the toolbar.
 @MainActor
 final class CommandsPaneViewController: NSViewController {
-    static let tabTitle = "Commands"
+    /// The tab's name. Its pages are Calculator, Currency, Emoji, the assistants and so on: the
+    /// launcher's features, of which commands are only some.
+    static let tabTitle = "Features"
+    static let tabSymbol = "square.grid.2x2"
     static let sidebarWidth: CGFloat = 200
     static let height: CGFloat = 440
 
@@ -118,7 +122,8 @@ final class CommandsPaneViewController: NSViewController {
 /// The About tab: what this is and which version.
 @MainActor
 final class AboutPaneViewController: NSViewController {
-    static let tagline = "A fast keyboard launcher for apps, files and quick answers."
+    /// What this build does. Files join the list when file search ships.
+    static let tagline = "A fast keyboard launcher for apps, commands and quick answers."
 
     let version: String
     let icon: NSImage?

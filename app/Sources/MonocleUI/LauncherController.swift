@@ -199,9 +199,33 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// Hands the visible rows to the list. Cost depends on the visible row count only.
     private func pushRows() {
         let viewport = state.active
-        content.setRows(rowModels(), selectedSlot: viewport.isEmpty ? nil : viewport.slot(for: viewport.selected),
-                        indicator: viewport.indicator)
+        if viewport.isEmpty, showsNoResults {
+            // Text that finds nothing says so, instead of looking like an empty field. The line is
+            // drawn only: the list model stays empty, so it cannot be selected and Return, a
+            // click and Command-1 do nothing on it.
+            let icon = LauncherController.noResultsIcon
+            content.setRows([RowModel(key: "monocle.noResults", title: LauncherController.noResultsTitle, subtitle: "", hint: "",
+                                      icon: icons.image(for: icon), iconIsTemplate: icons.isTemplate(icon))],
+                            selectedSlot: nil, indicator: nil)
+        } else {
+            content.setRows(rowModels(), selectedSlot: viewport.isEmpty ? nil : viewport.slot(for: viewport.selected),
+                            indicator: viewport.indicator)
+        }
         if state.mode == .results { pipeline.selectedIndex = state.results.selected }
+    }
+
+    public static let noResultsTitle = "No Results"
+    static let noResultsSymbol = "magnifyingglass"
+    /// The line's icon, for the app to render ahead of the first text that finds nothing.
+    public static let noResultsIcon = ItemIcon.symbol(noResultsSymbol)
+
+    /// Something was typed (to find an item, or to filter an action list) and nothing matches.
+    /// A keyword with nothing after it yet ("=") is not a search that failed.
+    public var showsNoResults: Bool {
+        guard state.active.isEmpty else { return false }
+        guard state.mode == .results else { return content.text.contains { !$0.isWhitespace } }
+        if pipeline.query.keyword != nil, pipeline.query.text.isEmpty { return false }
+        return itemQuery.contains { !$0.isWhitespace }
     }
 
     private func redraw(recordAs kind: String? = nil) {
@@ -220,7 +244,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     }
 
     private func iconsChanged() {
-        guard !state.active.isEmpty else { return }
+        guard !state.active.isEmpty || showsNoResults else { return }
         redraw()
     }
 

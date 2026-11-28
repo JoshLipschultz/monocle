@@ -33,6 +33,16 @@ public struct MenuCommand {
 public protocol SettingsPresenter: AnyObject {
     func showSettings()
     func showIndexManagement()
+    /// The status menu's "About Monocle". A presenter without an About page shows its settings.
+    func showAbout()
+    /// The first launch (no settings file yet): the page with the shortcut and the theme, saying
+    /// which shortcut opens the launcher. A presenter without such a page shows its settings.
+    func showWelcome()
+}
+
+public extension SettingsPresenter {
+    func showAbout() { showSettings() }
+    func showWelcome() { showSettings() }
 }
 
 /// One control of a module's settings page. Plain data and two closures, so
@@ -77,7 +87,7 @@ public struct SettingsField: Identifiable {
 
 /// A page of the settings window contributed by a module
 /// (`registrar.add(settingsPane:)`). MonocleSettingsUI lists the modules' pages
-/// in the sidebar of one tab ("Commands"), in registration order: a toolbar tab
+/// in the sidebar of one tab ("Features"), in registration order: a toolbar tab
 /// each would not fit the toolbar. `fields` is asked again each time the page
 /// is shown, after every `set`, and when the module calls
 /// `registrar.settingsPaneDidChange(id)`, so a field can appear or change with

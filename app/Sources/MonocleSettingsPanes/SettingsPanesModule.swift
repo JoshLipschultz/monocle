@@ -84,7 +84,7 @@ public enum SettingsPanesModule: MonocleModule {
             edit(&o)
             store.update { $0.setModuleSettings(moduleName, o) }
         }
-        registrar.add(settingsPane: SettingsPane(id: moduleName, title: "System Settings", symbol: "gearshape") {
+        registrar.add(settingsPane: SettingsPane(id: moduleName, title: "Settings Panes", symbol: "gearshape") {
             [SettingsField(id: "enabled", label: "Show System Settings panes in results",
                            help: "Type a pane’s name, such as Displays or Bluetooth, and press Return to open it.",
                            kind: .toggle,

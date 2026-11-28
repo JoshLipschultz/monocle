@@ -105,6 +105,34 @@ final class MixedSnapshotTests: XCTestCase {
 
         c.type("sound")
         try await shot("10-panes-and-commands")
+
+        // "switch" is not exclusive: the running apps first, then what else answers the text.
+        c.type("switch s")
+        try await shot("18-switch-keyword")
+        XCTAssertEqual(c.results.first?.item.kind, RunningAppsProvider.appKind)
+
+        // Text that finds nothing: one line that says so, not selectable.
+        c.type("zzzzqq")
+        try await shot("19-no-results")
+        XCTAssertTrue(c.showsNoResults)
+        XCTAssertEqual(c.content.list.shownRowCount, 1)
+        // A keyword with nothing after it is not a search that failed; half-typed maths that
+        // has no answer yet and matches nothing else is.
+        c.type("=")
+        XCTAssertFalse(c.showsNoResults)
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        c.type("=zzzzqq")
+        XCTAssertTrue(c.showsNoResults)
+        c.type("1e-")
+        XCTAssertTrue(c.showsNoResults)
+
+        // The commands whose names are the app's own (the kit's stay as other names).
+        c.type("hid")
+        try await shot("20-hide-and-hidden-files")
+        XCTAssertEqual(c.results.prefix(2).map(\.item.title), ["Hide Others", "Show or Hide Hidden Files"])
+        c.type("dark")
+        try await shot("21-dark-mode")
+        XCTAssertEqual(c.results.first?.item.title, "Turn Dark Mode On or Off")
     }
 
     func testMixedResultListsInALightTheme() async throws {
@@ -199,8 +227,9 @@ final class MixedSnapshotTests: XCTestCase {
     /// The pages the modules registered, drawn by the settings window's Commands tab.
     func testModuleSettingsPages() throws {
         let panes = CommandsModel.panes(settingsPanes: h.registrar.settingsPanes, menuCommands: h.registrar.menuCommands)
+        // "Files & Folders" (MonocleActions) has nothing to set until there is a file index: left out.
         XCTAssertEqual(panes.map(\.title), ["Running Apps", "Calculator", "Currency", "Emoji", "System Commands",
-                                            "System Settings", "Actions", "Assistants"])
+                                            "Settings Panes", "Assistants"])
         let vc = CommandsPaneViewController(panes: panes)
         _ = vc.view
         for pane in panes {
@@ -216,6 +245,24 @@ final class MixedSnapshotTests: XCTestCase {
         // Dark appearance, the page with the most rows.
         vc.sidebar.select("SystemCommands")
         try writeSnapshot(try renderTab(vc, dark: true), "settings-module-systemcommands-dark.png")
+
+        // With a file index (a stand-in here) the folder page joins the list.
+        h.registrar.provide(IndexStatusSource.self, EmptyIndex())
+        let withFiles = CommandsModel.panes(settingsPanes: h.registrar.settingsPanes, menuCommands: h.registrar.menuCommands)
+        XCTAssertEqual(withFiles.map(\.title), ["Running Apps", "Calculator", "Currency", "Emoji", "System Commands",
+                                                "Settings Panes", "Files & Folders", "Assistants"])
+        let files = CommandsPaneViewController(panes: withFiles)
+        _ = files.view
+        files.sidebar.select("Actions")
+        try writeSnapshot(try renderTab(files), "settings-module-actions.png")
+        assertNothingClipped(files.view, "Files & Folders")
+    }
+
+    /// A file index that exists and holds nothing.
+    private final class EmptyIndex: IndexStatusSource {
+        var indexFolders: [IndexFolderStatus] { [] }
+        func rescan() {}
+        var onChange: (@MainActor () -> Void)?
     }
 
     /// A page whose content changes by itself tells the settings window, and the page that is
@@ -262,6 +309,7 @@ final class MixedSnapshotTests: XCTestCase {
         func note(_ icon: ItemIcon) { if case .symbol(let name) = icon { names.insert(name) } }
         let texts = ["s", "lo", "blue", "2+2", ":smile", ":command", "ask why is the sky blue?", "quit ", "running ", "restart",
                      "eject", "sound", "dis", "new gem", "hide", "mute", "dark", "empty", "show desktop", "screen saver",
+                     "shut down", "relaunch", "log out", "switch ",
                      "a", "e", "i", "o", "u", "n", "t", "r", "p", "w", "f", "g", "k", "m", "b", "c", "d", "h", "v"]
         for text in texts {
             for row in h.rows(text) {

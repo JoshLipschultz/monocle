@@ -200,7 +200,18 @@ public final class AppsProvider: Provider {
 /// adds Quit and Show Info after these, at the same priority and never as a default.
 @MainActor
 public final class AppActions: ActionProvider {
-    public init() {}
+    /// The home folder, shown as "~" in Show in Finder's subtitle.
+    private let home: String
+
+    public init(home: String = NSHomeDirectory()) { self.home = home }
+
+    /// The folder Show in Finder opens, as every Show in Finder row in the app shows it: the
+    /// enclosing folder, the home folder as "~".
+    static func enclosingFolder(of url: URL, home: String) -> String {
+        let path = url.deletingLastPathComponent().path
+        if path == home { return "~" }
+        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
 
     public func actions(for context: ActionContext) -> [Action] {
         let item = context.item
@@ -210,7 +221,8 @@ public final class AppActions: ActionProvider {
                 ctx.host.open(url)
                 return .dismiss
             },
-            Action(id: .showInFinder, title: "Show in Finder", subtitle: item.subtitle, icon: .symbol("folder")) { ctx in
+            Action(id: .showInFinder, title: "Show in Finder", subtitle: AppActions.enclosingFolder(of: url, home: home),
+                   icon: .symbol("folder")) { ctx in
                 ctx.host.reveal(url)
                 return .dismiss
             },

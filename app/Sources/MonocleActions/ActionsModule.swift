@@ -10,7 +10,7 @@ import ActionsKit
 ///   Get Info, Move to Trash (asks first).
 /// - Folders: Open (default), Browse Into (`BrowseQuery`), Show in Finder, Open With…,
 ///   Quick Look, Open in Terminal, Copy Path, Copy, Copy Name, Get Info, Move to Trash.
-/// - Apps, after MonocleApps' Open and Show in Finder: Show Info, Copy Bundle Identifier,
+/// - Apps, after MonocleApps' Open and Show in Finder: Get Info, Copy Bundle Identifier,
 ///   Copy Path, and, while the app runs, Hide, Quit and Force Quit (asks first). Never a
 ///   default there.
 ///
@@ -52,11 +52,16 @@ public enum ActionsModule: MonocleModule {
             terminalApplication: { options().resolvedTerminal { FileManager.default.fileExists(atPath: $0) } })
         registrar.add(actions: provider, for: [.file, .folder, .app])
 
-        registrar.add(settingsPane: SettingsPane(id: moduleName, title: "Actions", symbol: "bolt") {
-            [SettingsField(id: "terminalApplication", label: "Open in Terminal uses",
-                           help: "The application that opens a folder for Open in Terminal. Leave empty for Terminal.",
-                           kind: .text(placeholder: Options.defaultTerminal),
-                           get: { .string(options().terminalApplication) },
+        // The page's one setting is about folder rows, which come from the file index. Until a
+        // module provides one (`IndexStatusSource`) the page has no fields, and the settings
+        // window leaves a page without fields out.
+        registrar.add(settingsPane: SettingsPane(id: moduleName, title: settingsTitle, symbol: "folder") { [weak registrar] in
+            guard registrar?.service(IndexStatusSource.self) != nil else { return [] }
+            return [SettingsField(id: "terminalApplication", label: "Terminal app",
+                           help: "Used by Open in Terminal: the path of the app a folder is handed to. Leave empty to use Terminal.",
+                           kind: .text(placeholder: "Terminal"),      // the name: the path does not fit the field
+                           // Terminal itself is shown as an empty field, so the placeholder says what is used.
+                           get: { .string(shownTerminal(options())) },
                            set: { value in
                                var edited = options()
                                let text = (value.stringValue ?? "").trimmingCharacters(in: .whitespaces)
@@ -64,5 +69,13 @@ public enum ActionsModule: MonocleModule {
                                _ = settings.update { $0.setModuleSettings(moduleName, edited) }
                            })]
         })
+    }
+
+    /// The page's name in the settings window: what its one setting is about (folder rows).
+    static let settingsTitle = "Files & Folders"
+
+    /// What the Terminal field shows: nothing while the default is in use.
+    static func shownTerminal(_ options: Options) -> String {
+        options.terminalApplication == Options.defaultTerminal ? "" : options.terminalApplication
     }
 }

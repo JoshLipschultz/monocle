@@ -124,7 +124,8 @@ struct Rig {
 
     /// Renders every icon the sample items and actions use, and waits for them.
     func warmIcons(_ test: XCTestCase) async {
-        let all = provider.names.map { provider.item($0).icon } + [.symbol("arrow.up.forward.app"), .symbol("folder"), .symbol("doc.on.doc")]
+        let all = provider.names.map { provider.item($0).icon } + [.symbol("arrow.up.forward.app"), .symbol("folder"), .symbol("doc.on.doc"),
+                                                                    LauncherController.noResultsIcon]
         icons.prewarm(all)
         for _ in 0..<400 where icons.cachedCount < all.count {
             try? await Task.sleep(nanoseconds: 5_000_000)

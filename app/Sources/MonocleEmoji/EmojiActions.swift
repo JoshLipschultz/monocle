@@ -4,7 +4,7 @@ import EmojiKit
 
 /// The actions of an emoji row. Every side effect goes through `ActionContext.host`.
 ///
-/// - **Copy to Clipboard** (default, Return): copies the string shown, records the use.
+/// - **Copy Emoji** (default, Return): copies the string shown, records the use.
 /// - **Choose Skin Tone…** (only for emoji that have tones): a further list of the six
 ///   forms; picking one copies it and the kit remembers that tone for this emoji.
 /// - **Copy Name**: the emoji's name as text.
@@ -38,7 +38,7 @@ final class EmojiActions: ActionProvider {
         guard item.kind == EmojiProvider.kind, let shown = item.payload.text, !shown.isEmpty else { return [] }
         let store = self.store
         var list = [
-            Action(id: EmojiActions.copyID, title: "Copy to Clipboard", subtitle: "Copies \(shown) and adds it to Recently Used",
+            Action(id: EmojiActions.copyID, title: "Copy Emoji", subtitle: "Copies \(shown) and adds it to Recently Used",
                    icon: .symbol("doc.on.doc"), isDefault: true) { ctx in
                 EmojiActions.copy(shown, store: store, host: ctx.host)
             },
@@ -55,10 +55,10 @@ final class EmojiActions: ActionProvider {
                 let forms = searcher.variants(of: entry)
                 let tones = EmojiSkinTone.allCases
                 guard forms.count == tones.count else { return .failed("\(name) has no skin tones") }
-                return .showActions(title: "Skin tone for \(entry.name)", actions: zip(tones, forms).map { tone, form in
+                return .showActions(title: "Skin Tone for \(name)", actions: zip(tones, forms).map { tone, form in
                     Action(id: EmojiActions.toneActionID(tone),
                            title: EmojiActions.toneName(tone),
-                           subtitle: tone == current ? "Current · Press Return to copy" : "Press Return to copy",
+                           subtitle: tone == current ? "Current" : "",
                            icon: .glyph(form)) { ctx in
                         EmojiActions.copy(form, store: store, host: ctx.host)
                     }
@@ -67,7 +67,7 @@ final class EmojiActions: ActionProvider {
         }
 
         list.append(Action(id: EmojiActions.copyNameID, title: "Copy Name", subtitle: name, icon: .symbol("textformat")) { ctx in
-            ctx.host.copyToPasteboard(entry.name)
+            ctx.host.copyToPasteboard(name)       // the name as the row shows it
             return .dismiss
         })
 

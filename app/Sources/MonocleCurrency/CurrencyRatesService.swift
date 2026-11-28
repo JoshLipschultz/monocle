@@ -258,11 +258,13 @@ final class CurrencyRatesService: CurrencyRateSource, CurrencyRatesStatusSource 
         return text
     }
 
-    private func lastUpdateText(_ status: RateStatus, updating: Bool, automatic: Bool) -> String {
+    /// - Parameter labelled: true for the settings page, where the line stands next to the label
+    ///   "Last checked" and must not repeat it.
+    private func lastUpdateText(_ status: RateStatus, updating: Bool, automatic: Bool, labelled: Bool = false) -> String {
         if updating { return "Updating…" }
         switch lastOutcome {
         case .refreshed(let day, let changed, let persisted):
-            var text = changed ? "Updated to the rates from \(formatted(day))" : "Already up to date"
+            var text = changed ? (labelled ? "New rates received" : "Updated to the rates from \(formatted(day))") : "Already up to date"
             if !persisted { text += " (could not be saved; they will be fetched again after a relaunch)" }
             return text
         case .notDue:
@@ -276,9 +278,23 @@ final class CurrencyRatesService: CurrencyRateSource, CurrencyRatesStatusSource 
             case .badEndpoint: return "The exchange-rate service address is not valid"
             }
         case nil:
-            if let fetched = status.fetchedOn { return "Last checked \(formatted(fetched))" }
-            return automatic ? "Not updated yet" : "Automatic updates are off"
+            if let fetched = status.fetchedOn { return labelled ? formatted(fetched) : "Last checked \(formatted(fetched))" }
+            return automatic ? (labelled ? "Not yet" : "Not updated yet") : "Automatic updates are off"
         }
+    }
+
+    /// The rates' day and age for the settings page, next to the label "Rates":
+    /// "Nov 27, 2026 (1 day old)". (The launcher's subtitle says "Rates from Nov 27, 2026".)
+    private func ratesValue(_ status: RateStatus) -> String {
+        guard let day = status.ratesDate else { return "No exchange rates yet" }
+        var notes: [String] = []
+        switch status.ageInDays ?? 0 {
+        case 0: break
+        case 1: notes.append("1 day old")
+        case let days: notes.append("\(days) days old")
+        }
+        if status.isStale { notes.append("may be out of date") }
+        return formatted(day) + (notes.isEmpty ? "" : " (" + notes.joined(separator: ", ") + ")")
     }
 
     /// For the log: the kind of failure only. The transport's error text can carry a URL and
@@ -309,10 +325,15 @@ final class CurrencyRatesService: CurrencyRateSource, CurrencyRatesStatusSource 
             SettingsField(id: "rates", label: "Rates",
                           help: "Daily reference rates, not live market rates.",
                           kind: .info,
-                          get: { [weak self] in .string(self?.ratesStatus.summary ?? "") }),
-            SettingsField(id: "lastUpdate", label: "Last update", kind: .info,
-                          get: { [weak self] in .string(self?.ratesStatus.lastUpdate ?? "") }),
-            SettingsField(id: "update", label: "Exchange rates",
+                          get: { [weak self] in .string(self.map { $0.ratesValue($0.store.status) } ?? "") }),
+            SettingsField(id: "lastUpdate", label: "Last checked", kind: .info,
+                          get: { [weak self] in
+                              guard let self else { return .string("") }
+                              return .string(self.lastUpdateText(self.store.status, updating: self.updatesInFlight > 0,
+                                                                 automatic: self.automaticUpdatesEnabled, labelled: true))
+                          }),
+            // The label repeats the button's title, so the settings window leaves the label column empty.
+            SettingsField(id: "update", label: "Update Now",
                           help: "Fetches the latest rates once, even when automatic updates are off.",
                           kind: .button(title: "Update Now"),
                           get: { .null },

@@ -87,7 +87,7 @@ final class StatusMenuAndHotkeyTests: XCTestCase {
     func testMenuStructureAndCommands() {
         var log: [String] = []
         let controller = StatusMenuController {
-            StatusMenuModel(hotkeyLine: "Option-Space has not arrived yet: another app may hold it",
+            StatusMenuModel(launcherShortcut: KeyNames.menuKeyEquivalent(.optionSpace, keyName: KeyNames.usANSI),
                             themeNames: ["Claude Dark", "Claude Light", "Monocle"], currentTheme: "Claude Light",
                             moduleCommands: ["Clear Clipboard History"], problems: ["visibleRowCount: 400 is outside 3...20; using 20"])
         }
@@ -96,27 +96,39 @@ final class StatusMenuAndHotkeyTests: XCTestCase {
         controller.onReindex = { log.append("reindex") }
         controller.onShowTimingSummary = { log.append("timing") }
         controller.onModuleCommand = { log.append("module \($0)") }
+        controller.onAbout = { log.append("about") }
         controller.onQuit = { log.append("quit") }
         // A plain NSMenu: the status bar is never touched.
         let menu = NSMenu()
         controller.populate(menu)
         let titles = menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
-        XCTAssertEqual(titles, ["Monocle", "Option-Space has not arrived yet: another app may hold it",
-                                "⚠︎ visibleRowCount: 400 is outside 3...20; using 20", "Show Launcher", "-", "Theme", "Settings…",
-                                "Reindex", "Show Timing Summary", "-", "Clear Clipboard History", "-", "Quit Monocle"])
+        // Commands first; a problem is one disabled line under Show Launcher; nothing about
+        // press counts. The timing summary shares Rescan Now's place while Option is held.
+        XCTAssertEqual(titles, ["Show Launcher", "visibleRowCount: 400 is outside 3...20; using 20", "-", "Theme", "Settings…",
+                                "Rescan Now", "Show Timing Summary", "-", "Clear Clipboard History", "-",
+                                "About Monocle", "Quit Monocle"])
+        XCTAssertTrue(menu.items[0].isEnabled)
+        XCTAssertEqual(menu.items[0].keyEquivalent, " ")
+        XCTAssertEqual(menu.items[0].keyEquivalentModifierMask, [.option])
         XCTAssertFalse(menu.items[1].isEnabled)
-        let themes = menu.items[5].submenu!
+        XCTAssertFalse(menu.items[5].isAlternate)
+        XCTAssertTrue(menu.items[6].isAlternate)
+        XCTAssertEqual(menu.items[6].keyEquivalentModifierMask, [.option])
+        XCTAssertEqual(menu.items[11].keyEquivalent, "q")
+        XCTAssertEqual(menu.items[11].keyEquivalentModifierMask, [.command])
+        let themes = menu.items[3].submenu!
         XCTAssertEqual(themes.items.map(\.title), ["Claude Dark", "Claude Light", "Monocle"])
         XCTAssertEqual(themes.items.map(\.state), [.off, .on, .off])
 
         func press(_ item: NSMenuItem) { _ = (item.target as? NSObject)?.perform(item.action, with: item) }
         press(themes.items[2])
+        press(menu.items[4])
+        press(menu.items[5])
         press(menu.items[6])
-        press(menu.items[7])
         press(menu.items[8])
         press(menu.items[10])
-        press(menu.items[12])
-        XCTAssertEqual(log, ["theme Monocle", "settings", "reindex", "timing", "module 0", "quit"])
+        press(menu.items[11])
+        XCTAssertEqual(log, ["theme Monocle", "settings", "reindex", "timing", "module 0", "about", "quit"])
 
         // Rebuilt on every open, never duplicated.
         controller.menuNeedsUpdate(menu)

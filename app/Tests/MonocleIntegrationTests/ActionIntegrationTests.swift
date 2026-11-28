@@ -4,6 +4,10 @@ import MonocleTestSupport
 @testable import MonocleAI
 @testable import MonocleActions
 @testable import MonocleApps
+@testable import MonocleCalc
+@testable import MonocleEmoji
+@testable import MonocleRunningApps
+@testable import MonocleSettingsPanes
 
 /// The Tab list with every module's actions registered: one default, no id twice, the
 /// destructive ones last whoever added them. Everything acts on made-up items in the test's
@@ -151,5 +155,83 @@ final class ActionIntegrationTests: XCTestCase {
                 assertWellFormed(h.actions(for: row.item, query: text), "\"\(text)\" → \(row.item.title) <\(row.item.kind)>")
             }
         }
+    }
+
+    // MARK: One wording for one thing
+
+    /// Force Quit asks the same question whichever row it was reached from: an application row
+    /// (MonocleActions) or a running-app row (MonocleRunningApps). The system's own words.
+    func testForceQuitAsksTheSameQuestionFromBothRows() throws {
+        let app = try makeApp("Slack")
+        h.actionHost.runningApplications = [try XCTUnwrap(app.payload.fileURL)]
+        let fromAppRow = try XCTUnwrap(h.actions(for: app).first { $0.title == "Force Quit" })
+        let running = try XCTUnwrap(h.rows("running sl").first { $0.item.title == "Slack" }).item
+        let fromRunningRow = try XCTUnwrap(h.actions(for: running, query: "running sl").first { $0.title == "Force Quit" })
+        XCTAssertEqual(fromAppRow.confirmationMessage, "Do you want to force “Slack” to quit?")
+        XCTAssertEqual(fromAppRow.confirmationMessage, fromRunningRow.confirmationMessage)
+        XCTAssertEqual(fromAppRow.confirmationDetail, "You will lose any unsaved changes.")
+        XCTAssertEqual(fromAppRow.confirmationDetail, fromRunningRow.confirmationDetail)
+        XCTAssertEqual(fromAppRow.confirmationButton, fromRunningRow.confirmationButton)
+        XCTAssertEqual(fromAppRow.subtitle, fromRunningRow.subtitle)
+        // Quit and Hide say the same thing from both rows too.
+        for title in ["Quit", "Hide"] {
+            XCTAssertEqual(h.actions(for: app).first { $0.title == title }?.subtitle,
+                           h.actions(for: running, query: "running sl").first { $0.title == title }?.subtitle, title)
+        }
+    }
+
+    /// Show in Finder names the folder that will open, the home folder as "~", in every module.
+    func testShowInFinderNamesTheEnclosingFolderEverywhere() throws {
+        let home = "/Fixtures/Home"
+        XCTAssertEqual(AppActions.enclosingFolder(of: URL(fileURLWithPath: "\(home)/Applications/Solar.app"), home: home), "~/Applications")
+        XCTAssertEqual(AppActions.enclosingFolder(of: URL(fileURLWithPath: "/Fixtures/Applications/Solar.app"), home: home), "/Fixtures/Applications")
+        XCTAssertEqual(RunningAppsText.abbreviated("\(home)/Applications", home: home), "~/Applications")
+        XCTAssertEqual(RunningAppsText.abbreviated(home, home: home), "~")
+        // As listed: an installed application, a running app and a file agree on the form.
+        let installed = try XCTUnwrap(h.top("solar"))
+        XCTAssertEqual(h.actions(for: installed).first { $0.id == .showInFinder }?.subtitle, "/Fixtures/Applications")
+        let running = try XCTUnwrap(h.rows("running sl").first).item
+        XCTAssertEqual(h.actions(for: running, query: "running sl").first { $0.id == .showInFinder }?.subtitle, "/Fixtures/Applications")
+        let file = try makeFile()
+        let shown = try XCTUnwrap(h.actions(for: file).first { $0.id == .showInFinder }?.subtitle)
+        XCTAssertFalse(shown.hasSuffix(file.title), "the folder, not the file: \(shown)")
+    }
+
+    /// Every action that copies closes the launcher (the panel closing is the acknowledgement),
+    /// has the Copy symbol unless it has a better one of its own, and names what it copies.
+    func testCopyActionsBehaveAlikeAcrossModules() throws {
+        var copies: [(String, MonocleCore.Action, Item, String)] = []
+        func collect(_ item: Item, _ query: String = "") {
+            for action in h.actions(for: item, query: query) where action.title.hasPrefix("Copy") {
+                copies.append((item.title, action, item, query))
+            }
+        }
+        collect(try makeApp())
+        collect(try makeFile())
+        collect(try XCTUnwrap(h.top("2+2")), "2+2")
+        collect(try XCTUnwrap(h.top("5 km in miles")), "5 km in miles")
+        collect(try XCTUnwrap(h.top(":rocket")), ":rocket")
+        collect(try XCTUnwrap(h.top("bluetooth")), "bluetooth")
+        collect(try XCTUnwrap(h.top("ask why is the sky blue?")), "ask why is the sky blue?")
+        XCTAssertGreaterThanOrEqual(copies.count, 11)
+        XCTAssertFalse(copies.contains { $0.1.title == "Copy to Clipboard" }, "every copy action names its object")
+        for (row, action, item, query) in copies {
+            let before = h.actionHost.effects.count
+            XCTAssertEqual(action.perform(ActionContext(item: item, query: query, host: h.actionHost)), .dismiss, "\(row): \(action.title)")
+            XCTAssertEqual(h.actionHost.effects.count, before + 1, "\(row): \(action.title) copies one thing")
+            XCTAssertNotEqual(action.icon, .symbol("doc.on.clipboard"), "\(row): \(action.title) shows the Paste glyph")
+        }
+        // The name an emoji's Copy Name shows is the name it copies.
+        let rocket = try XCTUnwrap(h.top(":rocket"))
+        let copyName = try XCTUnwrap(h.actions(for: rocket, query: ":rocket").first { $0.title == "Copy Name" })
+        _ = copyName.perform(ActionContext(item: rocket, query: ":rocket", host: h.actionHost))
+        XCTAssertEqual(h.actionHost.effects.last, .copy(copyName.subtitle))
+    }
+
+    /// The information window is called Get Info for an application as for a file.
+    func testGetInfoHasOneName() throws {
+        XCTAssertTrue(h.actions(for: try makeApp()).contains { $0.title == "Get Info" })
+        XCTAssertTrue(h.actions(for: try makeFile()).contains { $0.title == "Get Info" })
+        XCTAssertFalse(h.actions(for: try makeApp()).contains { $0.title == "Show Info" })
     }
 }

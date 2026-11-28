@@ -47,8 +47,8 @@ public enum CalcModule: MonocleModule {
 
     /// The same with the number format injected (tests; `register(in:)` takes it from the region settings).
     @MainActor
-    static func register(in registrar: ModuleRegistrar, format: NumberFormat) {
-        let provider = CalcProvider(format: format) { [weak registrar] in
+    static func register(in registrar: ModuleRegistrar, format: NumberFormat, locale: Locale = .current) {
+        let provider = CalcProvider(format: format, locale: locale) { [weak registrar] in
             registrar?.service(CurrencyRateSource.self)
         }
         registrar.add(provider: provider)
@@ -73,7 +73,7 @@ public enum CalcModule: MonocleModule {
              SettingsField(id: "format", label: "Number format",
                            help: "Follows the region settings of this Mac.", kind: .info,
                            get: { .string(sampleNumber(in: format)) }),
-             SettingsField(id: "currency", label: "Currency conversion", kind: .info,
+             SettingsField(id: "currency", label: "Currencies", kind: .info,
                            get: { .string(currencyLine(registrar?.service(CurrencyRateSource.self))) })]
         })
     }

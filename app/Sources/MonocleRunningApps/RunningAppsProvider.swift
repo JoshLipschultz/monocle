@@ -55,9 +55,21 @@ enum RunningAppsCommand: String, CaseIterable {
 }
 
 /// Running apps under the keywords "running", "quit" and "switch", most recently used first,
-/// plus the commands "Quit All Other Apps" and "Hide Others" (found by name without a keyword
-/// too). Answers from `RunningAppsModel.snapshot`, which workspace events keep current, so
-/// the keystroke path does no system call.
+/// plus the commands "Quit All Other Apps" and "Hide Others". Answers from
+/// `RunningAppsModel.snapshot`, which workspace events keep current, so the keystroke path
+/// does no system call.
+///
+/// **Without a keyword** only the two commands answer, and only to the start of their own
+/// names, from two letters on ("hi", "hide o", "quit a"): never to scattered letters, and not
+/// to a later word such as "others" or "all" (`commandAnswers`). Under "running" and "quit"
+/// the user has asked for these rows, and the engine's looser matching applies.
+///
+/// **"running" and "quit" are exclusive; "switch" is not**, because a System Settings page is
+/// called Switch Control: everyone else still answers the text as typed, and the running apps
+/// are pinned above those rows (`PinLevel.answer`), since the keyword asked for them.
+///
+/// **Under "quit" Return quits** the selected app (`RunningAppsActions`), so each row says so
+/// in its subtitle ("Return quits Safari").
 ///
 /// The provider is also the module's `RunningAppsService`.
 @MainActor
@@ -70,7 +82,8 @@ public final class RunningAppsProvider: Provider, RunningAppsService {
 
     public static let runningKeyword = ProviderKeyword(prefix: "running", requiresSpace: true, title: "Running Apps")
     public static let quitKeyword = ProviderKeyword(prefix: "quit", requiresSpace: true, title: "Quit an App")
-    public static let switchKeyword = ProviderKeyword(prefix: "switch", requiresSpace: true, title: "Switch to an App")
+    public static let switchKeyword = ProviderKeyword(prefix: "switch", requiresSpace: true, exclusive: false,
+                                                      title: "Switch to an App")
 
     public let id = RunningAppsProvider.providerID
 
@@ -94,6 +107,8 @@ public final class RunningAppsProvider: Provider, RunningAppsService {
     private struct Entry {
         var app: RunningApp
         var item: Item
+        /// The same row as listed under "quit": its subtitle leads with what Return does there.
+        var quitItem: Item
     }
     private var entries: [Entry] = []
     private var entryByKey: [String: Int] = [:]
@@ -163,12 +178,20 @@ public final class RunningAppsProvider: Provider, RunningAppsService {
         syncIndex()
         let text = query.text
         guard let keyword = query.keyword, let mode = Mode(keyword) else {
-            // No keyword: only the commands answer, by name. Installed apps are MonocleApps' rows.
-            guard text.utf8.count >= 2 else { return }
-            _ = commandEngine.query(text, into: &hits)
-            for h in hits { results.append(Candidate(item: commandItems[h.id], score: h.score)) }
+            // No keyword: only the commands answer, to the start of their names. Installed apps
+            // are MonocleApps' rows.
+            for (slot, command) in RunningAppsCommand.allCases.enumerated()
+            where RunningAppsProvider.commandAnswers(command, to: text) {
+                // The engine's number for a name prefix, so the row ties with an application
+                // whose name starts the same way (and the application is first).
+                let score = commandEngine.score(text, slot: slot) ?? ScoreScale.prefixMatch(queryLength: text.utf8.count)
+                results.append(Candidate(item: commandItems[slot], score: score))
+            }
             return
         }
+        // A keyword that is not exclusive lets every other provider answer the text as typed;
+        // the rows the keyword asked for stay above those.
+        let pin = keyword.exclusive ? PinLevel.none : PinLevel.answer
         if text.isEmpty {
             refreshIfStale()
             // Everything, most recently used first. Under "switch" the app already in front goes
@@ -179,21 +202,35 @@ public final class RunningAppsProvider: Provider, RunningAppsService {
                 if mode == .switchTo, let current = currentPID, n > 1, entries[0].app.pid == current {
                     place = i == 0 ? n - 1 : i - 1
                 }
-                results.append(Candidate(item: e.item, score: 0, tieBreak: Int32(max(0, 0xFFFF - place))))
+                results.append(Candidate(item: item(e, in: mode), score: 0, pin: pin, tieBreak: Int32(max(0, 0xFFFF - place))))
             }
-            for c in mode.commands { results.append(Candidate(item: commandItems[c.slot], score: 0)) }
+            for c in mode.commands { results.append(Candidate(item: commandItems[c.slot], score: 0, pin: pin)) }
             return
         }
         _ = engine.query(text, into: &hits)
         for h in hits {
-            results.append(Candidate(item: entries[h.id].item, score: h.score,
+            results.append(Candidate(item: item(entries[h.id], in: mode), score: h.score, pin: pin,
                                      tieBreak: TieBreak.value(provider: engine.priority(of: h.id) ?? 0)))
         }
         for c in mode.commands {
             if let score = commandEngine.score(text, slot: c.slot) {
-                results.append(Candidate(item: commandItems[c.slot], score: score))
+                results.append(Candidate(item: commandItems[c.slot], score: score, pin: pin))
             }
         }
+    }
+
+    /// Whether a command answers `text` typed without a keyword: the text, from two letters on,
+    /// is the start of the command's title (case and extra spaces aside). Deliberately not the
+    /// engine's subsequence matching, under which "the", "hot" and "her" found Hide Others, and
+    /// not later words either: "all" and "others" are not what these commands are called.
+    static func commandAnswers(_ command: RunningAppsCommand, to text: String) -> Bool {
+        let typed = text.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+        return typed.utf8.count >= 2 && command.title.lowercased().hasPrefix(typed)
+    }
+
+    /// The row as shown under a keyword. Under "quit" Return quits the app, and the row says so.
+    private func item(_ entry: Entry, in mode: Mode) -> Item {
+        mode == .quit ? entry.quitItem : entry.item
     }
 
     public func item(for id: ItemID) -> Item? {
@@ -297,7 +334,10 @@ public final class RunningAppsProvider: Provider, RunningAppsService {
             var key = RunningAppsProvider.stableKey(for: app)
             if entryByKey[key] != nil { key += "#\(app.pid)" }      // a second instance of the same app
             entryByKey[key] = entries.count
-            entries.append(Entry(app: app, item: makeItem(app, key: key)))
+            let item = makeItem(app, key: key)
+            var quitItem = item
+            quitItem.subtitle = RunningAppsText.quitSubtitle(name: app.name, notes: notes(for: app))
+            entries.append(Entry(app: app, item: item, quitItem: quitItem))
         }
         engine.build(names: entries.map(\.item.title),
                      priorities: entries.indices.map { UInt16(max(0, 0xFFFF - $0)) })
@@ -311,11 +351,17 @@ public final class RunningAppsProvider: Provider, RunningAppsService {
         return "pid:\(app.pid)"
     }
 
-    private func makeItem(_ app: RunningApp, key: String) -> Item {
+    /// What is worth saying about a running app besides that it runs.
+    private func notes(for app: RunningApp) -> [String] {
         var notes: [String] = []
         if app.pid == currentPID { notes.append("Current app") }
         if app.isHidden { notes.append("Hidden") }
         if app.activationPolicy == .accessory { notes.append("Menu bar app") }
+        return notes
+    }
+
+    private func makeItem(_ app: RunningApp, key: String) -> Item {
+        let notes = notes(for: app)
         let fileURL = app.bundleURL.flatMap { $0.isFileURL ? $0 : nil }
         return Item(id: ItemID(provider: id, key: key), kind: RunningAppsProvider.appKind, title: app.name,
                     subtitle: notes.isEmpty ? "Running" : notes.joined(separator: " · "),
@@ -369,6 +415,24 @@ enum RunningAppsText {
     }
 
     static func apps(_ n: Int) -> String { n == 1 ? "1 app" : "\(n) apps" }
+
+    /// A running app's subtitle under the "quit" keyword, where Return quits it:
+    /// "Return quits Safari · Current app".
+    static func quitSubtitle(name: String, notes: [String]) -> String {
+        (["Return quits \(name)"] + notes).joined(separator: " · ")
+    }
+
+    /// The Force Quit question, in the system's own words (the Force Quit window). MonocleActions
+    /// asks the same of an application row; an integration test holds the two together.
+    static func forceQuitQuestion(name: String) -> String { "Do you want to force “\(name)” to quit?" }
+    static let forceQuitDetail = "You will lose any unsaved changes."
+
+    /// A folder as subtitles show it: the home folder as "~".
+    static func abbreviated(_ path: String, home: String) -> String {
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
+        return path
+    }
 
     /// The apps a quit-all plan leaves open, the one in use first.
     static func staying(_ plan: PreparedAction) -> [String] {

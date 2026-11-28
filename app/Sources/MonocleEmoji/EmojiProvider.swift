@@ -21,7 +21,9 @@ import EmojiKit
 /// scores keep the kit's table order.
 ///
 /// **Rows.** The emoji is the row's icon (`ItemIcon.glyph`, drawn by the icon cache off the
-/// keystroke path) and the title is its name ("Thumbs up"). The payload is the string as
+/// keystroke path), the title is its name ("Thumbs up") and the subtitle its category, or
+/// "Recently Used" (what Return does is the first row of the Tab list and on the settings page,
+/// not repeated on every row). The payload is the string as
 /// shown, skin tone applied; the id is the base string, which is stable across table rebuilds.
 @MainActor
 final class EmojiProvider: Provider {
@@ -102,7 +104,7 @@ final class EmojiProvider: Provider {
     static func item(for entry: EmojiEntry, shown: String, recent: Bool) -> Item {
         Item(id: ItemID(provider: providerID, key: entry.string), kind: kind,
              title: displayName(entry.name),
-             subtitle: (recent ? "Recently Used" : entry.category.title) + " · Press Return to copy",
+             subtitle: recent ? "Recently Used" : entry.category.title,
              icon: .glyph(shown),
              payload: .text(shown))
     }

@@ -10,7 +10,12 @@ import ActionsKit
 ///   destructive actions (Quit, Force Quit, Move to Trash) last. They carry Core's
 ///   `isDestructive`, so the launcher keeps them last among every module's actions too.
 /// - **Confirmation.** Move to Trash and Force Quit ask first, with the kit's question, its
-///   second line (what will be lost) and its button name.
+///   second line (what will be lost) and its button name. Force Quit asks in the system's own
+///   words (`forceQuitQuestion`), the same as MonocleRunningApps asks of a running-app row.
+/// - **Wording.** Three things are the app's, not the kit's: Copy Path has the Copy symbol (the
+///   kit's is the system's Paste glyph), an application's information window is called Get Info
+///   as in Finder (the kit says Show Info for apps), and every copy action closes the launcher,
+///   as copying does everywhere else in the app (the panel closing is the acknowledgement).
 /// - **Ids.** The kit's ids are kept, except `open` and `reveal`, which become Core's
 ///   `ActionID.open` and `.showInFinder`: the ids MonocleApps uses, so for an app the registry
 ///   keeps MonocleApps' two rows and drops these.
@@ -74,15 +79,16 @@ public final class ContextualActions: ActionProvider {
     private func adapt(_ action: ActionsKit.Action, state: ItemContext, isDefault: Bool, terminal: URL?) -> MonocleCore.Action {
         let confirmation = action.confirmationRequest(for: state)
         let kind = state.kind, url = state.url
+        let isForceQuit = action.id == StandardActions.forceQuitID
         return MonocleCore.Action(
             id: Self.coreID(action.id),
-            title: action.title,
+            title: Self.title(for: action),
             subtitle: action.subtitle ?? subtitle(for: action.id, state: state, terminal: terminal),
-            icon: .symbol(action.symbolName),
+            icon: .symbol(Self.symbolName(for: action)),
             isDefault: isDefault,
             needsConfirmation: confirmation != nil,
-            confirmationMessage: confirmation?.title,
-            confirmationDetail: confirmation?.message,
+            confirmationMessage: isForceQuit ? Self.forceQuitQuestion(name: state.displayName) : confirmation?.title,
+            confirmationDetail: isForceQuit ? Self.forceQuitDetail : confirmation?.message,
             confirmationButton: confirmation?.confirmTitle,
             isDestructive: action.isDestructive,
             // Browsing is navigation, not a choice of this folder over the others.
@@ -101,9 +107,30 @@ public final class ContextualActions: ActionProvider {
         case StandardActions.copyBundleIdentifierID: return state.bundleIdentifier ?? ""
         case StandardActions.browseIntoID: return BrowseQuery.text(forFolder: state.url.path, home: home)
         case StandardActions.openInTerminalID: return terminal.map(Self.applicationName) ?? ""
+        // What happens to a running app, in the words MonocleRunningApps uses for the same acts.
+        case StandardActions.hideID: return "Hides \(state.displayName)’s windows"
+        case StandardActions.quitID: return "Quits \(state.displayName); it can ask about unsaved changes first"
+        case StandardActions.forceQuitID: return "Ends \(state.displayName) at once; unsaved changes are lost"
         default: return state.displayName
         }
     }
+
+    /// The row's title: the kit's, except that the information window is Get Info for every
+    /// kind, as Finder calls it (the kit titles it Show Info for applications).
+    static func title(for action: ActionsKit.Action) -> String {
+        action.id == StandardActions.getInfoID ? "Get Info" : action.title
+    }
+
+    /// The row's symbol: the kit's, except Copy Path, whose kit symbol ("doc.on.clipboard") is
+    /// the glyph the system uses for Paste. Every copy row in the app shows "doc.on.doc".
+    static func symbolName(for action: ActionsKit.Action) -> String {
+        action.id == StandardActions.copyPathID ? "doc.on.doc" : action.symbolName
+    }
+
+    /// The Force Quit question, in the system's own words (the Force Quit window). The same two
+    /// strings as MonocleRunningApps uses; an integration test holds them together.
+    static func forceQuitQuestion(name: String) -> String { "Do you want to force “\(name)” to quit?" }
+    static let forceQuitDetail = "You will lose any unsaved changes."
 
     // MARK: Running
 
@@ -127,19 +154,19 @@ public final class ContextualActions: ActionProvider {
             return .keepOpen
         case StandardActions.copyPathID:
             host.copyToPasteboard(url.path)
-            return .keepOpen
+            return .dismiss
         case StandardActions.copyFileID:
             host.copyFile(url)
-            return .keepOpen
+            return .dismiss
         case StandardActions.copyNameID:
             host.copyToPasteboard(name)
-            return .keepOpen
+            return .dismiss
         case StandardActions.copyBundleIdentifierID:
             guard let identifier = state.bundleIdentifier, !identifier.isEmpty else {
                 return .failed(Self.unavailableNotice(action.id, state: state))
             }
             host.copyToPasteboard(identifier)
-            return .keepOpen
+            return .dismiss
         case StandardActions.getInfoID:
             host.showInfo(url)
             return .dismiss

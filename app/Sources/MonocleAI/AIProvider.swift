@@ -5,7 +5,7 @@ import MonocleCore
 extension ItemKind {
     /// "Ask Claude: <text>" / "Ask Gemini: <text>". The typed text is the item's `.text` payload.
     static let aiPrompt: ItemKind = "ai.prompt"
-    /// "New Gemini chat" and the like: a plain command row.
+    /// "New Gemini Chat" and the like: a plain command row.
     static let aiCommand: ItemKind = "ai.command"
 }
 
@@ -15,8 +15,8 @@ extension ItemKind {
 ///   "gemini ..."), or without one when the text reads like a question (three or more words, or
 ///   ending in "?"). Both sit in the fallback tier, below every real result; keyword rows come
 ///   before other fallbacks, plain ones after web searches.
-/// - **Command rows** matched by name: "New Gemini chat", "New temporary Gemini chat", and
-///   "New Claude chat" when unconfirmed routes are switched on.
+/// - **Command rows** matched by name: "New Gemini Chat", "New Temporary Gemini Chat", and
+///   "New Claude Chat" when unconfirmed routes are switched on.
 ///
 /// Only installed assistants and routes HandoffKit calls offerable are shown. `query` reads stored
 /// values only: no disk, no Launch Services.
@@ -43,6 +43,8 @@ final class AIProvider: Provider {
     private var commands: [Item] = []
     private var commandActions: [String: HandoffAction] = [:]
     private var hits: [Hit] = []
+    /// The ask rows of the latest query that had any, by id, for `item(for:)` (at most two).
+    private var lastAskItems: [ItemID: Item] = [:]
 
     init(environment: HandoffEnvironment) {
         self.environment = environment
@@ -76,8 +78,8 @@ final class AIProvider: Provider {
             // "Open Claude" / "Open Gemini" are the applications themselves: the apps provider has them.
             .filter { $0.intent != .openApp }
         commands = actions.map { action in
-            Item(id: ItemID(provider: id, key: action.id), kind: .aiCommand, title: action.title,
-                 subtitle: action.subtitle,
+            Item(id: ItemID(provider: id, key: action.id), kind: .aiCommand, title: AIText.title(for: action),
+                 subtitle: AIText.subtitle(action.subtitle),
                  icon: environment.icon(for: action.app, fallback: Self.symbol(for: action.intent)))
         }
         commandActions = Dictionary(uniqueKeysWithValues: actions.map { ($0.id, $0) })
@@ -136,7 +138,9 @@ final class AIProvider: Provider {
         for action in HandoffCatalog.actions(for: .text, availability: environment.availability,
                                              includeUnconfirmed: environment.options.showUnconfirmedRoutes)
         where apps.contains(action.app) {
-            results.append(Candidate(item: askItem(action, text: text), score: score, pin: PinLevel.fallback,
+            let item = askItem(action, text: text)
+            lastAskItems[item.id] = item
+            results.append(Candidate(item: item, score: score, pin: PinLevel.fallback,
                                      tieBreak: action.app == preferred ? 1 : 0))
         }
     }
@@ -155,7 +159,7 @@ final class AIProvider: Provider {
             let shown = limit.formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US")))
             return "Opens a new chat with the first \(shown) characters filled in. Press Return in Claude to send it."
         }
-        return action.subtitle
+        return AIText.subtitle(action.subtitle)
     }
 
     /// One line for the row: line breaks become spaces, and a long prompt ends in an ellipsis.
@@ -202,7 +206,8 @@ final class AIProvider: Provider {
 
     func item(for id: ItemID) -> Item? {
         guard id.provider == self.id else { return nil }
-        return commands.first { $0.id == id }
+        // An ask row carries the typed text, so only the one last issued can be given back.
+        return commands.first { $0.id == id } ?? lastAskItems[id]
     }
 }
 

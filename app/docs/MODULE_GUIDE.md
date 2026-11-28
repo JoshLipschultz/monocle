@@ -2,7 +2,10 @@
 
 Each feature module starts as a stub: one file with an entry point that
 registers nothing, and one test. This is how to turn it into the real thing
-without touching anyone else's code. Read `ARCHITECTURE.md` first (sections 2
+without touching anyone else's code. (Still stubs: `MonocleFiles`,
+`MonocleLearning`, `MonocleWebSearch`, `MonocleClipboard`. The others are
+filled in; ARCHITECTURE section 14 says what each registers and how they rank
+against each other, which is what a new module has to fit in with.) Read `ARCHITECTURE.md` first (sections 2
 to 8 are the interfaces you write against; section 10 is the rules; section 12
 lists what v1 deliberately leaves out). The doc comment at the top of your
 `Sources/<YourTarget>/<Name>Module.swift` says what your module is expected to
@@ -87,8 +90,10 @@ Swift, or read it from `registrar.storage` at run time.
    - the ranker: a class conforming to `Ranker` (section 6), registered with
      `registrar.setRanker(...)`;
    - a service for other modules: `registrar.provide(SomeProtocol.self, object)`;
-   - a page of the settings window: `registrar.add(settingsPane:)`; an on/off
-     switch in the status menu: `MenuCommand(title:isChecked:run:)`;
+   - a page of the settings window: `registrar.add(settingsPane:)` (call
+     `registrar.settingsPaneDidChange(id)` when what it shows changes by
+     itself); an on/off switch in the status menu:
+     `MenuCommand(title:isChecked:run:)`;
    - the settings window itself: `registrar.setSettingsPresenter(...)`.
 3. In `register(in:)`, construct them from what the registrar gives you
    (`storage`, `settings`, `clock`) and register them. Do not start work there:
@@ -102,6 +107,50 @@ Swift, or read it from `registrar.storage` at run time.
    (`moduleSettings(_:as:)` / `setModuleSettings(_:_:)` inside
    `registrar.settings.update`; `registrar.settings.observe` tells you when
    they, or the indexed folders, change).
+
+## Wording
+
+The launcher reads as one application only if every module says things the
+same way. `Tests/MonocleIntegrationTests` checks these across modules.
+
+- **Titles** of rows and actions are Title Case and start with a verb when the
+  row does something: "Lock Screen", "Start Screen Saver", "New Gemini Chat",
+  "Copy Path". Use the name macOS uses for the thing (Get Info, Relaunch,
+  Login Items & Extensions, Shortcut); never "Toggle".
+- **A subtitle** is a third-person fragment that says what Return does or what
+  the row is, with no full stop: "Locks the screen; apps keep running",
+  "Brings Slack to the front", "Puts the result in the search field". Two
+  sentences keep their full stops. A row that needs no explanation has none (a
+  row without a subtitle is centred).
+- **Do not repeat on every row what is true of all of them** ("Press Return to
+  copy"). Say it once: in the Tab list's first action, or on the settings page.
+- **When Return does something unusual for the kind of row, the row says so**:
+  under the `quit` keyword a running app's subtitle leads with "Return quits
+  Safari".
+- **A row must be explainable from what it shows.** If it was found through a
+  hidden name, show the name ("System Settings › Displays · Blue Light") or
+  rank it under every row whose title shows the typed text
+  (`ScoreScale.wordStartMatch(queryLength:) - 1`). Do not answer to scattered
+  letters of something the row does not show.
+- **Copying** is "Copy <the thing>" with the symbol `doc.on.doc`, copies exactly
+  what its subtitle shows, and returns `.dismiss`: the panel closing is the
+  acknowledgement.
+- **Show in Finder** has the enclosing folder as its subtitle, the home folder
+  as "~".
+- **One question for one act.** If another module asks about the same thing
+  (Force Quit from an application row and from a running-app row), use the
+  same message, detail and button; the system's own wording where it has one.
+- **Settings pages.** A label is not repeated inside its value ("Rates: Nov 27,
+  2026 (1 day old)", not "Rates: Rates from …"); a button's row has the
+  button's title as its label, which leaves the label column empty; help lines
+  end alike. Do not ship a switch for something that may not work. A page
+  whose `fields()` is empty is left out of the window: return none while your
+  settings do not apply.
+- **Never an exclusive keyword that begins a title.** Before making a word
+  keyword exclusive, check that no pane, command or other row starts with it
+  and a space (`testNoTitleStartsWithAnExclusiveKeyword`); if one does, make
+  the keyword non-exclusive and pin your rows (`PinLevel.answer`), as
+  MonocleRunningApps does for `switch`.
 
 ## Build and test only your target
 
@@ -194,9 +243,11 @@ Rules:
   skeletons of most modules doing exactly that.
 - There is nothing to render: a row is an `Item` (title, subtitle, icon
   reference), and the list draws every `Item` the same way. Your test target
-  cannot import MonocleUI (only `MonocleSettingsUITests` can). If your module
-  needs a picture of its rows in the panel, ask the owner of MonocleUI to add a
-  fixture `Item` to `Tests/MonocleUITests/SnapshotTests.swift`.
+  cannot import MonocleUI (only `MonocleSettingsUITests` and
+  `MonocleIntegrationTests` can). Pictures of real rows, with every module
+  registered, come from `Tests/MonocleIntegrationTests/MixedSnapshotTests.swift`
+  (`build/snapshots/mixed-*.png`, and `settings-module-*.png` for the settings
+  pages): add a query for your rows there.
 - Do not print real file or app names. Fixtures only.
 
 ## Checklist before you say it is done
@@ -211,6 +262,19 @@ Rules:
       `Settings.modules["<Name>"]`.
 - [ ] Actions act, and action lists ask, only through `ActionContext.host`.
 - [ ] `isDefault` is set only on the default action of a kind you own.
+- [ ] An action that removes, ends or loses something is marked
+      `isDestructive`; one that asks first (`needsConfirmation`) says what
+      will be lost (`confirmationDetail`) and names its button
+      (`confirmationButton`).
+- [ ] Titles, subtitles, copy actions and questions follow "Wording" above;
+      nothing acts unasked on a row that was found by a name it does not show.
+- [ ] State that depends on the moment (running apps, mounted disks) is
+      refreshed from `launcherDidShow()`, in the background, never from a
+      keystroke.
+- [ ] Your module is in `Tests/MonocleIntegrationTests/Harness.swift` (over
+      fakes), and `swift test --filter MonocleIntegrationTests` passes: no
+      keyword clash, applications still first for a name prefix, your rows
+      silent when they should be.
 - [ ] Index changes are reported with one `host.indexDidChange(id)` per batch;
       keyword changes with `host.keywordsDidChange(id)`.
 - [ ] Tests pass on their own (`xcrun xctest ...`) and with the full `swift test`.

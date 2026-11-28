@@ -161,8 +161,9 @@ public final class PanelController: NSObject, NSWindowDelegate {
 
     // MARK: Key equivalents
 
-    /// An accessory app has no Edit menu, so the usual editing chords are routed
-    /// here, together with Command-1 ... Command-9 for the visible rows.
+    /// An accessory app has no menu bar of its own, so the chords a menu would carry are routed
+    /// here: Command-comma, Command-1 ... Command-9 for the visible rows, Command-W and Command-Q
+    /// (`closesPanel`), Emoji & Symbols, and the editing chords.
     private func handleKeyEquivalent(_ event: NSEvent) -> Bool {
         if PanelController.isSettingsChord(modifiers: event.modifierFlags, characters: event.charactersIgnoringModifiers) {
             hide()
@@ -174,10 +175,27 @@ public final class PanelController: NSObject, NSWindowDelegate {
             launcher.handle(.commandDigit(digit))
             return true
         }
+        let chord = WindowChord.chord(modifiers: event.modifierFlags, characters: event.charactersIgnoringModifiers)
+        if PanelController.closesPanel(chord) {
+            hide()
+            return true
+        }
+        if chord == .characterPalette {
+            // The Edit menu's Emoji & Symbols; what is picked goes into the search field.
+            NSApp.orderFrontCharacterPalette(nil)
+            return true
+        }
         guard let action = PanelController.editAction(modifiers: event.modifierFlags,
                                                       characters: event.charactersIgnoringModifiers) else { return false }
         return NSApp.sendAction(action, to: nil, from: self)
     }
+
+    /// Command-W closes the panel, as it closes any window. Command-Q closes it too and does NOT
+    /// quit Monocle: the panel floats over another app whose menu bar is showing, so the chord
+    /// is as likely meant for that app as for the launcher, and a launcher that quit on a slip
+    /// of the hand would simply be gone until the next login. Quit Monocle is in the status
+    /// menu, and Command-Q quits from the Settings window (ARCHITECTURE section 12).
+    static func closesPanel(_ chord: WindowChord?) -> Bool { chord == .close || chord == .quit }
 
     /// Command-A/C/V/X/Z and Shift-Command-Z, whatever Caps Lock is doing.
     static func editAction(modifiers: NSEvent.ModifierFlags, characters: String?) -> Selector? {
@@ -213,8 +231,13 @@ public final class PanelController: NSObject, NSWindowDelegate {
 
     /// Asks before an action that says `needsConfirmation`, with the action's own
     /// question, its line about what will be lost and its button name
-    /// (`confirmationText`); a destructive action gets the warning style and a
-    /// destructive button. An alert needs an active application, so Monocle
+    /// (`confirmationText`). The alert looks like the system's own Restart, Shut
+    /// Down and Empty Trash dialogs: the default style, and an ordinary default
+    /// button that goes ahead on Return. No button is marked destructive: AppKit
+    /// may guard such a button against the keyboard, and `Action.isDestructive`
+    /// cannot tell Restart (whose system dialog has a plain default button) from
+    /// an act that loses data for good (see ARCHITECTURE section 5). An alert
+    /// needs an active application, so Monocle
     /// activates for it and hands activation straight back to the application the
     /// user was in: Monocle has no window to be active for, and staying active
     /// would leave the keyboard going nowhere. After Cancel the panel is still
@@ -225,11 +248,11 @@ public final class PanelController: NSObject, NSWindowDelegate {
         let alert = NSAlert()
         alert.messageText = text.message
         alert.informativeText = text.informative
-        if text.isDestructive { alert.alertStyle = .warning }
-        // The first button is the default one (Return goes ahead, Escape cancels): the user has
-        // just pressed Return on the action, and the alert is the second look.
+        // The first button goes ahead and Return presses it, said outright so that it does not
+        // depend on what AppKit makes of the button; Escape cancels. The user has just pressed
+        // Return on the action, and the alert is the second look.
         let proceed = alert.addButton(withTitle: text.button)
-        proceed.hasDestructiveAction = text.isDestructive
+        proceed.keyEquivalent = "\r"
         alert.addButton(withTitle: "Cancel")
         let previous = NSWorkspace.shared.frontmostApplication
         NSApp.activate()

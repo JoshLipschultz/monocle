@@ -2,7 +2,7 @@ import AppKit
 import MonocleCore
 import MonocleUI
 
-/// The General tab: hotkey, theme, visible rows, launch at login. Every control
+/// The General tab: the shortcut, theme, visible rows, launch at login. Every control
 /// writes through the `SettingsStore` at once; the app observes the store and
 /// re-registers the hotkey, switches theme and resizes the list by itself.
 @MainActor
@@ -13,11 +13,18 @@ final class GeneralPaneViewController: NSViewController {
         var themes: (any ThemeCatalog)?
         var launchAtLogin: any LaunchAtLoginService
         var keyName: (Int) -> String
+        /// The first launch: the line under the recorder says which shortcut opens the launcher.
+        var showsWelcome = false
         /// A picture of the launcher in the named theme, or nil when only names are known.
         var themePreview: (String) -> CGImage?
     }
 
-    static let hotkeyHelp = "Click the shortcut, then press the keys you want. Esc keeps the current one."
+    static let hotkeyHelp = "Click the shortcut, then press the keys you want. Escape keeps the current one."
+
+    /// The first thing a new user needs to know, shown once (see `Services.showsWelcome`).
+    static func welcomeLine(shortcut: String) -> String {
+        "Press \(shortcut) anywhere to open Monocle. To change it, click the shortcut, then press the keys you want."
+    }
     static let previewSize = NSSize(width: 300, height: 100)
 
     private let services: Services
@@ -53,8 +60,9 @@ final class GeneralPaneViewController: NSViewController {
         let root = makePaneRoot(height: 300)
 
         // Hotkey
-        form.row("Hotkey", recorder)
+        form.row("Shortcut", recorder)
         form.noteRow(hotkeyNote)
+        showHotkeyMessage(nil, isProblem: false)
         recorder.onRecordingChange = { [weak self] recording in self?.recordingChanged(recording) }
         recorder.onCommit = { [weak self] chord in self?.commit(chord) }
         recorder.onMessage = { [weak self] message in self?.showHotkeyMessage(message, isProblem: message != nil) }
@@ -182,8 +190,15 @@ final class GeneralPaneViewController: NSViewController {
         refresh()
     }
 
+    /// What the line under the recorder says when there is nothing to report.
+    var restingHotkeyNote: String {
+        guard services.showsWelcome else { return GeneralPaneViewController.hotkeyHelp }
+        let shortcut = HotkeyRecorderModel.display(services.store.settings.hotkey, keyName: services.keyName)
+        return GeneralPaneViewController.welcomeLine(shortcut: shortcut)
+    }
+
     func showHotkeyMessage(_ message: String?, isProblem: Bool) {
-        hotkeyNote.stringValue = message ?? GeneralPaneViewController.hotkeyHelp
+        hotkeyNote.stringValue = message ?? restingHotkeyNote
         hotkeyNote.textColor = isProblem ? .systemRed : .secondaryLabelColor
         updateHeight()
     }

@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let textWindow = TextWindowController()
     private var settingsObservation: SettingsStore.Observation?
     private var colourObserver: NSObjectProtocol?
+    private var appearanceObservation: NSKeyValueObservation?
     private var currentTheme = Theme.fallback
 
     init(storage: StorageRoot) {
@@ -49,11 +50,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let clock = SystemClock()
+        // No settings file yet: this is the first launch (asked before anything can write one).
+        let isFirstLaunch = !FileManager.default.fileExists(atPath: storage.settingsFile.path)
         settings = SettingsStore(storage: storage)
         for p in settings.settings.problems { Log.line("settings: \(p)") }
         timingLog = TimingLog(file: storage.timingLog)
         recorder = LatencyRecorder(log: timingLog, clock: clock)
         themes = ThemeStore(shippedDirectory: ThemeStore.locateShippedDirectory(), userDirectory: storage.themesDirectory)
+        // The theme called "System" is System Light or System Dark, whichever the Mac is in.
+        themes.systemIsDark = { NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
         currentTheme = themes.theme(named: settings.settings.themeName)
 
         // Modules plug in here. A stub registers nothing.
@@ -70,6 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         launcher = LauncherController(theme: currentTheme, visibleRows: settings.settings.visibleRowCount, scale: scale,
                                       pipeline: pipeline, actions: registrar.actions, icons: icons,
                                       actionHost: SystemActionHost(ranker: ranker), recorder: recorder, clock: clock)
+        icons.prewarm([LauncherController.noResultsIcon])     // after the controller has set the icon size
         panel = PanelController(launcher: launcher, theme: currentTheme, recorder: recorder)
         panel.onShowSettings = { [weak self] in self?.showSettings() }
 
@@ -98,7 +104,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.panel.apply(theme: self.currentTheme)
                 }
             }
+        // The Mac went from Light to Dark or back: a theme that follows it is resolved again.
+        appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.systemAppearanceChanged() }
+        }
         buildMenu()
+        if isFirstLaunch { welcome() }
         Log.line("ready: \(registrar.providers.count) provider(s), theme \(currentTheme.name), modules \(registrar.registeredModules.joined(separator: ", "))")
     }
 
@@ -106,6 +117,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkey.teardown()
         registrar?.stopAll()
         timingLog?.flushNow()
+    }
+
+    /// The first launch: nothing else tells a new user that Monocle is running or which keys open
+    /// it. The Settings window opens on General, where the shortcut and the theme are, with one
+    /// line saying what the shortcut is; the settings file is written so this happens once.
+    private func welcome() {
+        if !FileManager.default.fileExists(atPath: storage.settingsFile.path) { settings.save() }
+        registrar.settingsPresenter?.showWelcome()
+    }
+
+    private func systemAppearanceChanged() {
+        guard themes.isAutomatic(settings.settings.themeName) else { return }
+        let theme = themes.theme(named: settings.settings.themeName)
+        guard theme != currentTheme else { return }
+        currentTheme = theme
+        panel.apply(theme: theme)
     }
 
     /// `isChange`: the user just picked another chord (as opposed to launch).
@@ -144,13 +171,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu = StatusMenuController { [unowned self] in
             // A hand edit of settings.json is picked up each time the menu opens.
             self.settings.reloadIfChangedOnDisk()
-            return StatusMenuModel(hotkeyLine: self.hotkey.statusLine, themeNames: self.themes.themeNames,
-                                   currentTheme: self.currentTheme.name,
+            let keyName = KeyNames.currentLayout
+            // The name the pop-up of the settings window would show as selected: the saved one
+            // ("System" stays "System"), or the theme in use when the saved one is not installed.
+            let saved = self.settings.settings.themeName
+            let names = self.themes.themeNames
+            let shown = names.first { $0.caseInsensitiveCompare(saved) == .orderedSame } ?? self.currentTheme.name
+            return StatusMenuModel(launcherShortcut: self.hotkey.activeChord.flatMap { KeyNames.menuKeyEquivalent($0, keyName: keyName) },
+                                   themeNames: names, currentTheme: shown,
                                    moduleCommands: self.registrar.menuCommands.map(\.title),
                                    moduleCommandStates: self.registrar.menuCommands.map { $0.isChecked?() },
-                                   problems: (self.hotkey.lastFailure.map { ["Hotkey: " + $0] } ?? [])
+                                   problems: (self.hotkey.problem { KeyNames.display($0, keyName: keyName) }.map { [$0] } ?? [])
                                        + self.settings.settings.problems + self.themes.themeProblems,
-                                   hasIndexManagement: self.registrar.settingsPresenter != nil)
+                                   hasIndexManagement: self.registrar.settingsPresenter != nil
+                                       && self.registrar.service(IndexStatusSource.self) != nil)
         }
         menu.onManageIndex = { [unowned self] in self.registrar.settingsPresenter?.showIndexManagement() }
         menu.onShowLauncher = { [unowned self] in self.panel.show(fromHotkey: false) }
@@ -163,10 +197,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.onShowTimingSummary = { [unowned self] in
             self.timingLog.flushNow()
             let text = self.recorder.summary() + "\n" + TimingReport.report(storage: self.storage)
-            self.textWindow.show(title: "Monocle timing", text: text)
+            self.textWindow.show(title: "Timing Summary", text: text)
         }
         menu.onModuleCommand = { [unowned self] index in
             if self.registrar.menuCommands.indices.contains(index) { self.registrar.menuCommands[index].run() }
+        }
+        menu.onAbout = { [unowned self] in
+            if let presenter = self.registrar.settingsPresenter {
+                presenter.showAbout()
+            } else {
+                NSApp.activate()
+                NSApp.orderFrontStandardAboutPanel(nil)
+            }
         }
         menu.onQuit = { NSApp.terminate(nil) }
         menu.install()

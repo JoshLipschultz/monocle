@@ -7,8 +7,8 @@ import MonocleCore
 ///
 /// OSStatus 0 means "registered", not "delivered": the call also returns 0 when
 /// another process already holds the same chord, and then which of them gets a
-/// press cannot be known from here. `pressCount` is the only delivery evidence,
-/// and the status menu shows it.
+/// press cannot be known from here. `pressCount` is the only delivery evidence;
+/// the first press is written to the log.
 ///
 /// One object can register, change and release its chord any number of times:
 /// the event handler is installed once, every registration is released before
@@ -72,7 +72,8 @@ public final class HotkeyCenter: HotkeyStatusSource {
                                 suspended: suspendedChord != nil)
     }
 
-    /// What the status menu says about delivery.
+    /// What is known about delivery, for the log and for anyone debugging a silent shortcut
+    /// (the status menu shows `problem(display:)` instead).
     public nonisolated static func statusLine(active: HotkeyChord?, pressCount: Int, handlerStatus: Int32 = 0,
                                               suspended: Bool = false) -> String {
         if handlerStatus != 0 { return "Hotkey handler could not be installed (OSStatus \(handlerStatus)): use Show Launcher" }
@@ -80,6 +81,32 @@ public final class HotkeyCenter: HotkeyStatusSource {
         guard let active else { return "No hotkey registered: use Show Launcher" }
         if pressCount == 0 { return "\(active) has not arrived yet: another app may hold it" }
         return "\(active) received \(pressCount) time\(pressCount == 1 ? "" : "s")"
+    }
+
+    /// What is wrong with the shortcut, for the status menu, in plain words; nil when it is
+    /// registered as asked. Status numbers are for the log (`Registration.summary`,
+    /// `lastFailure`), not for a menu. That a registered chord has not been pressed yet is not
+    /// a problem and says nothing.
+    public func problem(display: (HotkeyChord) -> String) -> String? {
+        HotkeyCenter.problem(registration: registration, handlerStatus: handlerStatus, suspended: suspendedChord != nil,
+                             display: display)
+    }
+
+    public nonisolated static func problem(registration: Registration?, handlerStatus: Int32 = 0, suspended: Bool = false,
+                                           display: (HotkeyChord) -> String) -> String? {
+        if handlerStatus != 0 { return "The shortcut could not be set up. Use Show Launcher." }
+        if suspended { return "The shortcut is paused while a new one is recorded" }
+        guard let registration, let active = registration.active else {
+            return "No shortcut is active. Choose one in Settings."
+        }
+        if active != registration.requested {
+            // Another app or the system holds it; which one cannot be known from here.
+            return "\(display(registration.requested)) is not available. Using \(display(active))."
+        }
+        if registration.systemConflict != nil {
+            return "\(display(active)) is also a system shortcut and may not reach Monocle"
+        }
+        return nil
     }
 
     /// Registers `chord`, releasing whatever this object held before. If it

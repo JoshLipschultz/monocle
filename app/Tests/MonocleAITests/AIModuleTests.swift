@@ -254,19 +254,19 @@ final class AIModuleTests: XCTestCase {
 
     func testNewChatCommands() {
         setUpModule()
-        XCTAssertEqual(rows("new").map(\.item.title), ["New Gemini chat", "New temporary Gemini chat"])
-        XCTAssertEqual(rows("new").map(\.item.subtitle), ["Opens a new, empty chat in Gemini.", "Opens a temporary chat in Gemini."])
+        XCTAssertEqual(rows("new").map(\.item.title), ["New Gemini Chat", "New Temporary Gemini Chat"])
+        XCTAssertEqual(rows("new").map(\.item.subtitle), ["Opens a new, empty chat in Gemini", "Opens a temporary chat in Gemini"])
         XCTAssertTrue(rows("new").allSatisfy { $0.item.kind == .aiCommand && $0.pin == PinLevel.none })
-        XCTAssertEqual(rows("temp").map(\.item.title), ["New temporary Gemini chat"])
+        XCTAssertEqual(rows("temp").map(\.item.title), ["New Temporary Gemini Chat"])
         XCTAssertEqual(rows("gemini chat").map(\.item.title),
-                       ["New Gemini chat", "New temporary Gemini chat", "Ask Gemini: chat"],
+                       ["New Gemini Chat", "New Temporary Gemini Chat", "Ask Gemini: chat"],
                        "typing the assistant's name still finds its commands, above the ask row")
         XCTAssertEqual(rows("").count, 0)
     }
 
     func testNewClaudeChatIsHiddenUntilUnconfirmedRoutesAreOn() throws {
         setUpModule()
-        XCTAssertFalse(rows("new claude").contains { $0.item.title == "New Claude chat" })
+        XCTAssertFalse(rows("new claude").contains { $0.item.title == "New Claude Chat" })
         XCTAssertFalse(HandoffCapabilities.capability(for: .claudeNewBlankChat).isOfferable)
 
         registrar.settings.update { s in
@@ -276,8 +276,8 @@ final class AIModuleTests: XCTestCase {
         }
         XCTAssertEqual(providerHost.indexChanges, ["ai"], "the provider says its rows changed")
         let row = try XCTUnwrap(rows("new claude").first).item
-        XCTAssertEqual(row.title, "New Claude chat")
-        XCTAssertEqual(row.subtitle, "Opens a new, empty chat in Claude.")
+        XCTAssertEqual(row.title, "New Claude Chat")
+        XCTAssertEqual(row.subtitle, "Opens a new, empty chat in Claude")
         XCTAssertEqual(runDefault(row), .dismiss)
         guard case .openURL(let url)? = host.effects.first else { return XCTFail("expected openURL") }
         XCTAssertEqual(url.absoluteString, "claude://claude.ai/new")
@@ -293,7 +293,7 @@ final class AIModuleTests: XCTestCase {
             return "not a URL"
         }
         XCTAssertEqual(urls, ["googlegemini://newchat", "googlegemini://newtempchat"])
-        XCTAssertEqual(actions(found[0].item).map(\.title), ["New Gemini chat"])
+        XCTAssertEqual(actions(found[0].item).map(\.title), ["New Gemini Chat"])
         XCTAssertEqual(provider.item(for: found[1].item.id), found[1].item)
     }
 
@@ -314,7 +314,7 @@ final class AIModuleTests: XCTestCase {
         box.apps[HandoffApp.gemini.bundleIdentifier] = Self.geminiApp
         XCTAssertEqual(rows("new").count, 0, "the keystroke path never asks the machine")
         registrar.reindexAll()
-        XCTAssertEqual(rows("new").map(\.item.title), ["New Gemini chat", "New temporary Gemini chat"])
+        XCTAssertEqual(rows("new").map(\.item.title), ["New Gemini Chat", "New Temporary Gemini Chat"])
         XCTAssertEqual(providerHost.indexChanges, ["ai"])
     }
 
@@ -325,7 +325,7 @@ final class AIModuleTests: XCTestCase {
         let item = fileItem("/Fixtures/Notes/plan & budget.txt", kind: .file)
         let list = actions(item)
         XCTAssertEqual(list.map(\.title), ["Send to Claude"])
-        XCTAssertEqual(list.map(\.subtitle), ["Hands the selection to a new Cowork task in Claude."])
+        XCTAssertEqual(list.map(\.subtitle), ["Hands the selection to a new Cowork task in Claude"])
         XCTAssertFalse(list[0].isDefault, "MonocleActions owns .file: Return keeps opening it")
         XCTAssertEqual(list[0].perform(ActionContext(item: item, query: "plan", host: host)), .dismiss)
         guard case .openURL(let url)? = host.effects.first, host.effects.count == 1 else { return XCTFail("expected one openURL") }
@@ -338,7 +338,7 @@ final class AIModuleTests: XCTestCase {
         let list = actions(item)
         XCTAssertEqual(list.map(\.title), ["Send to Claude", "Open in Claude Code"])
         XCTAssertEqual(list.map(\.id.rawValue), ["handoff.claude.send", "handoff.claude.code"])
-        XCTAssertEqual(list[1].subtitle, "Starts a new Code session on this folder in Claude.")
+        XCTAssertEqual(list[1].subtitle, "Starts a new Code session on this folder in Claude")
         XCTAssertTrue(list.allSatisfy { !$0.isDefault })
         for action in list { XCTAssertEqual(action.perform(ActionContext(item: item, query: "", host: host)), .dismiss) }
         let urls = host.effects.map { effect -> String in
@@ -372,8 +372,10 @@ final class AIModuleTests: XCTestCase {
     func testSettingsPane() throws {
         setUpModule(Self.claudeOnly)
         let fields = try XCTUnwrap(registrar.settingsPanes.first).fields()
-        XCTAssertEqual(fields.map(\.id), ["installed", "defaultAssistant", "askFallback", "showUnconfirmedRoutes"])
-        XCTAssertEqual(fields[0].get(), .string("Claude is installed."))
+        // No switch for the unconfirmed "New Claude Chat" link: the key stays in settings.json only.
+        XCTAssertEqual(fields.map(\.id), ["installed", "defaultAssistant", "askFallback"])
+        XCTAssertEqual(fields.map(\.label), ["Apps", "Default assistant", "Offer Ask Claude and Ask Gemini"])
+        XCTAssertEqual(fields[0].get(), .string("Claude"))
         XCTAssertEqual(fields[1].kind, .choice(["Claude", "Gemini"]))
         XCTAssertEqual(fields[1].get(), .string("Claude"))
         fields[1].set(.string("Gemini"))
@@ -384,8 +386,12 @@ final class AIModuleTests: XCTestCase {
         XCTAssertFalse(stored.showUnconfirmedRoutes)
         fields[1].set(.string("Someone else"))
         XCTAssertEqual(fields[1].get(), .string("Gemini"), "an unknown choice is ignored")
-        XCTAssertEqual(AIModule.installedLine(.all), "Claude and Gemini are installed.")
-        XCTAssertEqual(AIModule.installedLine(.none), "Neither Claude nor Gemini was found on this Mac.")
+        XCTAssertEqual(AIModule.installedLine(.all), "Claude and Gemini")
+        XCTAssertEqual(AIModule.installedLine(.none), "Neither Claude nor Gemini is installed")
+        // A fragment loses the kit's full stop; two sentences keep theirs.
+        XCTAssertEqual(AIText.subtitle("Opens a temporary chat in Gemini."), "Opens a temporary chat in Gemini")
+        XCTAssertEqual(AIText.subtitle("Opens a new chat with your text filled in. Press Return in Claude to send it."),
+                       "Opens a new chat with your text filled in. Press Return in Claude to send it.")
     }
 
     func testOptionsDecodeTolerantly() throws {

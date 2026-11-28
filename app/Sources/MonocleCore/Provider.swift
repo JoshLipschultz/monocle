@@ -120,6 +120,14 @@ public enum ScoreScale {
         let n = Int32(max(1, queryLength))
         return config.matchBase * n + Int32(config.bonusNameStart) * config.firstCharMultiplier + config.consecutive * (n - 1)
     }
+    /// What the engine gives a query matched as a prefix of a LATER word of a name ("light" in
+    /// "Adobe Lightroom"): under `prefixMatch`, above a match in the middle of a word. A row that
+    /// does not show the typed text in its title at all (found through another name, a hidden
+    /// keyword) belongs strictly under this, so it never pushes down a row that does.
+    public static func wordStartMatch(queryLength: Int, config: ScoringConfig = .apps) -> Int32 {
+        let n = Int32(max(1, queryLength))
+        return config.matchBase * n + Int32(config.bonusAfterDelimiter) * config.firstCharMultiplier + config.consecutive * (n - 1)
+    }
     /// A weak match: below any prefix match of the same query.
     public static func weakMatch(queryLength: Int) -> Int32 { ScoringConfig.apps.matchBase * Int32(max(1, queryLength)) / 2 }
 }
@@ -182,7 +190,7 @@ public protocol Provider: AnyObject {
     /// Build or load the index. Called once at launch; return quickly and index in the background.
     func start(host: any ProviderHost)
     func stop()
-    /// Throw the index away and rebuild it (status menu > Reindex).
+    /// Throw the index away and rebuild it (status menu > Rescan Now).
     func reindex()
     /// The launcher was just shown. For a provider whose answers depend on the state of the
     /// machine at this moment (which apps are running, whether a disk is mounted): the cue

@@ -46,48 +46,10 @@ enum WindowPlacement {
     }
 }
 
-/// What a Command chord means in the settings window. Monocle is a menu-bar
-/// app with no main menu, so the chords a menu would provide are handled here.
-enum WindowChord: Equatable {
-    case close, minimize, quit
-    case edit(Selector)
-
-    static func chord(modifiers: NSEvent.ModifierFlags, characters: String?) -> WindowChord? {
-        let mods = modifiers.intersection([.command, .option, .control, .shift])
-        guard let c = characters?.lowercased() else { return nil }
-        if mods == [.command, .shift], c == "z" { return .edit(Selector(("redo:"))) }
-        guard mods == .command else { return nil }
-        switch c {
-        case "w": return .close
-        case "m": return .minimize
-        case "q": return .quit
-        case "a": return .edit(#selector(NSText.selectAll(_:)))
-        case "c": return .edit(#selector(NSText.copy(_:)))
-        case "v": return .edit(#selector(NSText.paste(_:)))
-        case "x": return .edit(#selector(NSText.cut(_:)))
-        case "z": return .edit(Selector(("undo:")))
-        default: return nil
-        }
-    }
-}
-
+/// The settings window: an ordinary window with the app's window chords (`ChordWindow`:
+/// Command-W, Command-M, Command-Q, the editing chords, Emoji & Symbols).
 @MainActor
-final class SettingsWindow: NSWindow {
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        // The views first: the hotkey recorder takes every chord while it is listening.
-        if super.performKeyEquivalent(with: event) { return true }
-        guard event.type == .keyDown,
-              let chord = WindowChord.chord(modifiers: event.modifierFlags, characters: event.charactersIgnoringModifiers)
-        else { return false }
-        switch chord {
-        case .close: performClose(nil)
-        case .minimize: performMiniaturize(nil)
-        case .quit: NSApp.terminate(nil)
-        case .edit(let action): return NSApp.sendAction(action, to: nil, from: self)
-        }
-        return true
-    }
-}
+final class SettingsWindow: ChordWindow {}
 
 /// Toolbar-style tabs, as in every system Settings window: the window takes
 /// the selected tab's name and height, and its top-left corner stays put.
@@ -163,6 +125,8 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
     private var previewCache: [String: CGImage] = [:]
     /// The registrar's token for hearing that a module's page changed, while the tabs exist.
     private var paneObserver: Int?
+    /// Set while the window is being opened for the first launch.
+    private var welcome = false
 
     init(registrar: ModuleRegistrar, launchAtLogin: any LaunchAtLoginService, chooser: any FolderChooser) {
         self.registrar = registrar
@@ -185,6 +149,7 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
             themes: catalog,
             launchAtLogin: launchAtLogin,
             keyName: keyName,
+            showsWelcome: welcome,
             themePreview: { [weak self] name in
                 if let cached = self?.previewCache[name] { return cached }
                 guard let theme = ThemePreview.theme(named: name, in: catalog), let image = ThemePreview.image(for: theme) else { return nil }
@@ -200,14 +165,18 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
             locale: .current))
         var tabs: [SettingsTabViewController.Tab] = [
             .init(id: SettingsTabViewController.generalID, symbol: "gearshape", controller: general),
-            .init(id: SettingsTabViewController.indexID, symbol: "folder.badge.gearshape", controller: index),
         ]
+        // The Index tab is about file search: it is offered once a module provides an index.
+        if hasIndex {
+            tabs.append(.init(id: SettingsTabViewController.indexID, symbol: "folder.badge.gearshape", controller: index))
+        }
         let panes = CommandsModel.panes(settingsPanes: registrar.settingsPanes, menuCommands: registrar.menuCommands)
         if let paneObserver { registrar.removeSettingsPaneObserver(paneObserver) }
         paneObserver = nil
         if !panes.isEmpty {
             let commands = CommandsPaneViewController(panes: panes)
-            tabs.append(.init(id: SettingsTabViewController.commandsID, symbol: "command", controller: commands))
+            tabs.append(.init(id: SettingsTabViewController.commandsID, symbol: CommandsPaneViewController.tabSymbol,
+                              controller: commands))
             // A page whose content changes by itself (rates updated, a command failed) is redrawn while it shows.
             paneObserver = registrar.observeSettingsPanes { [weak commands] id in commands?.paneDidChange(id) }
         }
@@ -216,11 +185,25 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
         return tabs
     }
 
+    /// A module has published a file index (`IndexStatusSource`). Without one the Index tab,
+    /// and the status menu's Manage Index…, are left out.
+    var hasIndex: Bool { registrar.service(IndexStatusSource.self) != nil }
+
     // MARK: SettingsPresenter
 
     func showSettings() { show(tab: nil) }
 
     func showIndexManagement() { show(tab: SettingsTabViewController.indexID) }
+
+    func showAbout() { show(tab: SettingsTabViewController.aboutID) }
+
+    /// The first launch: General, with a line under the recorder saying which shortcut opens
+    /// the launcher. The line is gone the next time the window opens.
+    func showWelcome() {
+        welcome = true
+        show(tab: SettingsTabViewController.generalID)
+        welcome = false
+    }
 
     /// The one place Monocle makes itself the active application: a settings
     /// window is an ordinary window and needs the keyboard.

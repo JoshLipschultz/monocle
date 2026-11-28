@@ -90,9 +90,35 @@ final class RecordingSystemControl: SystemControl, @unchecked Sendable {
     func perform(_ action: SystemAction) async throws { lock.withLock { _actions.append(action) } }
 }
 
-/// Every requirement is met (there is a disk to eject).
-struct SatisfiedStateQuery: SystemStateQuery {
-    func isSatisfied(_ requirement: SystemRequirement) async -> Bool { true }
+/// Every requirement is met (there is a disk to eject). Counts how often it was asked.
+final class SatisfiedStateQuery: SystemStateQuery, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls = 0
+    var calls: Int { lock.withLock { _calls } }
+    func isSatisfied(_ requirement: SystemRequirement) async -> Bool {
+        lock.withLock { _calls += 1 }
+        return true
+    }
+}
+
+/// A clock the test moves by hand, shared by the registrar, the provider host and every
+/// provider that keeps one, so "a while later" can be said without waiting.
+final class SteppedClock: MonocleClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private var date: Date
+    init(_ date: Date) { self.date = date }
+    func now() -> Date { lock.withLock { date } }
+    func advance(by seconds: TimeInterval) { lock.withLock { date += seconds } }
+}
+
+/// Counts the full re-reads of the running-app list the provider asked for, and runs them.
+@MainActor
+final class ResyncLog {
+    private(set) var count = 0
+    func run(_ work: @escaping @Sendable () -> Void) {
+        count += 1
+        work()
+    }
 }
 
 /// The modules of the app, registered together in the order of `Sources/Monocle/Modules.swift`,
@@ -125,6 +151,11 @@ final class AppHarness {
     let systemControl = RecordingSystemControl()
     let appControl = RecordingAppControl()
     let transport = FakeRateTransport(json: AppHarness.ratesJSON)
+    let clock = SteppedClock(AppHarness.now)
+    let stateQuery = SatisfiedStateQuery()
+    let resyncs = ResyncLog()
+    private(set) var runningApps: RunningAppsProvider?
+    private(set) var system: SystemCommandsProvider?
     private(set) var currency: CurrencyRatesService?
     private(set) var registered: [String] = []
 
@@ -144,13 +175,11 @@ final class AppHarness {
     init(only: Set<String>? = nil, appNames: [String] = fixtureAppNames) async {
         storage = TemporaryStorage.make("monocle-integration")
         settings = SettingsStore(storage: storage)
-        let clock = FixedClock(date: AppHarness.now)
         registrar = ModuleRegistrar(storage: storage, settings: settings, clock: clock)
         providerHost = RecordingProviderHost(storage: storage, clock: clock)
 
         // Applications: the real provider and its actions, over made-up records (no folder is listed).
         apps = AppsProvider(folders: [], allowList: [], watchFolders: false, home: "/Fixtures/Home")
-        var system: SystemCommandsProvider?
 
         for name in AppHarness.moduleOrder where only?.contains(name) ?? true {
             switch name {
@@ -158,12 +187,15 @@ final class AppHarness {
                 registrar.add(provider: apps)
                 registrar.add(actions: AppActions(), for: [.app])
             case "RunningApps":
-                let source = FakeRunningAppsSource(AppHarness.runningApps), control = appControl
-                RunningAppsModule.register(in: registrar, launcherBundleID: "app.monocle.personal",
-                                           scheduleResync: { _ in },
-                                           makeModel: { RunningAppsModel(source: source, control: control, configuration: $0) })
+                let source = FakeRunningAppsSource(AppHarness.runningApps), control = appControl, resyncs = self.resyncs
+                runningApps = RunningAppsModule.register(
+                    in: registrar, launcherBundleID: "app.monocle.personal",
+                    scheduleResync: { work in resyncs.run(work) },
+                    makeModel: { RunningAppsModel(source: source, control: control, configuration: $0) })
             case "Files": FilesModule.register(in: registrar)
-            case "Calc": CalcModule.register(in: registrar, format: NumberFormat(locale: Locale(identifier: "en_US")))
+            case "Calc":
+                CalcModule.register(in: registrar, format: NumberFormat(locale: Locale(identifier: "en_US")),
+                                    locale: Locale(identifier: "en_US"))
             case "Currency":
                 currency = CurrencyModule.install(in: registrar, transport: transport, timerInterval: nil,
                                                   locale: Locale(identifier: "en_US"))
@@ -171,7 +203,7 @@ final class AppHarness {
             case "Clipboard": ClipboardModule.register(in: registrar)
             case "Emoji": EmojiModule.register(in: registrar)
             case "SystemCommands":
-                SystemCommandsModule.register(in: registrar, control: systemControl, stateQuery: SatisfiedStateQuery())
+                SystemCommandsModule.register(in: registrar, control: systemControl, stateQuery: stateQuery)
                 system = registrar.providers.last as? SystemCommandsProvider
             case "SettingsPanes": SettingsPanesModule.register(in: registrar, scanner: nil)
             case "Actions": ActionsModule.register(in: registrar)

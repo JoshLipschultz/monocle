@@ -172,7 +172,8 @@ final class ActionsModuleTests: XCTestCase {
         XCTAssertEqual(ids(stopped), ["open", "showInFinder", "getInfo", "copyBundleIdentifier", "copyPath"])
         XCTAssertEqual(stopped.map(\.subtitle).prefix(2), ["from MonocleApps", "from MonocleApps"], "the owner's rows are kept")
         XCTAssertEqual(stopped.filter(\.isDefault).map(\.id), [.open])
-        XCTAssertEqual(stopped.first { $0.id == "getInfo" }?.title, "Show Info")
+        XCTAssertEqual(stopped.first { $0.id == "getInfo" }?.title, "Get Info", "Finder's name for it, for apps as for files")
+        XCTAssertEqual(stopped.first { $0.id == "copyPath" }?.icon, .symbol("doc.on.doc"), "the Copy symbol, not the Paste one")
 
         host.runningApplications = [url(app)]
         XCTAssertEqual(ids(registry.actions(for: context(app))),
@@ -231,8 +232,10 @@ final class ActionsModuleTests: XCTestCase {
         let force = try XCTUnwrap(list(app).first { $0.id == "forceQuit" })
         XCTAssertTrue(force.needsConfirmation)
         XCTAssertTrue(force.isDestructive)
-        XCTAssertEqual(force.confirmationMessage, "Force quit “Fixture”?")
-        XCTAssertEqual(force.confirmationDetail, "Any unsaved changes will be lost.")
+        XCTAssertEqual(force.confirmationMessage, "Do you want to force “Fixture” to quit?", "the system's own wording")
+        XCTAssertEqual(force.confirmationDetail, "You will lose any unsaved changes.")
+        XCTAssertEqual(force.subtitle, "Ends Fixture at once; unsaved changes are lost")
+        XCTAssertEqual(list(app).first { $0.id == "quit" }?.subtitle, "Quits Fixture; it can ask about unsaved changes first")
         XCTAssertEqual(force.confirmationButton, "Force Quit")
         XCTAssertEqual(force.perform(context(app)), .dismiss)
         XCTAssertEqual(run("hide", on: app), .dismiss)
@@ -252,8 +255,9 @@ final class ActionsModuleTests: XCTestCase {
     func testAppExtrasActThroughTheHost() throws {
         let app = try makeApp()
         XCTAssertEqual(run("getInfo", on: app), .dismiss)
-        XCTAssertEqual(run("copyBundleIdentifier", on: app), .keepOpen)
-        XCTAssertEqual(run("copyPath", on: app), .keepOpen)
+        // Copying closes the launcher, as it does everywhere else in the app: that is the acknowledgement.
+        XCTAssertEqual(run("copyBundleIdentifier", on: app), .dismiss)
+        XCTAssertEqual(run("copyPath", on: app), .dismiss)
         XCTAssertEqual(host.effects, [.showInfo(url(app)), .copy("example.fixture.app"), .copy(url(app).path)])
     }
 
@@ -265,9 +269,9 @@ final class ActionsModuleTests: XCTestCase {
         XCTAssertEqual(run(.open, on: file), .dismiss)
         XCTAssertEqual(run(.showInFinder, on: file), .dismiss)
         XCTAssertEqual(run("quickLook", on: file), .keepOpen)
-        XCTAssertEqual(run("copyPath", on: file), .keepOpen)
-        XCTAssertEqual(run("copyFile", on: file), .keepOpen)
-        XCTAssertEqual(run("copyName", on: file), .keepOpen)
+        XCTAssertEqual(run("copyPath", on: file), .dismiss)
+        XCTAssertEqual(run("copyFile", on: file), .dismiss)
+        XCTAssertEqual(run("copyName", on: file), .dismiss)
         XCTAssertEqual(run("getInfo", on: file), .dismiss)
         XCTAssertEqual(host.effects, [.open(u), .reveal(u), .quickLook(u), .copy(u.path), .copyFile(u),
                                       .copy("Fixture Notes.txt"), .showInfo(u)])
@@ -362,7 +366,7 @@ final class ActionsModuleTests: XCTestCase {
         XCTAssertEqual(ids(actions), ["open", "copyPath", "copyName"])
         XCTAssertEqual(actions.filter(\.isDefault).map(\.id), [.open], "Return must not fall through to Copy Path")
         XCTAssertEqual(actions[0].perform(context(file)), .failed("“Fixture Notes.txt” is no longer there"))
-        XCTAssertEqual(actions[1].perform(context(file)), .keepOpen)
+        XCTAssertEqual(actions[1].perform(context(file)), .dismiss)
         XCTAssertEqual(host.effects, [.copy(url(file).path)])
     }
 
@@ -420,14 +424,30 @@ final class ActionsModuleTests: XCTestCase {
                                         clock: FixedClock(date: Date(timeIntervalSince1970: 1_800_000_000)))
         registrar.register(modules: [ActionsModule.self])
         XCTAssertEqual(registrar.settingsPanes.map(\.id), ["Actions"])
+        XCTAssertEqual(registrar.settingsPanes[0].title, "Files & Folders")
+        // The one setting is about folder rows: until there is a file index the page is empty
+        // (and the settings window leaves an empty page out).
+        XCTAssertTrue(registrar.settingsPanes[0].fields().isEmpty)
+        registrar.provide(IndexStatusSource.self, FixtureIndex())
         let field = try XCTUnwrap(registrar.settingsPanes[0].fields().first)
-        XCTAssertEqual(field.get().stringValue, ActionsModule.Options.defaultTerminal)
+        XCTAssertEqual(field.get().stringValue, "", "Terminal itself shows as an empty field, so the placeholder says what is used")
+        XCTAssertEqual(field.kind, .text(placeholder: "Terminal"))
 
         field.set(.string("  /Fixture/Applications/FixtureTerm.app "))
         XCTAssertEqual(store.settings.moduleSettings("Actions", as: ActionsModule.Options.self)?.terminalApplication,
                        "/Fixture/Applications/FixtureTerm.app")
+        XCTAssertEqual(field.get().stringValue, "/Fixture/Applications/FixtureTerm.app")
         field.set(.string(""))
-        XCTAssertEqual(field.get().stringValue, ActionsModule.Options.defaultTerminal)
+        XCTAssertEqual(field.get().stringValue, "")
+        XCTAssertEqual(store.settings.moduleSettings("Actions", as: ActionsModule.Options.self)?.terminalApplication,
+                       ActionsModule.Options.defaultTerminal)
+    }
+
+    /// A file index that exists and holds nothing.
+    @MainActor private final class FixtureIndex: IndexStatusSource {
+        var indexFolders: [IndexFolderStatus] { [] }
+        func rescan() {}
+        var onChange: (@MainActor () -> Void)?
     }
 
     func testTerminalResolution() throws {

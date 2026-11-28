@@ -1,60 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import MonocleCore
-
-/// Names for virtual key codes, for showing a chord the way the menu bar would ("⌥Space", "⌃⌘K").
-enum KeyNames {
-    /// Keys that are named, not typed, on every layout.
-    static let special: [Int: String] = [
-        49: "Space", 36: "↩", 76: "⌤", 48: "⇥", 51: "⌫", 117: "⌦", 53: "⎋",
-        123: "←", 124: "→", 125: "↓", 126: "↑", 115: "↖", 119: "↘", 116: "⇞", 121: "⇟", 114: "Help", 71: "⌧",
-        122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8", 101: "F9", 109: "F10",
-        103: "F11", 111: "F12", 105: "F13", 107: "F14", 113: "F15", 106: "F16", 64: "F17", 79: "F18", 80: "F19", 90: "F20",
-        65: "Keypad .", 67: "Keypad *", 69: "Keypad +", 75: "Keypad /", 78: "Keypad -", 81: "Keypad =",
-        82: "Keypad 0", 83: "Keypad 1", 84: "Keypad 2", 85: "Keypad 3", 86: "Keypad 4", 87: "Keypad 5", 88: "Keypad 6",
-        89: "Keypad 7", 91: "Keypad 8", 92: "Keypad 9",
-    ]
-
-    /// The printable keys of the US layout.
-    static let usPrintable: [Int: String] = [
-        0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X", 8: "C", 9: "V", 10: "§", 11: "B", 12: "Q", 13: "W",
-        14: "E", 15: "R", 16: "Y", 17: "T", 18: "1", 19: "2", 20: "3", 21: "4", 22: "6", 23: "5", 24: "=", 25: "9", 26: "7",
-        27: "-", 28: "8", 29: "0", 30: "]", 31: "O", 32: "U", 33: "[", 34: "I", 35: "P", 37: "L", 38: "J", 39: "'", 40: "K",
-        41: ";", 42: "\\", 43: ",", 44: "/", 45: "N", 46: "M", 47: ".", 50: "`",
-    ]
-
-    /// The US layout whatever the keyboard is set to. Tests use this.
-    static func usANSI(_ keyCode: Int) -> String {
-        special[keyCode] ?? usPrintable[keyCode] ?? "Key \(keyCode)"
-    }
-
-    /// What the key types on the current keyboard layout, falling back to the US layout.
-    /// Reads the layout only; never called by a test.
-    @MainActor
-    static func currentLayout(_ keyCode: Int) -> String {
-        if let name = special[keyCode] { return name }
-        if let typed = typedCharacter(keyCode), !typed.isEmpty { return typed.uppercased() }
-        return usANSI(keyCode)
-    }
-
-    @MainActor
-    private static func typedCharacter(_ keyCode: Int) -> String? {
-        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
-        let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
-        var dead: UInt32 = 0
-        var length = 0
-        var chars = [UniChar](repeating: 0, count: 4)
-        let status = data.withUnsafeBytes { bytes -> OSStatus in
-            guard let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return OSStatus(paramErr) }
-            return UCKeyTranslate(layout, UInt16(keyCode), UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
-                                  OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, chars.count, &length, &chars)
-        }
-        guard status == noErr, length > 0 else { return nil }
-        let s = String(utf16CodeUnits: chars, count: length)
-        return s.unicodeScalars.allSatisfy({ $0.value > 32 && $0.value != 127 }) ? s : nil
-    }
-}
+import MonocleUI
 
 /// What a key press means to the recorder.
 enum HotkeyCapture: Equatable {
@@ -99,17 +46,10 @@ enum HotkeyRecorderModel {
     }
 
     /// "⌃⌥⇧⌘" in the order the menu bar uses.
-    static func modifierGlyphs(_ carbon: Int) -> String {
-        var s = ""
-        if carbon & Int(HotkeyChord.control) != 0 { s += "⌃" }
-        if carbon & Int(HotkeyChord.option) != 0 { s += "⌥" }
-        if carbon & Int(HotkeyChord.shift) != 0 { s += "⇧" }
-        if carbon & Int(HotkeyChord.command) != 0 { s += "⌘" }
-        return s
-    }
+    static func modifierGlyphs(_ carbon: Int) -> String { KeyNames.modifierGlyphs(carbon) }
 
     static func display(_ chord: HotkeyChord, keyName: (Int) -> String) -> String {
-        modifierGlyphs(Int(chord.modifiers)) + keyName(Int(chord.keyCode))
+        KeyNames.display(chord, keyName: keyName)
     }
 }
 

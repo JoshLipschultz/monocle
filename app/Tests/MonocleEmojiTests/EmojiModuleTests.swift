@@ -66,7 +66,7 @@ final class EmojiModuleTests: XCTestCase {
         let first = try XCTUnwrap(colon.first).item
         XCTAssertEqual(first.id, ItemID(provider: "emoji", key: "🚀"))
         XCTAssertEqual(first.title, "Rocket")
-        XCTAssertEqual(first.subtitle, "Travel & Places · Press Return to copy")
+        XCTAssertEqual(first.subtitle, "Travel & Places")
         XCTAssertEqual(first.icon, .glyph("🚀"), "the emoji is the row's icon")
         XCTAssertEqual(first.payload, .text("🚀"))
     }
@@ -79,7 +79,7 @@ final class EmojiModuleTests: XCTestCase {
         XCTAssertEqual(command.icon, .glyph("⌘"))
         XCTAssertEqual(command.title.first?.isUppercase, true)
         XCTAssertFalse(command.title.contains("⌘"))
-        XCTAssertTrue(command.subtitle.hasPrefix("Keyboard · "))
+        XCTAssertEqual(command.subtitle, "Keyboard", "the category alone: what Return does is not repeated on every row")
         XCTAssertEqual(f.pipeline.setQuery(":zzzzqq"), [])
     }
 
@@ -137,8 +137,8 @@ final class EmojiModuleTests: XCTestCase {
         XCTAssertEqual(f.host.effects, [.copy("🦖"), .copy("🚀")])
         let rows = f.pipeline.setQuery(":")
         XCTAssertEqual(rows.prefix(2).map(\.item.id.key), ["🚀", "🦖"])
-        XCTAssertEqual(rows[0].item.subtitle, "Recently Used · Press Return to copy")
-        XCTAssertEqual(rows[1].item.subtitle, "Recently Used · Press Return to copy")
+        XCTAssertEqual(rows[0].item.subtitle, "Recently Used")
+        XCTAssertEqual(rows[1].item.subtitle, "Recently Used")
         XCTAssertFalse(rows[2].item.subtitle.hasPrefix("Recently Used"))
         XCTAssertEqual(rows.count, 50)
         XCTAssertEqual(Set(rows.map(\.item.id)).count, 50, "no duplicates")
@@ -158,7 +158,7 @@ final class EmojiModuleTests: XCTestCase {
         let copy = try XCTUnwrap(f.registry.defaultAction(for: context))
         XCTAssertEqual(copy.id, EmojiActions.copyID)
         XCTAssertTrue(copy.isDefault)
-        XCTAssertEqual(copy.title, "Copy to Clipboard")
+        XCTAssertEqual(copy.title, "Copy Emoji")
         XCTAssertFalse(copy.needsConfirmation)
         XCTAssertTrue(actions.allSatisfy { $0.icon != .none })
         XCTAssertEqual(copy.perform(context), .dismiss)
@@ -173,7 +173,7 @@ final class EmojiModuleTests: XCTestCase {
         let f = makeFixture(); defer { TemporaryStorage.remove(f.storage) }
         let item = try XCTUnwrap(f.pipeline.setQuery(":rocket").first).item
         XCTAssertEqual(try run(EmojiActions.copyNameID, on: item, query: ":rocket", f), .dismiss)
-        XCTAssertEqual(f.host.effects, [.copy("rocket")])
+        XCTAssertEqual(f.host.effects, [.copy("Rocket")], "the name as the row and the action's subtitle show it")
         XCTAssertEqual(f.store.searcher?.recents().count, 0)
     }
 
@@ -203,10 +203,10 @@ final class EmojiModuleTests: XCTestCase {
         guard case .showActions(let title, let tones) = try run(EmojiActions.skinToneID, on: item, query: ":thumbs up", f) else {
             return XCTFail("expected a further list")
         }
-        XCTAssertEqual(title, "Skin tone for thumbs up")
+        XCTAssertEqual(title, "Skin Tone for Thumbs up", "the name as the list above it shows it")
         XCTAssertEqual(tones.map(\.title), ["Default", "Light", "Medium-Light", "Medium", "Medium-Dark", "Dark"])
         XCTAssertEqual(tones.map(\.icon), ["👍", "👍🏻", "👍🏼", "👍🏽", "👍🏾", "👍🏿"].map { .glyph($0) })
-        XCTAssertEqual(tones.map(\.subtitle), ["Current · Press Return to copy"] + Array(repeating: "Press Return to copy", count: 5))
+        XCTAssertEqual(tones.map(\.subtitle), ["Current"] + Array(repeating: "", count: 5))
         XCTAssertEqual(Set(tones.map(\.id)).count, 6)
         XCTAssertEqual(f.host.effects, [], "opening the list copies nothing")
         XCTAssertEqual(f.store.searcher?.recents().count, 0)
@@ -227,7 +227,7 @@ final class EmojiModuleTests: XCTestCase {
         guard case .showActions(_, let second) = try run(EmojiActions.skinToneID, on: again, query: ":thumbs up", f) else {
             return XCTFail("expected a further list")
         }
-        XCTAssertEqual(second.map(\.subtitle).firstIndex(of: "Current · Press Return to copy"), 5)
+        XCTAssertEqual(second.map(\.subtitle).firstIndex(of: "Current"), 5)
         // Other emoji are not affected by a per-emoji choice.
         XCTAssertEqual(f.pipeline.setQuery(":waving hand").first?.item.payload, .text("👋"))
     }

@@ -16,10 +16,14 @@ public extension ItemKind {
 /// phrase is scored by a `MatchEngine` with the apps tuning, so a command and an application
 /// matched the same way get the same number and the kind rank (apps first) decides.
 ///
-/// A command found through one of its other names ("display" for Sleep Displays) scores one
-/// point under the same match on a title, so a row whose title starts with what was typed (a
-/// System Settings pane called Displays, say) is never pushed down by a row that does not
-/// show the typed text at all.
+/// A command found only through one of its other names ("power" for Shut Down, "light" for
+/// Turn Dark Mode On or Off) does not show what was typed, so it scores one point under what
+/// the engine gives the same text at the start of a later word of a title
+/// (`ScoreScale.wordStartMatch`). An application or a pane that shows the typed word anywhere
+/// a word starts ("Adobe Lightroom", "Microsoft PowerPoint") is therefore always above it, and
+/// so is every row whose title starts with the text. If the command's own title matches at
+/// least as well ("lock" is another name of Lock Screen and the start of its title), the title's
+/// score is used.
 ///
 /// **Cost per keystroke.** One kit search over 16 commands (two small arrays) and one
 /// single-slot engine score per hit. No I/O. Whether a command is available now (a disk to
@@ -64,7 +68,7 @@ final class SystemCommandsProvider: Provider {
         requestAvailability()
     }
 
-    /// Reindex: read the settings file again (a hand edit) and ask the machine again.
+    /// Rescan Now: read the settings file again (a hand edit) and ask the machine again.
     func reindex() {
         service.load()
         rebuild()
@@ -136,10 +140,10 @@ final class SystemCommandsProvider: Provider {
         let order = UInt16(clamping: (match.matchedAlias ? 0 : 1_000) + max(0, 999 - place.index))
         var points = score ?? fallback
         if match.matchedAlias {
-            // Found by another name: one point under the same match on a title (see the type's
-            // comment), unless the title itself matches at least as well ("lock" is another name
-            // of Lock Screen and also the start of its title).
-            points = max(points - 1, engine.score(text, slot: place.firstSlot) ?? Int32.min)
+            // Found by another name: strictly under a title that shows the text where a word
+            // starts (see the type's comment), unless this command's own title matches better.
+            let ceiling = ScoreScale.wordStartMatch(queryLength: length) - 1
+            points = max(min(points, ceiling), engine.score(text, slot: place.firstSlot) ?? Int32.min)
         }
         return Candidate(item: item, score: points, tieBreak: TieBreak.value(provider: order))
     }

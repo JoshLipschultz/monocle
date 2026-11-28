@@ -3,21 +3,26 @@ import MonocleCore
 
 /// What the status-bar menu shows. Plain values, so the menu is built and tested without a status bar.
 public struct StatusMenuModel {
-    public var hotkeyLine: String
+    /// The active shortcut, shown beside Show Launcher as any menu shows a shortcut; nil when
+    /// none is active or the key cannot be shown in a menu.
+    public var launcherShortcut: (key: String, modifiers: NSEvent.ModifierFlags)?
     public var themeNames: [String]
     public var currentTheme: String
     /// Extra commands from modules.
     public var moduleCommands: [String]
     /// One entry per module command: true or false draws or omits a tick, nil means the command has no state.
     public var moduleCommandStates: [Bool?]
-    /// Problems worth showing (bad settings values, theme files).
+    /// What is wrong right now, in plain words, one line each (the shortcut is taken by another
+    /// app, a settings value was bad, a theme file could not be read). Empty when all is well:
+    /// the menu then holds commands only.
     public var problems: [String]
-    /// A settings module is registered: "Manage Index…" is offered.
+    /// There is a file index to manage: "Manage Index…" is offered.
     public var hasIndexManagement: Bool
 
-    public init(hotkeyLine: String, themeNames: [String], currentTheme: String, moduleCommands: [String] = [],
-                moduleCommandStates: [Bool?] = [], problems: [String] = [], hasIndexManagement: Bool = false) {
-        self.hotkeyLine = hotkeyLine
+    public init(launcherShortcut: (key: String, modifiers: NSEvent.ModifierFlags)? = nil, themeNames: [String],
+                currentTheme: String, moduleCommands: [String] = [], moduleCommandStates: [Bool?] = [],
+                problems: [String] = [], hasIndexManagement: Bool = false) {
+        self.launcherShortcut = launcherShortcut
         self.themeNames = themeNames
         self.currentTheme = currentTheme
         self.moduleCommands = moduleCommands
@@ -28,8 +33,16 @@ public struct StatusMenuModel {
 }
 
 /// Builds the menu and routes its commands to closures.
+///
+/// Top to bottom: Show Launcher (with the shortcut), any problem lines, then Theme, Settings…,
+/// Manage Index… (when there is an index), Rescan Now, the modules' commands, and About Monocle
+/// and Quit Monocle. Holding Option turns Rescan Now into Show Timing Summary, which is for
+/// measuring, not for every day (`Monocle --timing-report` prints the same).
 @MainActor
 public final class StatusMenuController: NSObject, NSMenuDelegate {
+    public static let rescanTitle = "Rescan Now"
+    public static let timingTitle = "Show Timing Summary"
+
     public var model: () -> StatusMenuModel
     public var onShowLauncher: () -> Void = {}
     public var onPickTheme: (String) -> Void = { _ in }
@@ -38,6 +51,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
     public var onReindex: () -> Void = {}
     public var onShowTimingSummary: () -> Void = {}
     public var onModuleCommand: (Int) -> Void = { _ in }
+    public var onAbout: () -> Void = {}
     public var onQuit: () -> Void = {}
     private var statusItem: NSStatusItem?
 
@@ -77,10 +91,12 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
             (target ?? menu).addItem(i)
             return i
         }
-        info("Monocle")
-        info(m.hotkeyLine)
-        for p in m.problems.prefix(5) { info("⚠︎ " + p) }
-        _ = command("Show Launcher", #selector(showLauncher))
+        let show = command("Show Launcher", #selector(showLauncher))
+        if let shortcut = m.launcherShortcut {
+            show.keyEquivalent = shortcut.key
+            show.keyEquivalentModifierMask = shortcut.modifiers
+        }
+        for p in m.problems.prefix(5) { info(p) }
         menu.addItem(.separator())
 
         let themeParent = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
@@ -88,7 +104,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
         for (i, name) in m.themeNames.enumerated() {
             let item = command(name, #selector(pickTheme(_:)), tag: i, to: themes)
             item.representedObject = name
-            item.state = name == m.currentTheme ? .on : .off
+            item.state = name.caseInsensitiveCompare(m.currentTheme) == .orderedSame ? .on : .off
         }
         themeParent.submenu = themes
         menu.addItem(themeParent)
@@ -96,8 +112,11 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
         settingsItem.keyEquivalent = ","
         settingsItem.keyEquivalentModifierMask = [.command]
         if m.hasIndexManagement { _ = command("Manage Index…", #selector(manageIndex)) }
-        _ = command("Reindex", #selector(reindex))
-        _ = command("Show Timing Summary", #selector(timing))
+        _ = command(StatusMenuController.rescanTitle, #selector(reindex))
+        // The same place in the menu while Option is held.
+        let timingItem = command(StatusMenuController.timingTitle, #selector(timing))
+        timingItem.isAlternate = true
+        timingItem.keyEquivalentModifierMask = [.option]
         if !m.moduleCommands.isEmpty {
             menu.addItem(.separator())
             for (i, title) in m.moduleCommands.enumerated() {
@@ -106,7 +125,10 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
             }
         }
         menu.addItem(.separator())
-        _ = command("Quit Monocle", #selector(quit))
+        _ = command("About Monocle", #selector(about))
+        let quitItem = command("Quit Monocle", #selector(quit))
+        quitItem.keyEquivalent = "q"
+        quitItem.keyEquivalentModifierMask = [.command]
     }
 
     @objc private func showLauncher() {
@@ -121,10 +143,12 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
     @objc private func reindex() { onReindex() }
     @objc private func timing() { onShowTimingSummary() }
     @objc private func moduleCommand(_ sender: NSMenuItem) { onModuleCommand(sender.tag) }
+    @objc private func about() { onAbout() }
     @objc private func quit() { onQuit() }
 }
 
-/// A plain window with monospaced text: the timing summary.
+/// A plain window with monospaced text: the timing summary. A `ChordWindow`, so Command-W
+/// closes it and Command-A and Command-C work on its text without a menu bar.
 @MainActor
 public final class TextWindowController: NSObject {
     private var window: NSWindow?
@@ -134,8 +158,8 @@ public final class TextWindowController: NSObject {
 
     public func show(title: String, text: String) {
         if window == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 460),
-                             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
+            let w = ChordWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 460),
+                                styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
             w.isReleasedWhenClosed = false
             let scroll = NSScrollView(frame: w.contentLayoutRect)
             scroll.hasVerticalScroller = true
@@ -158,6 +182,7 @@ public final class TextWindowController: NSObject {
         textView.string = text
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(textView)
     }
 }
 

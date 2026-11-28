@@ -13,8 +13,13 @@ import RunningAppsKit
 @MainActor
 final class RunningAppsActions: ActionProvider {
     private let provider: RunningAppsProvider
+    /// The home folder, shown as "~" in Show in Finder's subtitle.
+    private let home: String
 
-    init(provider: RunningAppsProvider) { self.provider = provider }
+    init(provider: RunningAppsProvider, home: String = NSHomeDirectory()) {
+        self.provider = provider
+        self.home = home
+    }
 
     func actions(for context: ActionContext) -> [MonocleCore.Action] {
         let item = context.item
@@ -54,21 +59,22 @@ final class RunningAppsActions: ActionProvider {
                                            perform: single(.hide, failure: "“\(name)” could not be hidden")))
         }
         // Quit and Force Quit are marked destructive: the launcher lists them after everything else.
-        list.append(MonocleCore.Action(id: "quit", title: "Quit", subtitle: "\(name) can ask about unsaved changes first",
+        list.append(MonocleCore.Action(id: "quit", title: "Quit", subtitle: "Quits \(name); it can ask about unsaved changes first",
                                        icon: .symbol("xmark.circle"), isDefault: quitIsDefault,
                                        isDestructive: true,
                                        perform: single(.quit, failure: "“\(name)” did not accept the request to quit")))
         list.append(MonocleCore.Action(id: "forceQuit", title: "Force Quit", subtitle: "Ends \(name) at once; unsaved changes are lost",
                                        icon: .symbol("xmark.octagon"),
                                        needsConfirmation: true,
-                                       confirmationMessage: "Force “\(name)” to quit?",
-                                       confirmationDetail: "Unsaved changes will be lost.",
+                                       confirmationMessage: RunningAppsText.forceQuitQuestion(name: name),
+                                       confirmationDetail: RunningAppsText.forceQuitDetail,
                                        confirmationButton: "Force Quit",
                                        isDestructive: true,
                                        perform: single(.forceQuit, failure: "“\(name)” could not be forced to quit")))
         if let url = item.payload.fileURL {
             list.append(MonocleCore.Action(id: .showInFinder, title: "Show in Finder",
-                                           subtitle: url.deletingLastPathComponent().path, icon: .symbol("folder")) { ctx in
+                                           subtitle: RunningAppsText.abbreviated(url.deletingLastPathComponent().path, home: home),
+                                           icon: .symbol("folder")) { ctx in
                 ctx.host.reveal(url)
                 return .dismiss
             })
@@ -99,7 +105,9 @@ final class RunningAppsActions: ActionProvider {
                 return RunningAppsActions.outcome(ofBulk: report, verb: "quit")
             }
         case .hideOthers:
-            return MonocleCore.Action(id: "hideOthers", title: command.title, icon: .symbol(command.symbol), isDefault: true) { _ in
+            let summary = provider.model.map { RunningAppsText.hideOthersSummary($0.prepare(.hideOthers)) } ?? ""
+            return MonocleCore.Action(id: "hideOthers", title: command.title, subtitle: summary,
+                                      icon: .symbol(command.symbol), isDefault: true) { _ in
                 guard let model = provider.model else { return .failed("Running apps are not available yet") }
                 let plan = model.prepare(.hideOthers)
                 guard plan.rejection == nil else { return .failed("There are no apps to hide") }

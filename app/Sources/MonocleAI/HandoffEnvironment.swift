@@ -59,7 +59,7 @@ struct FixedAppResolver: HandoffAppResolver {
 
 /// What the module knows about the machine and the settings: which assistants are installed, where,
 /// and the options. Read by the provider inside the keystroke (plain stored values only) and
-/// refreshed off that path: at start, on Reindex, when the settings change, and at most once a
+/// refreshed off that path: at start, on Rescan Now, when the settings change, and at most once a
 /// minute when an action list is opened.
 @MainActor
 final class HandoffEnvironment {
@@ -81,7 +81,7 @@ final class HandoffEnvironment {
     }
 
     /// Ask the resolver again. Two Launch Services lookups; never called from `query`.
-    /// `onChange` runs when the answer differs, or in any case with `always` (Reindex).
+    /// `onChange` runs when the answer differs, or in any case with `always` (Rescan Now).
     func refreshAvailability(always: Bool = false) {
         var paths: [HandoffApp: String] = [:]
         for app in HandoffApp.allCases {

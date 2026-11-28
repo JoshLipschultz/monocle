@@ -47,10 +47,17 @@ final class SystemCommandsModuleTests: XCTestCase {
         defer { f.remove() }
         XCTAssertEqual(f.titles(""), [])
         XCTAssertEqual(f.titles("rest").first, "Restart")
-        XCTAssertEqual(Set(f.titles("rest")), ["Restart", "Restart Finder", "Restart Dock"])
+        XCTAssertEqual(f.titles("rest"), ["Restart", "Relaunch Finder", "Relaunch Dock"],
+                       "the kit's own titles are still names: \"restart finder\" finds Relaunch Finder, under Restart itself")
+        XCTAssertEqual(f.titles("relaunch"), ["Relaunch Finder", "Relaunch Dock"])
+        XCTAssertEqual(f.titles("screen saver"), ["Start Screen Saver"])
+        XCTAssertEqual(f.titles("start s"), ["Start Screen Saver"])
+        XCTAssertEqual(f.titles("toggle dark"), ["Turn Dark Mode On or Off"])
+        XCTAssertEqual(f.titles("toggle hidden"), ["Show or Hide Hidden Files"])
+        XCTAssertEqual(f.titles("hidden").first, "Show or Hide Hidden Files")
         XCTAssertEqual(f.titles("reboot"), ["Restart"])
         XCTAssertEqual(f.titles("lock"), ["Lock Screen"])
-        XCTAssertEqual(f.titles("dark"), ["Toggle Dark Mode"])
+        XCTAssertEqual(f.titles("dark"), ["Turn Dark Mode On or Off"])
         XCTAssertEqual(f.titles("shut-down"), ["Shut Down"])
         XCTAssertEqual(f.titles("SLEEP ").first, "Sleep")
         XCTAssertEqual(f.titles("un").first, "Unmute", "a title match comes before an alias match")
@@ -70,7 +77,7 @@ final class SystemCommandsModuleTests: XCTestCase {
         XCTAssertEqual(item.id, ItemID(provider: "system", key: "system.empty-trash"))
         XCTAssertEqual(item.kind, .systemCommand)
         XCTAssertEqual(item.title, "Empty Trash")
-        XCTAssertEqual(item.subtitle, "Permanently delete the items in the Trash")
+        XCTAssertEqual(item.subtitle, "Permanently deletes the items in the Trash")
         XCTAssertEqual(item.icon, .symbol("trash"))
         XCTAssertEqual(item.payload, .none)
         XCTAssertEqual(f.provider.item(for: item.id), item)
@@ -145,7 +152,17 @@ final class SystemCommandsModuleTests: XCTestCase {
             XCTAssertEqual(action.isDestructive, command.isDestructive)
             if action.needsConfirmation { confirming.insert(command.id) }
         }
-        XCTAssertEqual(confirming, [.restart, .shutDown, .logOut, .emptyTrash, .ejectAll])
+        // The kit's five, and the three that relaunch Finder or the Dock (the app's own addition:
+        // the system's Relaunch asks too, and "dock", "fi" and "hid" are short words to act on unasked).
+        XCTAssertEqual(confirming, [.restart, .shutDown, .logOut, .emptyTrash, .ejectAll, .restartFinder, .toggleHiddenFiles,
+                                    .restartDock])
+        XCTAssertEqual(f.defaultAction(.restartFinder)?.confirmationMessage, "Relaunch Finder?")
+        XCTAssertEqual(f.defaultAction(.restartFinder)?.confirmationButton, "Relaunch")
+        XCTAssertEqual(f.defaultAction(.restartFinder)?.isDestructive, false)
+        XCTAssertEqual(f.defaultAction(.restartDock)?.confirmationMessage, "Relaunch the Dock?")
+        // Everything that runs at once is something a second Return undoes or that harms nothing.
+        XCTAssertEqual(Set(f.service.catalogue.commands.filter { !$0.needsConfirmation }.map(\.id)),
+                       [.lock, .sleep, .sleepDisplays, .screenSaver, .toggleAppearance, .mute, .unmute, .showDesktop])
         XCTAssertEqual(f.defaultAction(.restart)?.confirmationMessage, "Restart this Mac?")
         XCTAssertEqual(f.defaultAction(.emptyTrash)?.confirmationMessage, "Empty the Trash?")
         XCTAssertEqual(f.defaultAction(.lock)?.needsConfirmation, false)
@@ -167,6 +184,8 @@ final class SystemCommandsModuleTests: XCTestCase {
         let expected: [(SystemCommandID, SystemAction)] = [
             (.lock, .lockScreen), (.sleep, .sleep), (.mute, .setMuted(true)), (.unmute, .setMuted(false)),
             (.restart, .restart), (.emptyTrash, .emptyTrash), (.ejectAll, .ejectAllDisks),
+            // The three the app itself makes ask first still run once the launcher has asked.
+            (.restartFinder, .restartFinder), (.restartDock, .restartDock), (.toggleHiddenFiles, .toggleFinderHiddenFiles),
         ]
         for (id, action) in expected {
             let before = f.control.actions.count
@@ -207,7 +226,7 @@ final class SystemCommandsModuleTests: XCTestCase {
         XCTAssertEqual(outcome, .dismiss)
         XCTAssertEqual(f.control.actions, [.startScreenSaver])
         XCTAssertEqual(f.service.lastFailure,
-                       "Screen Saver needs permission: allow Monocle under System Settings > Privacy & Security > Automation.")
+                       "Start Screen Saver needs permission: allow Monocle under System Settings > Privacy & Security > Automation.")
         XCTAssertEqual(f.provider.status.message, f.service.lastFailure)
         XCTAssertEqual(f.registrar.settingsPanes[0].fields().first?.id, "lastFailure")
         // The next success clears it.
@@ -244,7 +263,7 @@ final class SystemCommandsModuleTests: XCTestCase {
 
         // A row still on screen says why and runs nothing.
         let outcome = await f.run(.restartDock)
-        XCTAssertEqual(outcome, .failed("“Restart Dock” is turned off in Monocle’s settings"))
+        XCTAssertEqual(outcome, .failed("“Relaunch Dock” is turned off in Monocle’s settings"))
         XCTAssertTrue(f.control.actions.isEmpty)
 
         // A second launch on the same storage reads it back.
@@ -252,7 +271,7 @@ final class SystemCommandsModuleTests: XCTestCase {
         XCTAssertFalse(again.service.isEnabled(.restartDock))
         XCTAssertEqual(again.titles("dock"), [])
         again.service.setEnabled(true, for: .restartDock)
-        XCTAssertEqual(again.titles("dock"), ["Restart Dock"])
+        XCTAssertEqual(again.titles("dock"), ["Relaunch Dock"])
         XCTAssertEqual(again.host.indexChanges, ["system"])
     }
 
@@ -265,7 +284,9 @@ final class SystemCommandsModuleTests: XCTestCase {
         XCTAssertEqual(fields.map(\.label), f.service.catalogue.commands.map(\.title))
         XCTAssertTrue(fields.allSatisfy { $0.kind == .toggle && $0.get() == .bool(true) })
         let restart = fields.first { $0.id == "system.restart" }!
-        XCTAssertEqual(restart.help, "Quit all apps and restart this Mac. Asks before running.")
+        XCTAssertEqual(restart.help, "Quits all apps and restarts this Mac (asks first)")
+        XCTAssertEqual(fields.first { $0.id == "system.lock" }!.help, "Locks the screen; apps keep running")
+        XCTAssertTrue(fields.allSatisfy { !$0.help.hasSuffix(".") }, "every line on the page ends alike")
         restart.set(.bool(false))
         XCTAssertEqual(pane.fields().first { $0.id == "system.restart" }!.get(), .bool(false))
         XCTAssertFalse(f.titles("rest").contains("Restart"))
@@ -355,18 +376,66 @@ final class SystemCommandsModuleTests: XCTestCase {
         XCTAssertEqual(f.titles("eject"), [])
     }
 
-    func testACommandFoundByAnotherNameScoresJustUnderATitleMatch() async {
+    /// A command found only through another name does not show what was typed: it scores one
+    /// point under what the engine gives the same text where a later word of a title starts, so
+    /// an application that shows the word ("Microsoft PowerPoint" for "power") is above it.
+    func testACommandFoundOnlyByAnotherNameStaysUnderARowThatShowsTheTypedWord() async {
         let f = await Fixture()
         defer { f.remove() }
-        // "display" is another name of Sleep Displays; a row titled "Displays" (a settings pane, say)
-        // matched as a prefix keeps the place above it, whatever the kind ranks are.
-        let pane = FixtureProvider(id: "panes", kind: "pane", names: ["Displays"])
-        let p = f.pipeline(with: [pane])
-        p.kindRank["pane"] = 99
+        let apps = FixtureProvider(id: "apps", kind: "fixtureApp", names: ["Microsoft PowerPoint", "Adobe Lightroom", "Displays"])
+        let p = f.pipeline(with: [apps])
+        p.kindRank["fixtureApp"] = 99          // whatever the kind ranks are: the score decides
+        for (text, app, command) in [("pow", "Microsoft PowerPoint", "Shut Down"), ("power", "Microsoft PowerPoint", "Shut Down"),
+                                     ("li", "Adobe Lightroom", "Turn Dark Mode On or Off"),
+                                     ("light", "Adobe Lightroom", "Turn Dark Mode On or Off")] {
+            let rows = p.setQuery(text)
+            XCTAssertEqual(rows.map(\.item.title).prefix(2), [app, command], text)
+            // The engine's own number for the app, not a formula of ours.
+            XCTAssertEqual(rows[0].score, ScoreScale.wordStartMatch(queryLength: text.utf8.count), text)
+            XCTAssertEqual(rows[0].score - rows[1].score, 1, text)
+        }
+        // Typed in full, another name is still only another name.
+        XCTAssertEqual(f.pipeline().setQuery("power off").first?.score, ScoreScale.wordStartMatch(queryLength: 9) - 1)
+        XCTAssertEqual(f.pipeline().setQuery("reboot").first?.score, ScoreScale.wordStartMatch(queryLength: 6) - 1)
+
+        // "display" is another name of Sleep Displays ("display sleep") and also the start of a word
+        // of its title: the title's score is used, and a row titled "Displays" keeps the place above.
         let rows = p.setQuery("display")
         XCTAssertEqual(rows.map(\.item.title).prefix(2), ["Displays", "Sleep Displays"])
-        XCTAssertEqual(rows[0].score - rows[1].score, 1)
+        XCTAssertEqual(rows[0].score, ScoreScale.prefixMatch(queryLength: 7))
+        XCTAssertEqual(rows[1].score, ScoreScale.wordStartMatch(queryLength: 7))
+        // "lock" is another name of Lock Screen and the start of its title.
+        XCTAssertEqual(f.pipeline().setQuery("lock").first?.score, ScoreScale.prefixMatch(queryLength: 4))
         // Found by its title, a command still ties with a prefix match elsewhere.
         XCTAssertEqual(f.pipeline().setQuery("sleep").first?.score, ScoreScale.prefixMatch(queryLength: 5))
+    }
+
+    /// The app's names for the kit's commands: every command keeps its id, action, symbol and
+    /// place, and still answers to the kit's title and aliases.
+    func testTheAppCatalogueRenamesWithoutLosingAName() {
+        let kit = SystemCommandCatalogue.standard, app = SystemCommandCatalogue.monocle
+        XCTAssertEqual(app.commands.map(\.id), kit.commands.map(\.id))
+        for (ours, theirs) in zip(app.commands, kit.commands) {
+            XCTAssertEqual(ours.action, theirs.action)
+            XCTAssertEqual(ours.symbolName, theirs.symbolName)
+            XCTAssertEqual(ours.isDestructive, theirs.isDestructive)
+            XCTAssertEqual(ours.requirement, theirs.requirement)
+            if theirs.confirmation != nil { XCTAssertEqual(ours.confirmation, theirs.confirmation, "\(ours.id)") }
+            for name in theirs.searchTerms {
+                XCTAssertEqual(app.search(name).first?.command.id, ours.id, "\"\(name)\" no longer finds \(ours.id)")
+            }
+            XCTAssertEqual(Set(ours.searchTerms.map { $0.lowercased() }).count, ours.searchTerms.count, "\(ours.id) lists a name twice")
+        }
+        XCTAssertEqual(Set(app.commands.map(\.title)).subtracting(kit.commands.map(\.title)),
+                       ["Start Screen Saver", "Turn Dark Mode On or Off", "Show or Hide Hidden Files", "Relaunch Finder", "Relaunch Dock"])
+        // Every title starts with a verb, none says "Toggle", and only one says Restart.
+        XCTAssertFalse(app.commands.contains { $0.title.hasPrefix("Toggle") })
+        XCTAssertEqual(app.commands.filter { $0.title.hasPrefix("Restart") }.map(\.id), [.restart])
+        // Subtitles are third-person fragments without a full stop.
+        for command in app.commands {
+            let detail = SystemCommandText.detail(for: command)
+            XCTAssertFalse(detail.hasSuffix("."), detail)
+            XCTAssertTrue(detail.split(separator: " ").first?.hasSuffix("s") == true || detail.hasPrefix("Permanently"), detail)
+        }
     }
 }

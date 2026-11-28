@@ -9,7 +9,9 @@ final class ThemeTests: XCTestCase {
 
     func testTheSixShippedThemesLoadCleanly() throws {
         let store = shipped()
-        XCTAssertEqual(store.themeNames, ["Claude Dark", "Claude Light", "Claude Code", "System Light", "System Dark", "Monocle"])
+        XCTAssertEqual(store.themes.map(\.name), ["Claude Dark", "Claude Light", "Claude Code", "System Light", "System Dark", "Monocle"])
+        // The list a pop-up shows has one more entry, which is not a file: "System" follows the Mac.
+        XCTAssertEqual(store.themeNames, ["Claude Dark", "Claude Light", "Claude Code", "System", "System Light", "System Dark", "Monocle"])
         XCTAssertEqual(store.themeProblems, [], "a shipped theme has a bad value")
         // Every shipped file states every token: nothing was silently defaulted.
         for (theme, report) in ThemeStore.load(directory: shippedThemes) {
@@ -169,6 +171,40 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(empty.row, Theme.fallback.row)
     }
 
+    /// "System" is System Light or System Dark, whichever the Mac is in at the moment it is asked.
+    func testTheSystemThemeFollowsTheMacsAppearance() throws {
+        let store = shipped()
+        var dark = false
+        store.systemIsDark = { dark }
+        XCTAssertTrue(store.offersAutomatic)
+        XCTAssertTrue(store.isAutomatic("System"))
+        XCTAssertTrue(store.isAutomatic("system"))
+        XCTAssertFalse(store.isAutomatic("System Light"))
+        XCTAssertEqual(store.theme(named: "System").name, "System Light")
+        XCTAssertEqual(store.find("system")?.appearance, "light")
+        dark = true
+        XCTAssertEqual(store.theme(named: "System").name, "System Dark")
+        XCTAssertEqual(store.find("System")?.appearance, "dark")
+        // The fixed entries stay what they say, whatever the Mac does.
+        XCTAssertEqual(store.theme(named: "System Light").name, "System Light")
+        XCTAssertEqual(store.theme(named: "Claude Dark").name, "Claude Dark")
+
+        // A theme file that takes the name for itself wins, and nothing is offered twice.
+        let storage = StorageRoot(url: makeTempDir())
+        try FileManager.default.createDirectory(at: storage.themesDirectory, withIntermediateDirectories: true)
+        try Data(##"{"name":"System","appearance":"light","window":{"background":"#112233FF"}}"##.utf8)
+            .write(to: storage.themesDirectory.appendingPathComponent("system.json"))
+        let own = ThemeStore(shippedDirectory: shippedThemes, userDirectory: storage.themesDirectory)
+        own.systemIsDark = { true }
+        XCTAssertFalse(own.offersAutomatic)
+        XCTAssertEqual(own.themeNames.filter { $0 == "System" }.count, 1)
+        XCTAssertEqual(own.theme(named: "System").window.background, "#112233FF")
+        // Without both system themes there is nothing to follow with.
+        let none = ThemeStore(shippedDirectory: storage.url.appendingPathComponent("missing"), userDirectory: nil)
+        XCTAssertFalse(none.offersAutomatic)
+        XCTAssertEqual(none.theme(named: "System").name, "Claude Dark")
+    }
+
     func testUserThemesAreLoadedFromTheStorageRoot() throws {
         let storage = StorageRoot(url: makeTempDir())
         try FileManager.default.createDirectory(at: storage.themesDirectory, withIntermediateDirectories: true)
@@ -180,7 +216,7 @@ final class ThemeTests: XCTestCase {
         try Data("ignored".utf8).write(to: storage.themesDirectory.appendingPathComponent("notes.txt"))
 
         let store = ThemeStore(shippedDirectory: shippedThemes, userDirectory: storage.themesDirectory)
-        XCTAssertEqual(store.themeNames, ["Claude Dark", "Claude Light", "Claude Code", "System Light", "System Dark", "Monocle", "Mine"])
+        XCTAssertEqual(store.themeNames, ["Claude Dark", "Claude Light", "Claude Code", "System", "System Light", "System Dark", "Monocle", "Mine"])
         XCTAssertEqual(store.find("Mine")?.window.background, "#FFEEDDFF")
         XCTAssertEqual(store.find("Monocle")?.window.background, "#010203FF", "a user file with a shipped name replaces it")
         XCTAssertEqual(store.themeProblems, ["broken.json: not a JSON object; skipped"])

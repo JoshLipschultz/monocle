@@ -141,6 +141,28 @@ final class CalcModuleTests: XCTestCase {
         XCTAssertEqual(pipeline.setQuery("2+3*").first?.item.title, "5", "the complete part of a half-typed sum")
     }
 
+    /// A number, "e" and a sign is scientific notation on its way: "1e-" is not 1 times e.
+    func testAHalfTypedExponentShowsNothing() {
+        let f = CalcFixture(); defer { f.tearDown() }
+        let pipeline = f.pipeline()
+        for typed in ["1e+", "1e-", "2.5E-", "3*1e+", "1e −", "10e- ", "1.e+"] {
+            XCTAssertTrue(CalcProvider.endsInHalfTypedExponent(typed), typed)
+            XCTAssertEqual(pipeline.setQuery(typed).count, 0, typed)
+        }
+        for typed in ["1e3*2", "1e-3*2", "2+", "2e", "2pi", "e+1", "5-e", "1e+2", "safe-", "3+4", "", "+", "e-"] {
+            XCTAssertFalse(CalcProvider.endsInHalfTypedExponent(typed), typed)
+        }
+        XCTAssertEqual(pipeline.setQuery("1e3*2").first?.item.title, "2,000")
+        XCTAssertEqual(pipeline.setQuery("1e-3*2").first?.item.title, "0.002")
+        XCTAssertEqual(pipeline.setQuery("e+1").count, 1, "Euler's number on its own still computes")
+        // Typing 1e-3*2 one key at a time never shows 2.718…: nothing until there is a product.
+        var typed = "1e"
+        for ch in "-3*" {
+            typed.append(ch)
+            XCTAssertNotEqual(pipeline.setQuery(typed).first?.item.title, "2.718281828", typed)
+        }
+    }
+
     func testEqualsKeywordForcesMathsAndSilencesOtherProviders() {
         let f = CalcFixture(); defer { f.tearDown() }
         let apps = FixtureProvider(id: "apps", kind: .app, names: ["Pi Viewer", "42 Notes"])
@@ -190,7 +212,15 @@ final class CalcModuleTests: XCTestCase {
         f.registrar.provide(CurrencyRateSource.self, rates)      // MonocleCurrency registers later, or loads later
         let row = pipeline.setQuery("100 usd in eur").first?.item
         XCTAssertEqual(row?.title, "92.35 EUR")
-        XCTAssertEqual(row?.subtitle, "100 usd in eur")
+        // The rates are daily reference rates: the row says which day they are from (the source's date, in UTC).
+        XCTAssertEqual(row?.subtitle, "100 usd in eur · Rates from Jan 15, 2027")
+        XCTAssertEqual(CalcProvider.ratesNote(Date(timeIntervalSince1970: 1_800_000_000), locale: Locale(identifier: "en_GB")),
+                       "Rates from 15 Jan 2027")
+        // An amount that is only labelled with a currency used no rate: no date.
+        XCTAssertEqual(pipeline.setQuery("$1,234.50 * 2").first?.item.subtitle, "$1,234.50 * 2")
+        rates.ratesDate = nil
+        XCTAssertEqual(pipeline.setQuery("100 usd in eur").first?.item.subtitle, "100 usd in eur", "no date known: none claimed")
+        rates.ratesDate = Date(timeIntervalSince1970: 1_800_000_000)
         XCTAssertEqual(row?.payload.text, "92.35")
         XCTAssertEqual(pipeline.setQuery("€20 to gbp").first?.item.title, "17.33 GBP")
         XCTAssertEqual(pipeline.setQuery("1000 jpy in usd").first?.item.title, "6.61 USD")

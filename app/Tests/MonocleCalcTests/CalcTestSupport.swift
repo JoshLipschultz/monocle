@@ -37,7 +37,7 @@ struct CalcFixture {
         storage = TemporaryStorage.make("monocle-calc")
         registrar = ModuleRegistrar(storage: storage, settings: SettingsStore(storage: storage),
                                     clock: FixedClock(date: Date(timeIntervalSince1970: 1_800_000_000)))
-        CalcModule.register(in: registrar, format: format)
+        CalcModule.register(in: registrar, format: format, locale: Locale(identifier: "en_US"))
         host = RecordingProviderHost(storage: storage, settings: registrar.settings.settings)
         provider = registrar.providers.compactMap { $0 as? CalcProvider }[0]
         if started { registrar.startAll(host: host) }

@@ -107,6 +107,48 @@ final class SettingsPanesTests: XCTestCase {
         XCTAssertEqual(rows(provider, "bluetooth settings").first?.item.title, "Bluetooth")
     }
 
+    /// A row found through a hidden keyword names the keyword; one the kit found only through
+    /// scattered letters of a keyword is not listed. The title's own letters still count.
+    func testARowExplainsWhyItIsThere() {
+        let provider = SettingsPanesProvider()
+        func row(_ text: String, _ title: String) -> Item? { rows(provider, text).first { $0.item.title == title }?.item }
+        // Scattered letters of the keyword "Boot Volume" used to list Startup Disk for "blue".
+        XCTAssertNil(row("blue", "Startup Disk"))
+        XCTAssertEqual(row("blue", "Night Shift")?.subtitle, "System Settings › Displays · Blue Light")
+        XCTAssertEqual(row("boot", "Startup Disk")?.subtitle, "System Settings › General · Boot Disk")
+        XCTAssertEqual(row("boot v", "Startup Disk")?.subtitle, "System Settings › General · Boot Volume")
+        XCTAssertEqual(row("audio", "Sound")?.subtitle.hasSuffix(" · Audio"), true)
+        // Found by the title (a prefix, a later word, without its hyphen): nothing is added.
+        XCTAssertEqual(row("displ", "Displays")?.subtitle, "System Settings")
+        XCTAssertEqual(row("wifi", "Wi-Fi")?.subtitle, "System Settings")
+        XCTAssertEqual(row("disk", "Full Disk Access")?.subtitle.contains(" · "), false)
+        XCTAssertEqual(row("full d", "Full Disk Access")?.subtitle.contains(" · "), false)
+        // Letters of the title in order are an abbreviation, as for an application's name.
+        XCTAssertNotNil(row("bltth", "Bluetooth"))
+        // The row itself is not changed by the note: same id, and `item(for:)` gives the plain one.
+        let night = row("blue", "Night Shift")!
+        XCTAssertEqual(provider.item(for: night.id)?.subtitle, "System Settings › Displays")
+        XCTAssertEqual(provider.candidate(for: night.id, query: q("blue"))?.item.subtitle, "System Settings › Displays · Blue Light")
+        XCTAssertNil(provider.candidate(for: ItemID(provider: "settingsPanes", key: row("boot", "Startup Disk")!.id.key), query: q("blue")))
+        // Dropping a row does not shorten a full list.
+        XCTAssertEqual(rows(provider, "s").count, SettingsPanesProvider.defaultLimit)
+    }
+
+    func testWordsOfATitle() {
+        let wifi = SettingsPaneWords("Wi-Fi"), access = SettingsPaneWords("Full Disk Access"), dock = SettingsPaneWords("Desktop & Dock")
+        XCTAssertEqual(wifi.words.count, 2)
+        XCTAssertTrue(wifi.shows(SettingsPaneWords("wifi")))
+        XCTAssertTrue(wifi.shows(SettingsPaneWords("WI")))
+        XCTAssertTrue(wifi.shows(SettingsPaneWords("fi")))
+        XCTAssertTrue(access.shows(SettingsPaneWords("disk a")))
+        XCTAssertTrue(access.shows(SettingsPaneWords("fulldisk")))
+        XCTAssertFalse(access.shows(SettingsPaneWords("isk")))
+        XCTAssertFalse(access.shows(SettingsPaneWords("")))
+        XCTAssertTrue(dock.shows(SettingsPaneWords("dock")))
+        XCTAssertTrue(access.hasInOrder(SettingsPaneWords("fda")))
+        XCTAssertFalse(access.hasInOrder(SettingsPaneWords("blue")))
+    }
+
     func testEmptyAndUnmatchedQueriesGiveNothing() {
         let provider = SettingsPanesProvider()
         XCTAssertTrue(rows(provider, "").isEmpty)

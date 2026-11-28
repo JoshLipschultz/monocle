@@ -48,7 +48,7 @@ public final class SystemCommandsService {
 
     /// - Parameter directory: where `system-commands.json` lives (the module's storage folder).
     ///   Nothing is read or written until `load()`.
-    init(directory: URL, catalogue: SystemCommandCatalogue = .standard,
+    init(directory: URL, catalogue: SystemCommandCatalogue = .monocle,
          control: any SystemControl, stateQuery: any SystemStateQuery) {
         self.catalogue = catalogue
         self.store = SystemCommandSettingsStore(directory: directory)
@@ -66,7 +66,7 @@ public final class SystemCommandsService {
 
     // MARK: Settings
 
-    /// Reads the settings file (one small read). At launch, and again on Reindex so a hand
+    /// Reads the settings file (one small read). At launch, and again on Rescan Now so a hand
     /// edit is picked up.
     public func load() {
         let loaded = store.load()
@@ -224,31 +224,35 @@ struct ConfirmedByLauncher: SystemCommandConfirming {
 }
 
 /// The module's own wording: the kit has titles and confirmations, not descriptions.
+///
+/// Subtitles follow the app's one rule (MODULE_GUIDE, "Wording"): a third-person fragment that
+/// says what Return does, without a full stop.
 enum SystemCommandText {
     private static let details: [SystemCommandID: String] = [
-        .lock: "Lock the screen; apps keep running",
-        .sleep: "Put this Mac to sleep",
-        .sleepDisplays: "Turn the displays off; the Mac stays awake",
-        .screenSaver: "Start the screen saver",
-        .restart: "Quit all apps and restart this Mac",
-        .shutDown: "Quit all apps and turn this Mac off",
-        .logOut: "Quit all apps and log out of this account",
-        .emptyTrash: "Permanently delete the items in the Trash",
-        .ejectAll: "Eject every external disk and disk image",
-        .toggleAppearance: "Switch between Light and Dark appearance",
-        .mute: "Mute sound output",
-        .unmute: "Turn sound output back on",
-        .showDesktop: "Move all windows aside to show the desktop",
-        .toggleHiddenFiles: "Show or hide hidden files; Finder restarts",
-        .restartFinder: "Quit and reopen Finder",
-        .restartDock: "Quit and reopen the Dock",
+        .lock: "Locks the screen; apps keep running",
+        .sleep: "Puts this Mac to sleep",
+        .sleepDisplays: "Turns the displays off; the Mac stays awake",
+        .screenSaver: "Starts the screen saver",
+        .restart: "Quits all apps and restarts this Mac",
+        .shutDown: "Quits all apps and turns this Mac off",
+        .logOut: "Quits all apps and logs out of this account",
+        .emptyTrash: "Permanently deletes the items in the Trash",
+        .ejectAll: "Ejects every external disk and disk image",
+        .toggleAppearance: "Switches between Light and Dark appearance",
+        .mute: "Mutes sound output",
+        .unmute: "Turns sound output back on",
+        .showDesktop: "Moves all windows aside to show the desktop",
+        .toggleHiddenFiles: "Shows or hides hidden files; Finder relaunches",
+        .restartFinder: "Quits and reopens Finder",
+        .restartDock: "Quits and reopens the Dock",
     ]
 
     static func detail(for command: SystemCommand) -> String { details[command.id] ?? "System Command" }
 
-    /// Replacements for symbol names of the kit that this macOS does not have (the kit could
-    /// not check them; `SystemCommandSymbolTests` does).
-    private static let symbolOverrides: [String: String] = [:]
+    /// The kit's symbol replaced where another reads better in a list. Restart and Shut Down use
+    /// the pair of the login window; the kit's bare "restart" triangle reads as Back next to
+    /// Relaunch Finder's circular arrow. (`SystemCommandSymbolTests` checks every name exists.)
+    private static let symbolOverrides: [String: String] = ["restart": "restart.circle", "power": "power.circle"]
 
     static func symbolName(for command: SystemCommand) -> String {
         symbolOverrides[command.symbolName] ?? command.symbolName
@@ -282,5 +286,68 @@ enum SystemCommandText {
             return volumes.count == 1 ? "One disk could not be ejected. It may be in use."
                 : "\(volumes.count) disks could not be ejected. They may be in use."
         }
+    }
+}
+
+/// The catalogue the app shows: the kit's standard commands, each under the name macOS itself
+/// uses for the thing. The kit's own title stays as another name, so the old words still find
+/// the command ("restart finder", "toggle dark mode", "screen saver"); ids, actions, symbols,
+/// order and the kit's confirmations are untouched, and the switches in the settings file are
+/// keyed by id.
+///
+/// Three commands ask first here although the kit runs them at once. Two quit Finder, which
+/// stops a copy in progress, and the system's own Relaunch (in the Force Quit window) asks too.
+/// The third relaunches the Dock: harmless, but "dock" is also what one types to reach the
+/// Dock's settings, and Return on a short word should not restart part of the desktop unasked.
+/// None of the three is marked destructive. To let one run at once again, drop its
+/// `confirmation` from `rewordings`.
+extension SystemCommandCatalogue {
+    struct Rewording {
+        var title: String
+        var extraAliases: [String] = []
+        var confirmation: SystemCommandConfirmation?
+    }
+
+    static let rewordings: [SystemCommandID: Rewording] = [
+        .screenSaver: Rewording(title: "Start Screen Saver"),
+        .toggleAppearance: Rewording(title: "Turn Dark Mode On or Off"),
+        .toggleHiddenFiles: Rewording(
+            title: "Show or Hide Hidden Files",
+            confirmation: SystemCommandConfirmation(
+                title: "Relaunch Finder to show or hide hidden files?",
+                message: "Finder quits and reopens. A copy or move in progress may stop.",
+                confirmButtonTitle: "Relaunch Finder")),
+        .restartFinder: Rewording(
+            title: "Relaunch Finder",
+            confirmation: SystemCommandConfirmation(
+                title: "Relaunch Finder?",
+                message: "Finder quits and reopens. A copy or move in progress may stop.",
+                confirmButtonTitle: "Relaunch")),
+        .restartDock: Rewording(
+            title: "Relaunch Dock",
+            confirmation: SystemCommandConfirmation(
+                title: "Relaunch the Dock?",
+                message: "The Dock quits and reopens.",
+                confirmButtonTitle: "Relaunch")),
+    ]
+
+    /// The standard catalogue as the app words it.
+    static let monocle = SystemCommandCatalogue.standard.reworded(rewordings)
+
+    func reworded(_ table: [SystemCommandID: Rewording]) -> SystemCommandCatalogue {
+        SystemCommandCatalogue(commands: commands.map { command in
+            guard let change = table[command.id] else { return command }
+            // The kit's title first among the other names, then its aliases; nothing twice.
+            var aliases: [String] = []
+            for name in [command.title] + command.aliases + change.extraAliases
+            where name.caseInsensitiveCompare(change.title) != .orderedSame
+                && !aliases.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+                aliases.append(name)
+            }
+            return SystemCommand(id: command.id, title: change.title, aliases: aliases, symbolName: command.symbolName,
+                                 isDestructive: command.isDestructive,
+                                 confirmation: change.confirmation ?? command.confirmation,
+                                 requirement: command.requirement, action: command.action)
+        })
     }
 }

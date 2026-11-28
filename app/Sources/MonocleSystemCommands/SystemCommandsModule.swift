@@ -4,8 +4,9 @@ import SystemCommandsKit
 import SystemCommandsKitSystem
 
 /// System commands by name: lock, sleep, restart, shut down, log out, screen saver, sleep
-/// displays, empty the Trash, toggle appearance, eject all disks, mute, unmute, show
-/// desktop, hidden files in Finder, restart Finder, restart Dock (SystemCommandsKit's catalogue).
+/// displays, empty the Trash, dark mode on or off, eject all disks, mute, unmute, show
+/// desktop, hidden files in Finder, relaunch Finder, relaunch Dock (SystemCommandsKit's
+/// catalogue, under the names in `SystemCommandCatalogue.monocle`).
 ///
 /// What `register` adds:
 /// - a provider with id "system" (`SystemCommandsProvider`): one row per command that is
@@ -54,7 +55,7 @@ public enum SystemCommandsModule: MonocleModule {
     @MainActor
     @discardableResult
     static func register(in registrar: ModuleRegistrar, control: any SystemControl, stateQuery: any SystemStateQuery,
-                         catalogue: SystemCommandCatalogue = .standard) -> SystemCommandsService {
+                         catalogue: SystemCommandCatalogue = .monocle) -> SystemCommandsService {
         let service = SystemCommandsService(directory: registrar.storage.moduleDirectory(moduleName), catalogue: catalogue,
                                             control: control, stateQuery: stateQuery)
         registrar.provide(SystemCommandsService.self, service)
@@ -83,7 +84,7 @@ public enum SystemCommandsModule: MonocleModule {
                 let id = entry.id
                 fields.append(SettingsField(
                     id: id.rawValue, label: entry.title,
-                    help: entry.needsConfirmation ? entry.detail + ". Asks before running." : entry.detail,
+                    help: entry.needsConfirmation ? entry.detail + " (asks first)" : entry.detail,
                     kind: .toggle,
                     get: { .bool(service.isEnabled(id)) },
                     set: { value in

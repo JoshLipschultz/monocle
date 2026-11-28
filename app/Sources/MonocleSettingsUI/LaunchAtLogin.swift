@@ -4,7 +4,7 @@ import ServiceManagement
 enum LaunchAtLoginState: Equatable {
     case enabled
     case disabled
-    /// Registered, but the user has to allow it in System Settings > General > Login Items.
+    /// Registered, but the user has to allow it in System Settings > General > Login Items & Extensions.
     case requiresApproval
     /// Cannot be offered (the text says why); the checkbox is disabled.
     case unavailable(String)
@@ -29,7 +29,7 @@ struct LaunchAtLoginError: Error, Equatable, CustomStringConvertible {
 @MainActor
 final class SystemLaunchAtLogin: LaunchAtLoginService {
     static let notAnAppMessage = "Available when Monocle runs as an app from the Applications folder."
-    static let approvalMessage = "Allow Monocle under System Settings > General > Login Items."
+    static let approvalMessage = "Allow Monocle under System Settings > General > Login Items & Extensions."
 
     private let bundleURL: URL
 

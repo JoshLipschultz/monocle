@@ -42,7 +42,7 @@ final class CalcActions: ActionProvider {
             })
         }
         list.append(Action(id: CalcActions.continueCalculating, title: "Continue Calculating",
-                           subtitle: "Put the result in the search field", icon: .symbol("text.cursor"),
+                           subtitle: "Puts the result in the search field", icon: .symbol("text.cursor"),
                            countsAsPick: false) { [weak provider] ctx in
             // The result as shown keeps its unit ("92.35 EUR"); fall back to the bare number
             // should the calculator not read its own display back.

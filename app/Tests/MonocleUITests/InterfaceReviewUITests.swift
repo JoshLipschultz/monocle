@@ -209,7 +209,11 @@ final class InterfaceReviewUITests: XCTestCase {
         XCTAssertEqual(c.content.list.shownRowCount, 9)
         pipeline.onAsyncUpdate = previous
         c.type("re")
-        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        // The nine rows of "r" are gone at once. Until the stream answers there is nothing to
+        // show, and the list says so with its one unselectable line.
+        XCTAssertTrue(c.results.isEmpty)
+        XCTAssertTrue(c.showsNoResults)
+        XCTAssertEqual(c.content.list.shownRowCount, 1)
         pipeline.cancelStreams()
     }
 
@@ -363,7 +367,7 @@ final class InterfaceReviewUITests: XCTestCase {
     func testMenuShowsModuleSwitchStatesAndIndexManagement() {
         var log: [String] = []
         let controller = StatusMenuController {
-            StatusMenuModel(hotkeyLine: "Option-Space received 3 times", themeNames: ["Monocle"], currentTheme: "Monocle",
+            StatusMenuModel(themeNames: ["Monocle"], currentTheme: "Monocle",
                             moduleCommands: ["Clipboard History", "Clear Clipboard History", "Learning"],
                             moduleCommandStates: [true, nil, false], hasIndexManagement: true)
         }
@@ -372,13 +376,14 @@ final class InterfaceReviewUITests: XCTestCase {
         let menu = NSMenu()
         controller.populate(menu)
         let titles = menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
-        XCTAssertEqual(titles, ["Monocle", "Option-Space received 3 times", "Show Launcher", "-", "Theme", "Settings…", "Manage Index…",
-                                "Reindex", "Show Timing Summary", "-", "Clipboard History", "Clear Clipboard History", "Learning",
-                                "-", "Quit Monocle"])
-        XCTAssertEqual(menu.items[10...12].map(\.state), [.on, .off, .off])
-        XCTAssertEqual(menu.items[5].keyEquivalent, ",")
+        XCTAssertEqual(titles, ["Show Launcher", "-", "Theme", "Settings…", "Manage Index…",
+                                "Rescan Now", "Show Timing Summary", "-", "Clipboard History", "Clear Clipboard History", "Learning",
+                                "-", "About Monocle", "Quit Monocle"])
+        XCTAssertEqual(menu.items[0].keyEquivalent, "", "no shortcut is active: none is shown")
+        XCTAssertEqual(menu.items[8...10].map(\.state), [.on, .off, .off])
+        XCTAssertEqual(menu.items[3].keyEquivalent, ",")
         func press(_ item: NSMenuItem) { _ = (item.target as? NSObject)?.perform(item.action, with: item) }
-        press(menu.items[5]); press(menu.items[6])
+        press(menu.items[3]); press(menu.items[4])
         XCTAssertEqual(log, ["settings", "index"])
     }
 }

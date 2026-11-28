@@ -7,11 +7,14 @@ import CalcKit
 /// **When a row shows.** Plain text ("2+2", "5 km in miles") shows an answer when CalcKit's
 /// detector says it is maths, the evaluation has a value and something was actually computed:
 /// a bare number or quantity ("42", "5 km", "2+") is hidden, so ordinary typing never grows a
-/// row. After the "=" keyword the row shows whenever there is a value ("=42", "=pi"). Anything
+/// row, and so is a number with a half-typed exponent ("1e+", "1e-": the kit would read it as
+/// 1 times e and drop the sign). After the "=" keyword the row shows whenever there is a value ("=42", "=pi"). Anything
 /// that cannot be evaluated, half-typed or wrong, shows nothing: there is no error row.
 ///
 /// **The row.** Title: the formatted result ("1,234.5", "3.106855961 mi", "92.35 EUR").
-/// Subtitle: the expression as read (see `normalised`). Payload: `.text` with the plain number
+/// Subtitle: the expression as read (see `normalised`); when an exchange rate went into the
+/// answer, also the day the rates are from ("100 usd in eur · Rates from Nov 27, 2026"), since
+/// they are daily reference rates and may be a few days old. Payload: `.text` with the plain number
 /// ("1234.5"), which is what Copy Number copies. The id is always "calc:answer": there is one
 /// answer row, and nothing about a single sum is worth remembering by id.
 ///
@@ -44,14 +47,20 @@ final class CalcProvider: Provider {
     var keywords: [ProviderKeyword] { isEnabled ? [CalcProvider.keyword] : [] }
 
     let format: NumberFormat
+    /// For the date in a currency answer's subtitle.
+    let locale: Locale
     private let rateSource: @MainActor () -> (any CurrencyRateSource)?
+    /// The last rates day written out, so typing on does not format the same date again.
+    private var ratesNote: (date: Date, text: String)?
     private(set) var isEnabled = true
     private weak var host: (any ProviderHost)?
     /// The row of the latest answer, for `item(for:)`.
     private var lastAnswer: Item?
 
-    init(format: NumberFormat, rateSource: @escaping @MainActor () -> (any CurrencyRateSource)? = { nil }) {
+    init(format: NumberFormat, locale: Locale = .current,
+         rateSource: @escaping @MainActor () -> (any CurrencyRateSource)? = { nil }) {
         self.format = format
+        self.locale = locale
         self.rateSource = rateSource
     }
 
@@ -88,17 +97,53 @@ final class CalcProvider: Provider {
         let forced = query.keyword != nil
         // The cheap gate first: for ordinary typing this is the whole cost.
         guard forced || Calculator.looksLikeMath(text) else { return nil }
-        guard let result = evaluate(text, forced: forced), forced || !result.isTrivial else { return nil }
+        guard forced || !CalcProvider.endsInHalfTypedExponent(text) else { return nil }
+        guard let (result, ratesDate) = evaluated(text, forced: forced), forced || !result.isTrivial else { return nil }
+        var subtitle = CalcProvider.normalised(text)
+        if let ratesDate { subtitle += " · " + note(forRatesOf: ratesDate) }
         return Item(id: CalcProvider.answerID, kind: .calculation, title: result.display,
-                    subtitle: CalcProvider.normalised(text), icon: .symbol("equal.square"),
+                    subtitle: subtitle, icon: .symbol("equal.square"),
                     payload: .text(result.plain))
     }
 
     /// CalcKit's value for `text`. `forced` restores the "=" the router removed, which is what
     /// tells the kit to answer "pi" or "e" on their own.
-    func evaluate(_ text: String, forced: Bool) -> CalcResult? {
-        let rates = rateSource().map { RateBridge(source: $0) }
-        return Calculator(format: format, rates: rates).evaluate(forced ? "=" + text : text)
+    func evaluate(_ text: String, forced: Bool) -> CalcResult? { evaluated(text, forced: forced)?.result }
+
+    /// The value, and the day of the exchange rates when one went into it (nil otherwise).
+    private func evaluated(_ text: String, forced: Bool) -> (result: CalcResult, ratesDate: Date?)? {
+        let source = rateSource()
+        let rates = source.map { RateBridge(source: $0) }
+        guard let result = Calculator(format: format, rates: rates).evaluate(forced ? "=" + text : text) else { return nil }
+        return (result, rates?.suppliedRate == true ? source?.ratesDate : nil)
+    }
+
+    /// "Rates from Nov 27, 2026" (the wording of the Currency settings page). The source gives the rates' day as a moment within that day in
+    /// UTC, so the day is written out in UTC, whatever the time zone here.
+    private func note(forRatesOf date: Date) -> String {
+        if let ratesNote, ratesNote.date == date { return ratesNote.text }
+        let text = CalcProvider.ratesNote(date, locale: locale)
+        ratesNote = (date, text)
+        return text
+    }
+
+    static func ratesNote(_ date: Date, locale: Locale) -> String {
+        var style = Date.FormatStyle(date: .abbreviated, time: .omitted)
+        style.locale = locale
+        style.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        return "Rates from " + date.formatted(style)
+    }
+
+    /// A digit, "e" and a sign at the very end ("1e+", "2.5E-", "3*1e−"): the start of scientific
+    /// notation, on its way to "1e-3". CalcKit reads it as the number times Euler's number and
+    /// drops the sign, which is an answer to something nobody typed. Nothing else is held back:
+    /// "2e" keeps its reading as 2 times e, as "2pi" has.
+    static func endsInHalfTypedExponent(_ text: String) -> Bool {
+        var tail = text.unicodeScalars.reversed().lazy.filter { !$0.properties.isWhitespace }.makeIterator()
+        guard let sign = tail.next(), sign == "+" || sign == "-" || sign == "\u{2212}",
+              let e = tail.next(), e == "e" || e == "E",
+              let digit = tail.next() else { return false }
+        return ("0"..."9").contains(digit) || digit == "."
     }
 
     /// Whether `text` can be typed back in and read as a value (used before putting a result

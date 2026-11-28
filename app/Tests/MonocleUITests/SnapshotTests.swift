@@ -50,8 +50,15 @@ final class SnapshotTests: XCTestCase {
             // 5. No matches, and 6. rows before their icons are ready.
             c.handle(.escape)
             c.type("zzzzqq")
-            try writeSnapshot(try XCTUnwrap(c.content.renderImage()), "\(theme.slug)-5-nomatch.png")
-            XCTAssertEqual(c.content.list.shownRowCount, 0)
+            let noMatch = try XCTUnwrap(c.content.renderImage())
+            try writeSnapshot(noMatch, "\(theme.slug)-5-nomatch.png")
+            // One line that says so, in place of a bare field: drawn, not selectable.
+            XCTAssertTrue(c.results.isEmpty)
+            XCTAssertTrue(c.showsNoResults)
+            XCTAssertEqual(c.content.list.shownRowCount, 1)
+            XCTAssertNil(c.selectedItem)
+            XCTAssertGreaterThan(noMatch.height, empty.height, "\(theme.name): the line is there")
+            XCTAssertLessThan(noMatch.height, results.height)
 
             assertThemeLooksRight(theme: theme, empty: Bitmap(empty), results: Bitmap(results), scrolled: Bitmap(scrolled),
                                   content: c.content, scale: scale)

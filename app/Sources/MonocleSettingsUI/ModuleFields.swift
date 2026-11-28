@@ -274,18 +274,23 @@ final class TextTableEditor: NSView {
                 line.addArrangedSubview(f)
                 lineFields.append(f)
             }
-            let remove = NSButton(image: NSImage(systemSymbolName: "minus.circle", accessibilityDescription: "Remove Row") ?? NSImage(),
+            let remove = NSButton(image: NSImage(systemSymbolName: "minus.circle", accessibilityDescription: "Remove") ?? NSImage(),
                                   target: nil, action: nil)
             remove.isBordered = false
-            remove.toolTip = "Remove this row"
+            remove.toolTip = "Remove"
             action(remove) { [weak self] _ in self?.removeRow(r) }
             line.addArrangedSubview(remove)
             fields.append(lineFields)
             stack.addArrangedSubview(line)
         }
-        let add = NSButton(title: "Add Row", target: nil, action: nil)
+        // A plus under the list, as on the Index tab and in System Settings' own lists.
+        let add = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "Add") ?? NSImage(),
+                           target: nil, action: nil)
+        add.bezelStyle = .smallSquare
         add.controlSize = .small
-        add.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        add.toolTip = "Add"
+        add.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([add.widthAnchor.constraint(equalToConstant: 24), add.heightAnchor.constraint(equalToConstant: 22)])
         action(add) { [weak self] _ in self?.addRow() }
         stack.addArrangedSubview(add)
     }

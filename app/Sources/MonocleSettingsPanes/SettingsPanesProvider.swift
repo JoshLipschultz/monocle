@@ -22,6 +22,9 @@ public enum SettingsPaneScore {
     static let paneTitleFloor = 1830
     /// The kit's lowest score of all (the subsequence tier).
     static let kitFloor = 300
+    /// Under this the kit matched in its last tier: letters in order, not adjacent (at most
+    /// 300 + 100 + 80; a substring match is at least 600 - 60).
+    static let subsequenceCeiling = 540
     /// The engine matches nothing over 64 bytes; the scale stops growing there too.
     static let maxQueryLength = 64
 
@@ -39,7 +42,8 @@ public enum SettingsPaneScore {
 /// System Settings panes and sections as results, over `SettingsPaneCatalog`.
 ///
 /// The keystroke path is `catalog.search` (one pass over a small in-memory table, about 10 µs)
-/// plus a dictionary lookup per hit: no file access, no scanning. The rows are built once per
+/// plus, per hit, two dictionary lookups and a few byte comparisons that decide whether the row
+/// explains itself (`explainedMatches`): no file access, no scanning. The rows are built once per
 /// installed catalogue. `start(host:)` installs nothing new on the main thread; it asks the
 /// scanner, on a background task, which settings extensions this Mac has, and swaps the
 /// reconciled catalogue in when the answer arrives (one `indexDidChange`, and only if something
@@ -66,6 +70,8 @@ public final class SettingsPanesProvider: Provider {
     private var catalog: SettingsPaneCatalog
     private var searchCatalog: SettingsPaneCatalog
     private var items: [String: Item] = [:]
+    /// Each destination's title and keywords as words, for `explainedMatches`.
+    private var words: [String: (title: SettingsPaneWords, keywords: [(display: String, words: SettingsPaneWords)])] = [:]
     private weak var host: (any ProviderHost)?
     private var scanTask: Task<Void, Never>?
     private var scanGeneration = 0
@@ -84,6 +90,7 @@ public final class SettingsPanesProvider: Provider {
         self.includesSections = includesSections
         self.limit = max(1, limit)
         self.items = Self.makeItems(catalog)
+        self.words = Self.makeWords(catalog)
         rebuildSearchCatalog()
     }
 
@@ -137,6 +144,7 @@ public final class SettingsPanesProvider: Provider {
         guard new.destinations != catalog.destinations else { return false }
         catalog = new
         items = Self.makeItems(new)
+        words = Self.makeWords(new)
         rebuildSearchCatalog()
         return true
     }
@@ -154,6 +162,16 @@ public final class SettingsPanesProvider: Provider {
         return out
     }
 
+    static func makeWords(_ catalog: SettingsPaneCatalog)
+        -> [String: (title: SettingsPaneWords, keywords: [(display: String, words: SettingsPaneWords)])] {
+        var out: [String: (title: SettingsPaneWords, keywords: [(display: String, words: SettingsPaneWords)])] = [:]
+        out.reserveCapacity(catalog.destinations.count)
+        for d in catalog.destinations {
+            out[d.id] = (SettingsPaneWords(d.title), d.keywords.map { ($0, SettingsPaneWords($0)) })
+        }
+        return out
+    }
+
     /// The id is the kit's stable destination id (the URL payload), so it survives relaunches and refreshes.
     static func makeItem(_ d: SettingsDestination) -> Item {
         Item(id: ItemID(provider: providerID, key: d.id), kind: .settingsPane, title: d.title, subtitle: d.subtitle,
@@ -164,11 +182,9 @@ public final class SettingsPanesProvider: Provider {
 
     public func query(_ query: Query, into results: inout [Candidate]) {
         guard isEnabled, !query.text.isEmpty else { return }
-        let matches = searchCatalog.search(query.text, limit: limit)
         let length = query.text.utf8.count
-        for (index, match) in matches.enumerated() {
-            guard let item = items[match.destination.id] else { continue }
-            results.append(candidate(item, match: match, index: index, queryLength: length))
+        for (index, row) in explainedMatches(query.text, limit: limit).enumerated() {
+            results.append(candidate(row.item, match: row.match, index: index, queryLength: length))
         }
     }
 
@@ -179,10 +195,10 @@ public final class SettingsPanesProvider: Provider {
 
     /// A learned pick beyond the first `limit` rows comes back with the score it would have had.
     public func candidate(for id: ItemID, query: Query) -> Candidate? {
-        guard isEnabled, id.provider == self.id, !query.text.isEmpty, let item = items[id.key] else { return nil }
-        let matches = searchCatalog.search(query.text, limit: searchCatalog.destinations.count)
-        guard let index = matches.firstIndex(where: { $0.destination.id == id.key }) else { return nil }
-        return candidate(item, match: matches[index], index: index, queryLength: query.text.utf8.count)
+        guard isEnabled, id.provider == self.id, !query.text.isEmpty, items[id.key] != nil else { return nil }
+        let rows = explainedMatches(query.text, limit: searchCatalog.destinations.count)
+        guard let index = rows.firstIndex(where: { $0.match.destination.id == id.key }) else { return nil }
+        return candidate(rows[index].item, match: rows[index].match, index: index, queryLength: query.text.utf8.count)
     }
 
     /// `tieBreak` keeps the kit's order among rows whose mapped scores are equal (it depends on
@@ -190,6 +206,83 @@ public final class SettingsPanesProvider: Provider {
     private func candidate(_ item: Item, match: SettingsMatch, index: Int, queryLength: Int) -> Candidate {
         Candidate(item: item, score: SettingsPaneScore.score(kitScore: match.score, queryLength: queryLength),
                   tieBreak: TieBreak.value(provider: UInt16(max(0, 1024 - index))))
+    }
+
+    // MARK: Why a row is in the list
+
+    /// The kit's matches for `text`, each one explainable from its row, in the kit's order.
+    ///
+    /// The kit also matches hidden keywords (old names, synonyms), down to scattered letters:
+    /// "blue" found Startup Disk through the keyword "Boot Volume", and nothing on the row said
+    /// why. Two things are done about that here, since the kit says only that a row matched:
+    /// - a row found through a keyword (the typed text starts the keyword or a word in it, and
+    ///   the title does not show it) names the keyword after its place: "System Settings ›
+    ///   Displays · Blue Light";
+    /// - a row the kit found in its last tier (letters in order, not adjacent) is kept only
+    ///   when the TITLE has those letters in order, as an application's name would; scattered
+    ///   letters of a keyword are dropped. Only for a single typed word: with more words the
+    ///   kit's "and" and optional-last-word rules are in play and its answer is taken as it is.
+    private func explainedMatches(_ text: String, limit: Int) -> [(match: SettingsMatch, item: Item)] {
+        // A few more than asked for, so that dropping a row does not shorten the list.
+        let matches = searchCatalog.search(text, limit: limit == Int.max ? limit : limit + 8)
+        let typed = SettingsPaneWords(text)
+        var rows: [(match: SettingsMatch, item: Item)] = []
+        rows.reserveCapacity(min(limit, matches.count))
+        for match in matches {
+            guard rows.count < limit else { break }
+            let id = match.destination.id
+            guard var item = items[id], let words = words[id] else { continue }
+            if !typed.compact.isEmpty, !words.title.shows(typed) {
+                if let keyword = words.keywords.first(where: { $0.words.shows(typed) }) {
+                    item.subtitle += " · " + keyword.display
+                } else if match.score < SettingsPaneScore.subsequenceCeiling, typed.words.count == 1,
+                          !words.title.hasInOrder(typed) {
+                    continue
+                }
+            }
+            rows.append((match, item))
+        }
+        return rows
+    }
+}
+
+/// A title, a keyword or the typed text as lower-case words of letters and digits ("Wi-Fi" is
+/// "wi", "fi"; compact "wifi"), for telling whether a row shows what was typed.
+struct SettingsPaneWords: Sendable, Equatable {
+    var words: [[UInt8]] = []
+    var compact: [UInt8] = []
+
+    init(_ text: String) {
+        var word: [UInt8] = []
+        for scalar in text.lowercased().unicodeScalars {
+            if scalar.properties.isAlphabetic || scalar.properties.numericType != nil {
+                word.append(contentsOf: Array(String(scalar).utf8))
+            } else if !word.isEmpty {
+                words.append(word)
+                word = []
+            }
+        }
+        if !word.isEmpty { words.append(word) }
+        compact = words.flatMap { $0 }
+    }
+
+    /// The typed text starts this phrase or a word in it: "disk" and "full d" in "Full Disk
+    /// Access", "wifi" in "Wi-Fi".
+    func shows(_ typed: SettingsPaneWords) -> Bool {
+        guard !typed.compact.isEmpty else { return false }
+        var offset = 0
+        for word in words {
+            if compact[offset...].starts(with: typed.compact) { return true }
+            offset += word.count
+        }
+        return false
+    }
+
+    /// The typed letters occur in this phrase in order.
+    func hasInOrder(_ typed: SettingsPaneWords) -> Bool {
+        var next = typed.compact.startIndex
+        for byte in compact where next < typed.compact.endIndex && byte == typed.compact[next] { next += 1 }
+        return next == typed.compact.endIndex
     }
 }
 

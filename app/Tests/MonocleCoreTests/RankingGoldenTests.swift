@@ -27,6 +27,25 @@ final class RankingGoldenTests: XCTestCase {
         XCTAssertLessThan(r.firstIndex(of: "WhatsApp")!, r.firstIndex(of: "Slack")!)
     }
 
+    /// `ScoreScale` is for providers without an engine: its two numbers must be the engine's own,
+    /// for every query length and both tunings, or their rows would not tie where they should.
+    func testScoreScaleIsTheEnginesOwnNumbers() {
+        let word = "lightroomexportpresetmanagerforphotographs"
+        for config in [ScoringConfig.apps, .files] {
+            var engine = MatchEngine(config: config, names: [word, "Adobe " + word, "Adobe Photo " + word, "xx-" + word])
+            for n in 1...word.count {
+                let typed = String(word.prefix(n))
+                XCTAssertEqual(engine.score(typed, slot: 0), ScoreScale.prefixMatch(queryLength: n, config: config), "prefix, \(n)")
+                for slot in 1...3 {
+                    XCTAssertEqual(engine.score(typed, slot: slot), ScoreScale.wordStartMatch(queryLength: n, config: config),
+                                   "later word start, \(n), slot \(slot): no penalty for what comes before the word")
+                }
+                XCTAssertLessThan(ScoreScale.wordStartMatch(queryLength: n, config: config), ScoreScale.prefixMatch(queryLength: n, config: config))
+                XCTAssertLessThan(ScoreScale.weakMatch(queryLength: n), ScoreScale.wordStartMatch(queryLength: n) - 1)
+            }
+        }
+    }
+
     func testPrefixBeatsMidWord() {
         XCTAssertEqual(apps("me").first, "Messages")
         XCTAssertLessThan(apps("me").firstIndex(of: "Messages")!, apps("me").firstIndex(of: "FaceTime")!)

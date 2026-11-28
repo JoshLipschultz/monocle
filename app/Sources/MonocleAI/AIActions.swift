@@ -27,7 +27,8 @@ final class FileHandoffActions: ActionProvider {
                 default: return nil
                 }
                 let app = action.app
-                return MonocleCore.Action(id: ActionID(rawValue: action.id), title: action.title, subtitle: action.subtitle,
+                return MonocleCore.Action(id: ActionID(rawValue: action.id), title: action.title,
+                                          subtitle: AIText.subtitle(action.subtitle),
                                           icon: .symbol(AIProvider.symbol(for: action.intent))) { ctx in
                     HandoffPerformer.perform(intent, for: app, builder: environment.builder,
                                              applicationPath: environment.applicationPaths[app], host: ctx.host)
@@ -63,10 +64,10 @@ final class AIRowActions: ActionProvider {
             title = "Ask \(app.displayName)"
         case (.aiCommand, .newBlankChat):
             intent = .newChat(text: nil)
-            title = action.title
+            title = AIText.title(for: action)
         case (.aiCommand, .newTemporaryChat):
             intent = .newTemporaryChat
-            title = action.title
+            title = AIText.title(for: action)
         default:
             return []
         }
@@ -78,7 +79,7 @@ final class AIRowActions: ActionProvider {
         }]
         if case .newChat(let text?) = intent {
             list.append(MonocleCore.Action(id: "handoff.copyPrompt", title: "Copy Prompt",
-                                           subtitle: "Copies the text without opening anything.",
+                                           subtitle: "Copies the text without opening anything",
                                            icon: .symbol("doc.on.doc"), countsAsPick: false) { ctx in
                 ctx.host.copyToPasteboard(text)
                 return .dismiss

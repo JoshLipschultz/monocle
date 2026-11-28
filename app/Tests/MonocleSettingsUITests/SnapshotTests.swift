@@ -14,13 +14,13 @@ final class SnapshotTests: XCTestCase {
         await MainActor.run { storages.forEach(TemporaryStorage.remove); storages = [] }
     }
 
-    func general(catalog: (any ThemeCatalog)?, login: FakeLogin = FakeLogin(), hotkey: FakeHotkey = FakeHotkey(),
+    func general(catalog: (any ThemeCatalog)?, login: FakeLogin = FakeLogin(), hotkey: FakeHotkey = FakeHotkey(), welcome: Bool = false,
                  change: (inout Settings) -> Void = { _ in }) -> (GeneralPaneViewController, SettingsStore) {
         let (storage, store) = makeStore(change)
         storages.append(storage)
         var cache: [String: CGImage] = [:]
         let vc = GeneralPaneViewController(services: .init(
-            store: store, hotkey: hotkey, themes: catalog, launchAtLogin: login, keyName: KeyNames.usANSI,
+            store: store, hotkey: hotkey, themes: catalog, launchAtLogin: login, keyName: KeyNames.usANSI, showsWelcome: welcome,
             themePreview: { name in
                 if let c = cache[name] { return c }
                 guard let theme = ThemePreview.theme(named: name, in: catalog) else { return nil }
@@ -60,6 +60,22 @@ final class SnapshotTests: XCTestCase {
         XCTAssertEqual(vc.themePopup.titleOfSelectedItem, "Claude Light")
         let dark = try render(vc, dark: true)
         try writeSnapshot(dark.image, "settings-general-dark.png")
+    }
+
+    /// The first launch, with the theme that follows the Mac's appearance picked.
+    func testGeneralOnTheFirstLaunchWithTheSystemTheme() throws {
+        let themes = ThemeStore(shippedDirectory: shippedThemes, userDirectory: nil)
+        themes.systemIsDark = { true }
+        let (vc, store) = general(catalog: themes, welcome: true) { $0.themeName = "System" }
+        let r = try render(vc)
+        try writeSnapshot(r.image, "settings-general-welcome.png")
+        assertNothingClipped(vc.view)
+        assertLabelColumn(vc.formLabels, in: vc.view)
+        XCTAssertTrue(vc.hotkeyNote.stringValue.hasPrefix("Press ⌥Space anywhere to open Monocle."))
+        XCTAssertEqual(vc.themePopup.titleOfSelectedItem, "System", "the pop-up shows what is saved, not what it resolves to")
+        XCTAssertEqual(vc.themePopup.itemTitles, ["Claude Dark", "Claude Light", "Claude Code", "System", "System Light", "System Dark", "Monocle"])
+        XCTAssertNotNil(vc.previewView.image, "the preview is the system theme for the Mac's appearance")
+        XCTAssertEqual(store.settings.themeName, "System")
     }
 
     func testGeneralNamesOnlyAndMessages() throws {
@@ -170,7 +186,7 @@ final class SnapshotTests: XCTestCase {
             MenuCommand(title: "Update Rates Now") {},
             MenuCommand(title: "Clipboard History", isChecked: { clip }) { clip.toggle() },
         ])
-        XCTAssertEqual(all.map(\.title), ["Sample Commands", "Calculator", "Emoji", "Menu Bar"])
+        XCTAssertEqual(all.map(\.title), ["Sample Commands", "Calculator", "Menu Bar"], "a page with nothing on it is left out")
         let vc = CommandsPaneViewController(panes: all)
         let r = try render(vc)
         try writeSnapshot(r.image, "settings-commands.png")

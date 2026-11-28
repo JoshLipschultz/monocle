@@ -509,4 +509,6 @@ final class CrossModuleTests: XCTestCase {
 @MainActor
 private final class NoFolders: FolderChooser {
     func chooseFolders(attachedTo window: NSWindow?, completion: @escaping @MainActor ([URL]) -> Void) { completion([]) }
+    func chooseFoldersToExclude(attachedTo window: NSWindow?, startingIn directory: URL?,
+                                completion: @escaping @MainActor ([URL]) -> Void) { completion([]) }
 }

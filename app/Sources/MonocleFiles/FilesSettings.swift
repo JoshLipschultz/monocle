@@ -46,8 +46,19 @@ enum FilesRules {
     }
 
     static func configuration(for settings: Settings, home: String) -> IndexConfiguration {
-        IndexConfiguration(roots: settings.indexedFolders.map { RootConfiguration(path: expand($0, home: home)) },
-                           rules: kitRules(from: settings.exclusions))
+        configuration(for: settings, home: home, plan: FolderExclusions.plan(for: settings, home: home))
+    }
+
+    /// The folders the kit reads: the settings' folders less the excluded ones, each with the
+    /// patterns that keep its excluded subfolders out (SPEC 22, `ExclusionPlan`).
+    static func configuration(for settings: Settings, home: String, plan: ExclusionPlan) -> IndexConfiguration {
+        var roots: [RootConfiguration] = []
+        for (i, folder) in settings.indexedFolders.enumerated() where !plan.excludedRoots.contains(i) {
+            let patterns = plan.patterns[i] ?? []
+            roots.append(RootConfiguration(path: expand(folder, home: home),
+                                           overrides: patterns.isEmpty ? nil : RuleOverrides(addedGlobPatterns: patterns)))
+        }
+        return IndexConfiguration(roots: roots, rules: kitRules(from: settings.exclusions))
     }
 }
 
@@ -59,6 +70,12 @@ enum FilesText {
     static let unreadable = "Could not be read"
     static let invalidPath = "Not a full path"
     static let duplicate = "Listed twice"
+    /// An indexed folder that is also excluded, or lies inside an excluded folder (SPEC 22).
+    static let excluded = "Excluded"
+
+    // What the Folders page says about an excluded folder that hides nothing (SPEC 22).
+    static let outsideIndexedFolders = "Not inside an indexed folder"
+    static let insideExcludedFolder = "Inside an excluded folder"
 
     /// A file or folder row's subtitle (SPEC 19): the name of the folder it is in, not its path.
     /// Strings only, so nothing is read per keystroke; the root of the disk reads as "/".

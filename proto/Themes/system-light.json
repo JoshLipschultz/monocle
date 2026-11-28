@@ -1,0 +1,14 @@
+{
+  "name": "System Light",
+  "appearance": "light",
+  "material": "popover",
+  "window": { "background": "#F6F6F633", "borderColor": "#0000001F", "borderWidth": 1, "cornerRadius": 18, "width": 700, "paddingH": 10, "paddingV": 10 },
+  "search": { "background": "#0000000F", "text": "system:labelColor", "placeholder": "#000000A3", "selection": "system:selectedTextBackgroundColor", "caret": "system:controlAccentColor", "font": "System", "fontSize": 26, "cornerRadius": 8, "paddingH": 12, "paddingV": 8, "spacing": 8 },
+  "row": {
+    "height": 50, "cornerRadius": 8, "paddingH": 8, "iconSize": 38, "iconPadding": 10, "textSpacing": 1,
+    "selectedBackground": "system:selectedContentBackgroundColor", "iconPlaceholder": "#0000001A",
+    "title": { "font": "System", "size": 17, "color": "system:labelColor", "selectedColor": "system:alternateSelectedControlTextColor" },
+    "subtitle": { "font": "System", "size": 12, "color": "#000000A8", "selectedColor": "system:alternateSelectedControlTextColor" },
+    "shortcut": { "font": "System", "size": 13, "color": "#000000A8", "selectedColor": "system:alternateSelectedControlTextColor" }
+  }
+}

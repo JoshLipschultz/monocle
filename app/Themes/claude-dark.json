@@ -1,0 +1,14 @@
+{
+  "name": "Claude Dark",
+  "appearance": "dark",
+  "window": { "background": "#262624FF", "borderColor": "#FAF9F514", "borderWidth": 1, "cornerRadius": 16, "width": 700, "paddingH": 10, "paddingV": 10 },
+  "search": { "background": "#30302EFF", "text": "#FAF9F5FF", "placeholder": "#B0AEA5FF", "selection": "#D9775766", "caret": "#D97757FF", "font": "System Light", "fontSize": 28, "cornerRadius": 8, "paddingH": 12, "paddingV": 8, "spacing": 8 },
+  "row": {
+    "height": 52, "cornerRadius": 8, "paddingH": 8, "iconSize": 40, "iconPadding": 10, "textSpacing": 1,
+    "selectedBackground": "#D97757FF", "iconPlaceholder": "#FAF9F51F",
+    "title": { "font": "System", "size": 18, "color": "#F0EEE6FF", "selectedColor": "#141413FF" },
+    "subtitle": { "font": "System", "size": 12, "color": "#B0AEA5FF", "selectedColor": "#141413E0" },
+    "shortcut": { "font": "System", "size": 14, "color": "#D97757FF", "selectedColor": "#141413FF" }
+  },
+  "list": { "indicatorColor": "#B0AEA580", "indicatorWidth": 3 }
+}

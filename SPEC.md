@@ -1,0 +1,274 @@
+# Monocle — launcher spec (draft 1)
+
+Status: **draft for discussion; nothing is built.**
+Items marked **DECIDE** are yours. Items marked **MEASURE** are unknown until a
+small benchmark runs on this Mac; research could not settle them.
+
+## 1. What it is
+
+A keyboard launcher for one Mac where low latency is the first priority, with a
+native macOS feel and a considered look. It starts as an application launcher
+and a file finder over a few user-facing folders. Quick maths, web and custom
+searches, clipboard history, and Claude/Gemini hand-off come after, as plug-ins
+to the same pipeline. It is not meant to be an Alfred clone.
+
+## 2. Phases
+
+| Phase | Contents |
+|---|---|
+| 0 | Measurement spike (throwaway): settle language, index and rendering with numbers from this Mac |
+| 1 | Hotkey + panel, app launcher, file finder, matching and ranking, icons, open / reveal |
+| 2 | Quick maths (local, same frame) |
+| 3 | Custom search engines; currency and weather answers |
+| 4 | Claude and Gemini hand-off |
+| 5 | Clipboard history |
+
+Order of 2–5 is **DECIDE**. Phase 4 is small for Claude and could move up.
+
+## 3. Latency targets
+
+All numbers are proposals, measured as p50/p99 over ≥200 samples with signposts
+in the app from the first build. The built-in display runs at 120 Hz, so one
+frame is 8.33 ms.
+
+| # | Interval | Target | Notes |
+|---|---|---|---|
+| 1 | Hotkey handler → panel visible | p50 ≤ 16 ms, p99 ≤ 33 ms | Chosen, not derived |
+| 2 | Keystroke → results committed | p50 ≤ 4 ms, p99 ≤ 8 ms | At 8 ms the update usually lands one frame late |
+| 2a | Engine only (match, score, top-k) | p99 ≤ 1 ms, provisional | Estimates for 1–2 letter queries run 0.8–12 ms single-threaded; **MEASURE** |
+| 3 | Keystroke → pixels (camera) | No slower than the faster of LaunchBar and Alfred | Absolute floor is probably 17–25 ms regardless of the app |
+| 4 | Icons | No icon loading on the keystroke path; app icons in the same frame as their row | |
+| 5 | Cold start → index queryable | ≤ 300 ms | Chosen, not derived |
+| 6 | Idle memory, panel hidden | ≤ 60 MB | Snapshots here: Alfred 79 MB, LaunchBar 279 MB |
+
+The research consensus: at this corpus size the index lookup is a small part of
+the frame. Window show, row updates, text layout and icons are the likelier
+places to lose a frame, and all of them are unmeasured.
+
+## 4. Phase 1 scope
+
+- **Apps:** scan the standard application folders (about 205 apps) plus a short
+  allow-list for things like Finder. Alternative: ask Spotlight for every app
+  bundle (572, mostly helpers that need filtering). **DECIDE**
+- **Files — DECIDED:** the crawled folders are user-editable in an index
+  management window (add/remove folders, edit exclusion rules, see entry counts
+  and any folder macOS has denied, force a rescan). Defaults: Desktop, Documents,
+  Downloads, with Pictures and Movies (about 3,800 more entries) as one-click
+  additions.
+- **Exclusions:** hidden files, package contents (`.app`, `.photoslibrary`),
+  and dependency/build folders such as `node_modules`. With these rules the
+  corpus is about 52,800 entries (1.19 MB of names, median 16 bytes, 99.8%
+  ASCII, about 25% duplicate names). Without them it is about 120,000, most of
+  the difference being build folders inside Documents. **DECIDE** the rules.
+- **Indexing:** own crawl, then file-level FSEvents with the last event ID saved
+  so a relaunch catches up without a full rescan. A warm walk of the filtered
+  tree took about 0.05 s.
+- **Actions — DECIDED:** Return runs the default action (open). **Tab on a
+  selected item opens a contextual action list for that kind of item**
+  (LaunchBar-style object-then-action). Starting sets:
+  - File or folder: Open, Show in Finder, Open With…, Quick Look, Copy Path,
+    Copy, Move to Trash (asks first); folders also get Browse Into and Open in
+    Terminal.
+  - App: Open, Show in Finder, Quit (if running), Show Info.
+  The action list is itself searchable with the same matcher, Return runs the
+  action, Escape or Shift-Tab goes back to the results. Actions live in a
+  registry keyed by item kind, so later providers (clipboard, Claude hand-off
+  for a selected file) add their own.
+
+## 5. Matching and ranking — decide this before the index
+
+Every launcher studied layers three things: a string matcher, a learned
+"typed this, picked that" memory, and usage weighting. The index structure
+follows from the matcher, so these come first.
+
+**Matcher — DECIDED: subsequence** (B or C below; A alone is out, D remains possible as a tiered ordering on top). **Scoring — working choice: best-alignment (C)**, the approach fzf's default algorithm takes, with launcher-specific tuning (heavier word-start and capital bonuses; `-`, `_`, `.` and digits as word breaks; separate settings for apps and files). Greedy stays as a fallback for 1–2 letter queries only if the benchmark shows best-alignment missing the engine budget.
+
+The options considered:
+
+| Option | "ps" finds Photoshop? | Character |
+|---|---|---|
+| A. Anchored (prefix, word starts, capitals) | No | Most predictable; Alfred's recommended app mode |
+| B. Subsequence, greedy score | Yes | The Quicksilver / LaunchBar feel; occasional odd rankings |
+| C. Subsequence, best-alignment score (fzf v2 / nucleo style) | Yes | Same matches as B, more consistent order, more work per candidate |
+| D. Tiered: exact > prefix > word start > substring > subsequence | Yes, lower down | A's predictability on top, B/C's recall below; more rules |
+
+Under subsequence matching short queries are not selective: on your corpus "e"
+matches 51% of entries and "re" 26%. For one or two letters the result is
+decided by ranking, not by finding matches.
+
+**DECIDED:** learned abbreviations are in, alongside subsequence matching, so "ps" finds Photoshop and sticks once picked. How strongly a pick overrides the score is still open (below).
+
+**Also DECIDE:**
+- Same rules for apps and files, or separate? File names often lack clean word breaks.
+- Match the file name only, or parent folders too (`proj/readme`)?
+- Learned abbreviations: automatic from picks, assigned by hand, or both?
+  Quicksilver makes a pick a hard override for that exact typed string;
+  alternatives are a score bonus or a tie-breaker. A per-item "forget" is needed either way.
+- Usage: may heavy use outrank a better text match? Does it fade (Alfred uses a
+  4-week window) or accumulate (Quicksilver)?
+- Typo tolerance: none, or one wrong/swapped letter as a last tier (roughly 3–4× cost in the one scorer with published numbers).
+- Files with no history: fall back to last-opened or modified date?
+
+## 6. Index — candidates to iterate on
+
+Framing: at this size, *finding* candidate matches is cheap. The open cost is
+scoring and ranking tens of thousands of true matches on 1–2 letter queries
+(§3, row 2a), and that is what the structure has to address, along with headroom
+if the corpus grows, cold-start time and energy. **MEASURE** before committing.
+
+| Candidate | Supports | Lookup cost | Updates | Fits when |
+|---|---|---|---|---|
+| **A. Flat arena + bitmap prefilter + scorer.** One contiguous buffer of lowercased names; parallel arrays for metadata; a 64-bit character-presence mask per entry | All matchers | Linear in corpus; every true match is scored | Trivial (append, tombstone) | Subsequence matching at today's size |
+| **B. Hot tier + cold flat arena with narrowing.** Apps, recent files and the learned table answer in the same frame; files stream in after; each keystroke rescans only the previous match set | All matchers | Hot tier: microseconds. Cold: shrinks as you type, but not on keystroke 1 | Two streams to merge without flicker | Subsequence matching with growth headroom |
+| **C. Sorted word-start index** (suffix array over word boundaries, or FST segments) | Prefix and word-start only | About 17 binary-search steps, independent of corpus size | Sorted insert or segment merge | Anchored matching (option A in §5) |
+| **D. Trigram inverted index** verifying against the flat arena | Substring, 3+ letters | Tiny candidate sets from 3 letters up; nothing for 1–2 letters | Posting lists to maintain | Whole-disk scale (millions) |
+
+Not shortlisted: plain trie/DAWG, FM-index, BK-tree, succinct structures. Each
+supports a narrower set of queries, is harder to update from file events, and
+saves memory that is already negligible.
+
+**Working choice, for you to push on:** B, built as A first. With subsequence
+matching decided, C alone is ruled out and D only helps from three letters up. B is A plus a
+hot tier, so nothing is thrown away, and it makes perceived latency independent
+of corpus size. The bitmap is a weak filter (for "repo" it passes 8.2% against
+1.3% true matches), so treat it as optional until measured. Scoring each
+distinct name once would cut work by about a quarter.
+
+## 7. Language — settle by benchmark
+
+| Option | For | Against |
+|---|---|---|
+| All Swift, low-level style in the engine | One toolchain and debugger; Swift 6.4 here has `Span`, `InlineArray` and SIMD types | Speed needs discipline; idiomatic `String` code is roughly 10× slower |
+| Swift UI + C/Objective-C core | No ARC or bounds-check overhead; SwiftPM builds C natively | No memory safety in the code parsing file names; you write every structure yourself |
+| Swift/AppKit UI + Rust core over a C interface | Ready-made `nucleo` (scorer) and `fst`; safety without runtime checks | Two toolchains; FFI tooling not installed; mixed-language debugging |
+
+The only figures found are self-reported by one library author: on an M4 Max,
+Rust `nucleo` at roughly 86–97 M candidates/s against 28–66 M for a tuned Swift
+library. At 53,000 entries that is about 0.6 ms versus 0.8–1.9 ms, so the Swift
+figure may miss the 1 ms engine budget. The published numbers do not settle the
+choice at either size; the spike does.
+
+You named Swift, Objective-C and Rust. Whether a plain C core counts is **DECIDE**.
+
+**Proposed spike (Phase 0, MEASURE):** the same scorer in Swift and Rust (C
+optional), over your real names and a 500,000-name synthetic set, focused on
+1- and 2-letter queries, with top-k inside the timed region and identical
+output required. Decide on absolute per-keystroke time against §3, not on a
+ratio. If everything passes, take the simplest build (all Swift).
+
+## 8. Architecture seams Phase 1 must leave
+
+1. **Providers:** the query pipeline takes a list of sources returning typed items. Phase 1 ships two: apps and files.
+2. **Sync and async results:** a same-frame path and a streamed path, merged without reordering rows already shown. Network never sits on the keystroke path.
+3. **Narrow engine interface:** build, update, query-into-buffer. Language and index can then change after measurement.
+4. **Scorer behind an interface;** learned and usage data in their own small store, separate from the name index.
+5. **Prefix routing hook** in the input parser for later keywords (`=` maths, `w` Wikipedia).
+6. **Rows that tolerate non-file content** (an inline answer), and design tokens in one place.
+
+## 9. Platform decisions
+
+- **Shape:** non-sandboxed background app (no Dock icon) with a floating panel, signed with your Apple Development identity. Notarization is not needed for personal use.
+- **Focus model — MEASURE:** a truly non-activating panel (previous app stays active) versus a panel that activates the app while open. Neither is proven until prototyped.
+- **Hotkey — DECIDED: ⌥Space by default, configurable.** ⌥Space is untested on macOS 27.2 and is reported as Gemini's mini-chat default, so the prototype must confirm it registers. Background: ⌘Space is Alfred's and ⌃Space is Spotlight's. Claude's quick entry defaults to double-tap Option, and Gemini's mini chat is reported as ⌥Space. LaunchBar is also running and its hotkey was not read.
+  - A chord with ⌘ or ⌃ (say ⌥⌘Space) needs no permission.
+  - Plain ⌥Space should work (Apple restored Option-only hotkeys in macOS 15.2) but is untested on 27.2.
+  - Double-tap of a modifier needs Input Monitoring or Accessibility.
+  - Or take over ⌘Space or ⌃Space from its current holder.
+- **Folder access:** macOS prompts once each for Desktop, Documents and Downloads; Pictures has no such prompt on this Mac. A denied folder is skipped and shown as such.
+- **Look — DECIDED: switchable themes.** Ship about half a dozen pre-made themes (the three Claude themes in `~/Downloads/Themes/` are the starting point, plus a system light/dark pair) chosen from settings. Themes are data (colours, fonts, corner radii), so a user-editable theme file can come later without a theme editor in v1. No visual design has been done yet beyond this.
+- **Material — DECIDE:** the newer Liquid Glass (`NSGlassEffectView`, macOS 26+) or classic vibrancy. Both are in this SDK.
+- **Results list — MEASURE:** AppKit table, SwiftUI, or custom drawing for about ten rows.
+- **Icons:** app icons pre-rendered and cached; file icons loaded off the main thread. **DECIDE** whether a brief placeholder on file rows is acceptable.
+
+## 10. Later phases — what research found
+
+**Claude and Gemini (DECIDE what "integration" means):**
+- *Claude:* a documented URL opens a new chat with your typed text prefilled but not sent, so you press Return again in Claude. Files and folders from the file finder can be handed over the same way.
+- *Gemini:* only open, new chat and navigation are confirmed. The app contains a prompt-route parser, but no working form was found by static inspection; a one-minute live test would settle it.
+- *Answers inside the launcher:* the examined route is the vendors' APIs (Gemini has a free tier; Claude's is pay-as-you-go). Calling the installed command-line tools under your existing login is an unexamined alternative. Either way it is a slower class than local results, so it belongs behind an explicit trigger.
+
+**"Inline Google" (open feasibility question):** Google offers no answer-box API, and scraping result pages breaks its terms. Realistic routes:
+- Currency from a free daily-rates service, cached so conversion is local and instant. Daily reference rates, not live.
+- Weather from Open-Meteo (free, attribution) or Apple WeatherKit (needs a paid developer membership).
+- General questions either open the browser or go to an AI model with search grounding behind a trigger.
+
+**Custom searches:** a keyword plus URL-template table (`w cats` → Wikipedia). Solid and local. eBay and AliExpress templates need entering by hand.
+
+**Quick maths:** a small hand-written parser with units, reusing the cached currency rates. Foundation's `NSExpression` is reported to crash on malformed input, which matters when evaluating half-typed text.
+
+**Clipboard history:** polling the pasteboard works and can skip password-manager entries. Pasting straight into the front app needs an Accessibility-class permission; the alternative is "put it on the clipboard, you press ⌘V". Whether background reads trigger a privacy alert on 27.2 is untested.
+
+## 11. Not verified — do not treat as settled
+
+- Every stage cost in §3 except a raw byte scan and match counts.
+- The 17–25 ms keystroke-to-pixel floor: it rests on an Apple talk about iPhone and iPad, applied to the Mac by inference.
+- Cross-checking: every research track was fact-checked, but the final gap-and-contradiction pass saw only four of the six (its input was cut short). The integrations and platform findings in §9–§10 were not cross-checked against the rest.
+- Scoring cost for 1–2 letter queries on this chip (estimates span 0.8–12 ms).
+- That a non-activating panel reliably takes keyboard input from a global hotkey.
+- ⌥Space registration on macOS 27.2; pasteboard privacy alerts on 27.2.
+- Gemini accepting prompt text by URL.
+- Butler being the Many Tricks launcher you used (it is their only launcher).
+- Anything about Spotlight's, LaunchBar's or Butler's internal ranking.
+- Which SDK a real build would use: bare `xcrun` resolves to the Command Line Tools 27.2 SDK while Xcode ships 27.0.
+
+## 12. Phase 0 engine benchmark — results (27 Nov 2026)
+
+Definition in `bench/BENCH.md`; verifier's tables in `bench/verify/analysis.txt`.
+Single-threaded, M4 Max, machine under light desktop load (about 10% noise per cell).
+All 1,216 result lines matched the reference scorer.
+
+Median per-keystroke engine time, best-alignment scoring with the bitmap prefilter:
+
+| Corpus | 1 letter | 2 letters | 3+ letters | Worst query (median) |
+|---|---|---|---|---|
+| Real, 56,636 names | 0.32–0.46 ms | 0.34–0.42 ms | 0.11–0.14 ms | 0.51–0.66 ms |
+| Synthetic, 500,000 names | 5.7–7.0 ms | 8.6–10.7 ms | 3.4–4.3 ms | 12–15 ms |
+
+Ranges span the four implementations (Swift and Rust, checked and unchecked).
+
+- **Language — no winner.** Swift and Rust land in the same ballpark; which is ahead flips by query type, and the gaps are the size of the differences between the two implementations and of the noise. Bounds-checked Swift costs roughly 5–30% over unchecked Swift; in Rust the same gap is 0–8%.
+- **Scoring — best-alignment is affordable.** It costs about 1.8–2.5× greedy on 1–2 letter queries, and still fits under 1 ms at the median on the real corpus.
+- **Prefilter — keep it.** 4–5× faster on 3+ letter queries on the real corpus, about 2× on 2 letters, little on 1 letter.
+- **Scale — a full scan does not survive 500,000 names.** Every query is over 1 ms there in both languages, so growth needs narrowing, a hot tier or threads, not a different language.
+- **Tail — thin margin at 1 ms.** On the real corpus the heaviest 2-letter query reached 1.0–1.3 ms at p99 under load in some runs. Nothing systematic exceeded 2 ms.
+- **`nucleo` off the shelf** was about 1.7–4× slower than the hand-written scorer here (different scoring and settings, so a rough reference only).
+
+**Consequences (working decisions):** all Swift; best-alignment scoring; flat arena with the bitmap prefilter; hot tier and narrowing kept in the design for tail latency and growth. Engine budget set to p99 ≤ 2 ms, with ≤ 1 ms as the median goal.
+
+## 13. Build decisions taken on 27–28 Nov 2026
+
+Provisional prototype findings (in-process timings, one partial run): ⌥Space registers; a pre-created panel shows in about 4–5 ms; the non-activating panel with custom-drawn rows was fastest per keystroke (about 5 ms median at typing pace, against a 4 ms goal). The engine is about 0.1 ms over the app list; the time is in the text field and drawing.
+
+Defaults chosen for the real app (change any of them):
+- **Panel:** non-activating, pre-created, custom-drawn rows.
+- **More results without more height:** the window keeps a fixed number of visible rows; the engine returns up to 50 and the list scrolls as the selection moves, with a small position indicator.
+- **Learning (implicit, from picks):** if you type "ch", arrow down and pick Google Chrome, that pick is remembered for "ch". After the same pick twice running it becomes the top result for that query; before that it gets a growing boost. Weaker boosts carry to neighbouring queries ("c", "chr"). Recent and frequent use breaks ties and fades with a 30-day half-life. A "Forget" action undoes a learned pick.
+- **Apps and files** share the matcher but have separate tuning; apps rank ahead of files on equal scores.
+- **Files:** match on the name; modified date orders files with no history.
+- **Typo tolerance:** none for now.
+- **Held for your say-so:** weather (sends a location to a service), AI answers inside the launcher (API keys), auto-paste from clipboard history (Accessibility permission).
+
+## 14. The bar: a considered piece of Mac software
+
+Every feature is reviewed against this list before it counts as done.
+
+- **Standard behaviours work where a Mac user expects them:** ⌘, opens Settings, ⌘Q quits, ⌘W closes windows, Escape backs out one level, standard text editing keys work in the search field (⌥←, ⌘A, ⌘Z, emoji picker, dictation, input methods).
+- **A real Settings window** in the system style (toolbar tabs, native controls, changes apply immediately, no Save button), with a recorder control for the hotkey.
+- **Looks native at rest and in motion:** system materials and concentric corner radii, light and dark appearance, accent colour respected, animations short and interruptible, never blocking input.
+- **Accessibility: out of scope** (your call, 28 Nov): no VoiceOver work. Keyboard-only operation stays, since that is the product.
+- **Trustworthy:** asks for a permission only at the moment it is needed and explains why; works with a folder denied; destructive actions confirm; nothing leaves the Mac without it being obvious; clipboard history is off until enabled and skips password managers.
+- **Quiet:** no Dock icon, small memory and energy footprint when idle, launches at login only if asked, never steals focus.
+- **Finished details:** a proper app icon and menu-bar glyph, an About window, helpful empty and error states, first-run that sets the hotkey and folders in under a minute, sensible defaults so Settings is optional.
+- **Fast as a feature:** the latency targets in §3 are checked from real key presses on every change.
+
+## 15. Ask mode — the Claude and Gemini interface (concept, not built)
+
+Handing a prompt to an AI app is a different act from finding a thing, so the panel changes character instead of showing one more row.
+
+- **Entering:** ⌘Return on any typed text, or Tab on a file → "Ask Claude about this". A dedicated key (for example typing `?` first) is an option.
+- **The panel morphs:** the search field becomes a multi-line prompt field that grows up to a few lines; the result rows are replaced by a compact strip. The transition is one short animation that never blocks typing.
+- **Which assistant is unmistakable:** the assistant's own app icon sits at the left of the field, and the caret, selection and a thin border glow take that assistant's accent (clay orange for Claude, Gemini's blue-violet). Tab or ⌥←/→ switches assistant, and the accent cross-fades.
+- **Attachments as chips:** a file or folder picked in the finder rides along as a chip under the field; more can be added by going back to search (⇧Tab) and pressing a key on another result.
+- **Honest affordance:** the hint line says what Return will do — "Return opens Claude with this prompt filled in" — because Claude prefills and does not send. For Gemini, until a prompt link is confirmed: "Return opens a new Gemini chat; your prompt is on the clipboard".
+- **Recent prompts** appear below the field while it is empty and are searchable.
+- **Later, if wanted:** answers streamed into the panel itself (needs API keys or the command-line tools; held for your say-so).

@@ -1,0 +1,194 @@
+[
+ {
+  "title": "Default list (layers) draws visibly thinner text, and its title sits 1.5-2 pt lower, than the table and SwiftUI lists",
+  "severity": "major",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/ResultLists.swift",
+  "evidence": "Rendered all 18 snapshots into /Users/owner/dev/monocle/proto/review-design/snaps and measured row 1 of every theme with ImageMagick (ink = pixels differing from the row background by more than 20%). Layers has 20-45% less ink than table in all six themes, e.g. Claude Dark title 835 px (layers) vs 1192 (table) vs 1088 (swiftui); subtitle 1524 vs 2190 vs 1867; System Dark subtitle 1461 vs 2263 vs 1891. Title ink top (px at 2x, relative to the same crop): layers +24, table +20, swiftui +21/22 in Claude Dark, Claude Light, both System themes and Monocle (3-4 px = 1.5-2 pt lower); subtitle and shortcut hint are 1-2 px lower in layers, so the title-to-subtitle gap is also about 1 pt tighter. Side-by-side crop: /Users/owner/dev/monocle/proto/review-design/out/cmp-claude-dark.png. The evident cause of the weight difference is line 404, `ctx.setShouldSmoothFonts(false)`, which only the layers list does; the offset comes from line 387 centring ascent+descent inside the line box (rounded to whole points) while NSTextField and SwiftUI place the line their own way. Layers is the README's default list, so the shipped look is the outlier. Caveat: this is the in-process layer render, not the screen; on-screen parity was not observed.",
+  "suggested_fix": "Delete ResultLists.swift:404 (or set smoothing identically in all three) so stroke weight matches. Compute one baseline per text style in RowLayout (Theme.swift, e.g. baselineY = rect.minY + ascender rounded to the pixel, not the point) and have all three lists position text from that baseline instead of each centring differently; then re-run the three-list pixel diff until title/subtitle bounding boxes agree to within 1 px.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "System Light / System Dark are a fixed-hex tint over a material, not system colours: heavy tint, fixed blue selection, mismatched materials",
+  "severity": "major",
+  "file": "/Users/owner/dev/monocle/proto/Themes/system-dark.json",
+  "evidence": "From the theme files and Theme.swift/Launcher.swift (not observable in snapshots, which have no blur): (1) window.background is #1C1C1E99 (60% opaque) in system-dark.json and #F6F6F6A6 (65%) in system-light.json, drawn by the `tint` layer on top of the NSVisualEffectView, so at most 35-40% of the material shows through. (2) row.selectedBackground is a hard-coded #0058D0FF in both, and all text is fixed white/black with alpha; the theme format has no way to name controlAccentColor / selectedContentBackgroundColor / labelColor, so the 'system' themes ignore the user's accent colour and do not get vibrant label rendering. (3) The pair uses different materials: `popover` for light, `hudWindow` for dark. (4) Contrast is only as good as the backdrop: recomputing with the tint alone over extreme backdrops gives System Dark subtitle/hint 2.70:1 and title 4.19:1 over white, and System Light subtitle 4.59:1 and caret 2.17:1 over black (the material's own darkening/lightening is not modelled, so these are pessimistic bounds, not measurements). Liquid Glass (SPEC 9 'Material - DECIDE') is not expressible: Theme.swift:211-218 maps six NSVisualEffectView names and nothing else.",
+  "suggested_fix": "In Theme.swift allow colour tokens to be either hex or a named system colour (e.g. \"system:controlAccentColor\", \"system:labelColor\", \"system:secondaryLabelColor\", \"system:selectedContentBackgroundColor\") resolved under the panel appearance, and use them in the two system themes for selectedBackground, title, subtitle, shortcut and caret. Drop the tint to about #1C1C1E33 / #F6F6F633 (or 00) so the material does the work, use the same material for both (e.g. \"popover\" or \"menu\"), and add a \"glass\" material value backed by NSGlassEffectView so the SPEC 9 decision can be judged. Then look at both themes on screen over a bright and a dark window; nothing in this review saw the real blur.",
+  "confirmed_by_running": false
+ },
+ {
+  "title": "Hotkey conflict detection does not work across apps: RegisterEventHotKey returns 0 even when another process already holds Option-Space, so the fallback never triggers and there is no single-instance guard",
+  "severity": "major",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/Hotkey.swift",
+  "evidence": "Real release binary, two instances run at once (logs in /Users/owner/dev/monocle/proto/review-appkit/out/a.log and b.log): both printed \"hotkey: requested Option-Space: OSStatus 0; active: Option-Space\". The fallback to Option-Command-Space only ran in my harness when the SAME process already held the chord (OSStatus -9878, then fallback OSStatus 0). Gemini.app is running on this machine (pid 25360) and is the suspected holder of Option-Space; registration status says nothing about who receives the key. Which process gets a real press was not tested (no key events were synthesised). The CopySymbolicHotKeys check is valid (Carbon modifier masks; no enabled Option-Space entry; Control-Space is enabled, Option-Command-Space is listed but disabled) but it only covers system shortcuts and only the requested chord, not the fallback.",
+  "suggested_fix": "Treat OSStatus 0 as 'registered, delivery unknown'. Add a first-run check that asks the user to press the chord and confirms the Carbon callback fires, and surface 'hotkey never fired' in the status menu. Add a single-instance guard (for example a named lock or NSRunningApplication check) so a second copy exits instead of silently double-registering. Decide the default chord only after a real press test against Gemini.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Focus model (b): show() never checks that activation succeeded; when NSApp.activate() is declined the panel is shown but is not key, typing goes to the other app, and it never auto-hides",
+  "severity": "major",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/Launcher.swift",
+  "evidence": "Harness built from a copy of the sources (two-line instrumentation diff, own main.swift; /Users/owner/dev/monocle/proto/review-appkit/harness). In two consecutive harness runs while System Settings (pid 57036) was the frontmost app, every focus-b show (26 of 26, log /Users/owner/dev/monocle/proto/review-appkit/out/resign-b.log) ended as \"front=com.apple.systempreferences NSApp.isActive=false keyWindow=nil visible=true key=false\" 300-500 ms after show(), with no didBecomeKey or workspace activation notification. The run's process listing showed no second prototype instance at its start. Later, with the Claude desktop app frontmost, the same test activated correctly 20 of 20 (resign-b2.log). So the builder's \"never refused\" does not hold in general; the cause of the refusal is not isolated, it was seen in the harness copy and not the shipped binary, and no real key press preceded it (a real hotkey press may be treated more leniently). Independent of cause, the code path is clear: show() (lines 309-340) calls NSApp.activate() and makeKeyAndOrderFront and never verifies isKeyWindow; since the panel never became key, windowDidResignKey never fires, so the dead panel stays up until the hotkey is pressed again.",
+  "suggested_fix": "After show in model (b), verify on the next run-loop turn (and at about 100 ms) that the panel is key and the app active; if not, fall back to the non-activating path (orderFrontRegardless + makeKey on a .nonactivatingPanel) or hide. This is also another argument for choosing model (a), which held key in every run here regardless of the frontmost app.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Focus model (b): auto-dismiss on losing key status does not hand activation back, leaving Monocle the active, frontmost app with no window",
+  "severity": "major",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/Launcher.swift",
+  "evidence": "windowDidResignKey calls hide(handBack: false) (line 364) and launchSelected also hides with handBack: false (line 527). Harness run /Users/owner/dev/monocle/proto/review-appkit/out/harness2.log, executed while another reviewer's prototype instance was running a focus-a self-test (its non-activating panel repeatedly took key status): in all 10 focus-b snapshots the state was \"visible=false key=false NSApp.isActive=true current.isActive=true frontIsMonocle=true\", i.e. the panel had auto-hidden but Monocle stayed the frontmost app with no window, so keystrokes go nowhere until the user clicks. The same end state was reproduced deterministically for Return when no app actually comes forward (launching disabled): \"b after Return ... visible=false ... frontIsMonocle=true\" at +400 ms in both full harness runs. Losing key to a non-activating panel of another app is a realistic case on this machine (another launcher on Command-Space, Spotlight on Control-Space, Gemini's panel). The mechanism for the concurrent-instance case is inferred from the notifications, not isolated.",
+  "suggested_fix": "In model (b), on any hide where Monocle is still the active app shortly afterwards (resign-key dismiss, failed or slow launch), yield activation back to previousApp or call NSApp.hide/deactivate. Handle the openApplication completion error by handing focus back.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Keystroke timings hold only at the scripted 120-per-second pace; at typing speed they roughly double and miss the SPEC 3 row 2 target",
+  "severity": "major",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/SelfTest.swift",
+  "evidence": "The self-test fires one keystroke per display frame (8.3 ms apart) after a warm-up pass, so the main thread never goes idle. I ran a patched copy (/Users/owner/dev/monocle/proto/review-measurement/variant/, controller code unchanged, only the driver differs) that types the same script with 120 ms gaps, with stock-paced passes before and after as controls in the same process. Insert call to CA flush, p50 / p99 in ms, paced control vs 120 ms gaps (n=200 for the gapped passes, 80 for each control): a/layers 2.1-2.3 / 5.9-6.2 vs 4.55 / 9.56; a/table 2.5-2.6 / 4.9-6.1 vs 7.56 / 13.52; a/swiftui 2.6-2.7 / 8.1-8.4 vs 6.12 / 14.54; b/layers 2.0-2.2 / 3.6-6.3 vs 4.31 / 8.55. Target is p50 <= 4, p99 <= 8, so every cell I ran misses it at typing pace; table and SwiftUI miss by the most. Every stage scales (engine 0.03 to 0.08 ms, layout 1.3 to 2.2, commit 0.3 to 0.7), which points to CPU state at a low duty cycle, not one code path. It is the same under focus (a) and (b). Caveat: other reviewers were running on the machine (load average 2.8 to 6.9); the effect showed at the lowest load too, but the absolute figures are not quiet-machine numbers. Data: /Users/owner/dev/monocle/proto/review-measurement/variant-run2/*.json and variant-run3/variant-a-table.json.",
+  "suggested_fix": "Add a human-paced typing phase (100-150 ms gaps with jitter, 200 samples) to the self-test and report it as the headline keystroke figure; keep the frame-paced pass as a best case. Re-run on a quiet machine before choosing the list implementation.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "The keystroke interval starts at the text-change notification, leaving out the text system's share and all key-down dispatch",
+  "severity": "major",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/Launcher.swift",
+  "evidence": "controlTextDidChange takes t0 and every key.* interval runs from there (Launcher.swift lines 369-375). The field editor's own time is recorded separately as key.insert_call_to_text_change and is not added into the SUMMARY keystroke columns. At the scripted pace it is 0.18-0.23 ms p50, but with 120 ms gaps it was 0.76-0.99 ms p50 and 2.2-2.3 ms p99 in my variant runs, a quarter of the 8 ms budget. NSEvent dispatch, keyDown, interpretKeyEvents and the input context are not exercised at all, because the script calls insertText on the field editor directly. Normal runs with real key presses use the same t0, so they would not capture it either.",
+  "suggested_fix": "Report insert-call-to-flush as the SPEC 2 figure, and in normal runs start the interval from the NSEvent timestamp (override sendEvent or keyDown on the panel) so real presses include dispatch.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "System-theme snapshots and CONTRAST.md disagree about the background they describe",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/Launcher.swift",
+  "evidence": "Sampled window background in the rendered PNGs: system-dark #363637, system-light #E5E5E5. The contrast model in Theme.swift (nominalBackdrop, lines 109-112) composites the tint over 0.125 / 0.91 grey, which gives #1E1E1F and #F1F1F1. So the PNG shows neither the real blurred panel nor the colour the contrast table was computed against (cause not confirmed; presumably layer.render(in:) also draws the effect view's own fallback fill under the tint). The ratios still pass on the sampled colours (System Dark subtitle 5.48, title 10.90; System Light subtitle 6.59, title 13.55), but the CONTRAST.md numbers for the two system themes (e.g. 6.78 / 14.92) are not the snapshot's.",
+  "suggested_fix": "In renderPNG (Launcher.swift:580-605) hide `effect` while rendering so the nominal backdrop is the only thing under the tint, or sample the rendered background and feed that to contrastReport; label the two system PNGs as 'no blur' in the file name or README.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Claude Code: selected row is 1.39:1 against the window, and selected query text is 3.05:1",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Themes/claude-code.json",
+  "evidence": "row.selectedBackground #30302E on window #141413 = 1.39:1 (my computation; sampled pixels match the JSON). It is visible in the snapshot mainly because the title also turns orange; on a dim or low-quality display the fill itself nearly disappears. No grey fixes it: #5E5D59 reaches only 2.80:1 and drops the orange selected title to 2.56:1. Separately, search.text #D97757 over the selection highlight #D9775766 on #141413 is 3.05:1, below 4.5:1; the builder's contrast report does not include text-on-selection, caret, or selected-row-vs-window pairs at all. Also search.background equals window.background (1.00:1), so there is no field shape; acceptable as a terminal look.",
+  "suggested_fix": "Use the Claude Dark treatment, which I verified: \"selectedBackground\": \"#D97757FF\" with title/shortcut selectedColor \"#141413FF\" (5.90:1) and subtitle selectedColor \"#141413E0\". Change search.selection to \"#D9775726\" (clay text on it = 4.85:1; #D977572E = 4.60:1). Add the three missing pairs (text on selection highlight, caret vs box at 3:1, selected fill vs window at 3:1) to Theme.contrastReport().",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Claude Light selection is rust (#A8502E), not the clay orange used by Claude Dark",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Themes/claude-light.json",
+  "evidence": "Sampled selected-row pixel in claude-light-*.png is #A8502E with white text (5.45:1); Claude Dark uses clay #D97757 with #141413 text (5.90:1). In the snapshot the light theme's selection reads as brown and the pair does not look like one family. Clay with white text would fail (3.12:1), which is presumably why it was darkened, but clay with dark text passes. The rest of the palette matches: window #FAF9F5 ivory, search box #F0EEE6, Claude Dark window #262624 / box #30302E / text #FAF9F5 / accent #D97757, all confirmed by pixel sampling. The search font also differs within the pair (Georgia in Light, System Light in Dark).",
+  "suggested_fix": "In claude-light.json set row.selectedBackground \"#D97757FF\" and title/subtitle/shortcut selectedColor \"#141413FF\" (5.90:1). Keep #A8502E for the unselected shortcut hint and caret, where clay on ivory would be only 2.96:1. Pick one search font for both Claude themes.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Malformed theme values fall back silently; strict decoding will break older theme files when a token is added",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/Theme.swift",
+  "evidence": "Dropped /Users/owner/dev/monocle/proto/review-design/themes7/bad-hex.json (window.background \"notacolor\", material \"liquidGlass\", title font \"No Such Font\") next to the six shipped themes and ran --snapshot --themes-dir: the theme loaded, the panel rendered solid magenta (out/narrow.png, right-hand panel), the unknown material became hudWindow (Theme.swift:217) and the font became the system font, with no log line for any of the three (logs in review-design/snaps7/log-*.txt contain only the 'ready' line). A file missing one key (row.textSpacing) is skipped with a clear DecodingError message, which is good, but every key is required (plain Codable), so adding any token later makes every existing user theme fail to load.",
+  "suggested_fix": "In ThemeStore.load validate each theme after decoding: log `theme X: bad colour 'notacolor' at window.background`, unknown material and unresolved font names, and either skip the theme or substitute the fallback theme's value rather than magenta (Theme.swift:104 and :190). Give new/optional tokens defaults via a custom init(from:) with decodeIfPresent.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Subtitle paths truncate at the tail, hiding the app name; corners use circular arcs and non-concentric radii",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/ResultLists.swift",
+  "evidence": "With a 300 pt and a 190 pt test theme (review-design/out/narrow.png, out/tiny.png) all three lists truncate titles and subtitles identically with a tail ellipsis and never run into the shortcut column (good), but a path subtitle becomes '~/Applications/Some Game...' for both 'Some Game' and 'Some Game 2', and '/System/Applications/Messa...': the distinguishing end is what is lost. Corners: no layer sets cornerCurve (grep finds none) and the SwiftUI row uses style: .circular (line 249), so window, search box and selected row have plain circular corners rather than the continuous curve native macOS panels use; inner radii are not concentric with the window (Claude Dark window 16, padding 10, search/row radius 10 where 6 would be concentric; Monocle 20 / 12 / 14 and 12). Visible in review-design/out/corners.png as a slightly bulbous inner box. The Command glyph in the Menlo and System Mono hint fonts (Claude Code, Monocle) comes from a fallback font and is noticeably smaller than the digit (out/hints.png).",
+  "suggested_fix": "Subtitles: .byTruncatingMiddle (line 77, subtitle label only), .truncationMode(.middle) (line 242, subtitle only), and CTLineCreateTruncatedLine(..., .middle, ...) (line 380, subtitle only). Corners: set layer.cornerCurve = .continuous on root, tint, searchBox and the row cell layers in Launcher.swift apply(theme:) and RowCellView.apply, use style: .continuous at line 249 and a continuous path in RowLayer.draw; in the theme files bring search.cornerRadius and row.cornerRadius toward window.cornerRadius minus padding (e.g. Claude Dark window 16 -> rows/search 8, or window 18 with padding 8 and inner 10). Hints: use \"System\" for shortcut.font in claude-code.json and monocle.json, or draw the Command glyph in the system font.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Coverage gaps: empty-query/placeholder state, icon placeholder, text selection and real vibrancy were never rendered",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/SelfTest.swift",
+  "evidence": "Snapshotter hard-codes sampleQuery \"sa\" and selectedRow 2 (SelfTest.swift:371-372) and waits for all icons, so no PNG shows: the panel with an empty field (\"Search apps\" placeholder in search.placeholder colour, zero rows, a 69 pt tall panel with a 16 pt radius), the no-match state, the row.iconPlaceholder tile, selected text in the field (search.selection), or a first row selected directly under the search box. The placeholder string itself is hard-coded at Launcher.swift:195. None of these states could be judged in this review; the placeholder contrast figures in CONTRAST.md (4.67-6.54) are computed, not seen. Title truncation only appeared after I forced it with a 190 pt wide test theme.",
+  "suggested_fix": "Extend --snapshot to write three more PNGs per theme: empty query, a query with no matches, and a long-name case (inject two synthetic rows with 60-character names) with selection on row 0 and the field text selected; render one frame before icons arrive to show the placeholder tile.",
+  "confirmed_by_running": false
+ },
+ {
+  "title": "Command shortcuts ignore the key when Caps Lock is on or the digit comes from the numeric keypad",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/Launcher.swift",
+  "evidence": "handleKeyEquivalent (line 504) requires modifierFlags.intersection(.deviceIndependentFlagsMask) == .command exactly. In the harness, for all three lists: Command-3 and Command-0 launched the expected rows (TUNIC, Transmission), but a Command-2 key event carrying .capsLock gave \"launched=nil handled=false\" and a keypad Command-2 (flags .command + .numericPad) gave \"launched=nil handled=false\". The same test gates Command-A/C/V/X, so copy, paste and select-all in the search field also stop working with Caps Lock on. Events were constructed in-process and passed to panel.performKeyEquivalent; no physical keys.",
+  "suggested_fix": "Mask the flags with [.command, .option, .control, .shift] before comparing, so Caps Lock, numeric-pad and function bits are ignored.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Hotkey object cannot be re-registered safely: earlier hot key ref is leaked, unregister() frees only the last one, the event handler is never removed",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/Hotkey.swift",
+  "evidence": "Harness: register(chord) twice on one Hotkey object (same chord, the first not unregistered) gave \"OSStatus -9878; fell back to Option-Command-Space: OSStatus 0\" and handler install status -9866 on the second call (which also overwrites handlerRef). After unregister(), a hotkey event sent in-process to the dispatcher target still reached onFire (handler still installed) and the first registration was still held. Only a duplicate chord was tested, not a chord change; by code reading a chord change would leave the old chord registered as well, because tryRegister overwrites hotKeyRef. register() is called once today, so this is latent, but the hotkey is meant to be configurable.",
+  "suggested_fix": "Install the handler once (guard on handlerRef), call unregister() at the start of register(), keep refs for every successful registration, and RemoveEventHandler on teardown. Check the EventHotKeyID in the callback.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Saved hotkey values are not validated: a negative value traps at launch and a modifier mask of 0 would register a bare key globally",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/Support.swift",
+  "evidence": "Lines 96-102: UInt32(defaults.integer(forKey:)) is a trapping conversion for negative integers, and the result is passed straight to RegisterEventHotKey with no check that at least one modifier is set or that the key code is sane. Code reading only; I did not write to the dev.monocle.prototype defaults domain and deliberately did not register a bare key.",
+  "suggested_fix": "Use UInt32(exactly:) with a fallback to the default chord, and reject chords with no modifier (or only Shift) before registering.",
+  "confirmed_by_running": false
+ },
+ {
+  "title": "Self-test runs register the live global hotkey and several prototype instances can run at once, so tests disturb each other and the user",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/App.swift",
+  "evidence": "App.swift lines 53-67 register the hotkey whenever --snapshot is absent, including --selftest (the builder's JSON reports it registered in every run). During my review another reviewer's instance (/Users/owner/dev/monocle/proto/review-measurement/variant/.../MonoclePrototype --selftest) ran concurrently; while it ran, my focus-a panel lost key status and auto-hid within 250 ms of show (harness2.log: \"a shown +250ms visible=false\"), which did not happen in a run with no other instance (8 of 8 shows held key until my own hide). Two instances taking key from each other also means self-test timing numbers gathered while another instance runs are suspect.",
+  "suggested_fix": "Skip hotkey registration in scripted modes (or register a private test chord), and add the single-instance guard so matrix runs cannot overlap.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Small behaviour gaps in key handling: Tab selects the whole query, empty query offers a hidden helper app as the default Return target, click timing differs between lists",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/Launcher.swift",
+  "evidence": "Harness, identical for all three lists: after typing \"s\" then insertTab: the field editor stays first responder but its selection becomes {0, 1}, so the next typed character replaces the query (\"s\", Tab, \"a\" gives field \"a\"); Shift-Tab behaves the same. With an empty query the first row and default Return target is \".Karabiner-VirtualHIDDevice-Manager\" (a dot-prefixed helper in /Applications; see /Users/owner/dev/monocle/proto/review-appkit/out/table-3-empty.png), so hotkey then Return launches it. By code reading, the layer list fires its click on mouse-down (ResultLists.swift line 413) while the table (action on mouse-up) and SwiftUI (tap) fire on release; all three launched the expected row for clicks on rows 0, 3 and 9 in the clean run. Also by reading: resize() does not invalidate the window shadow on each row-count change, and icons/contentsScale are not re-prepared when the panel moves to a display with a different scale; neither could be checked without screen capture or a second display.",
+  "suggested_fix": "Swallow insertTab:/insertBacktab: in control(_:textView:doCommandBy:) (or use them for completion). Filter dot-prefixed bundles from the index and decide what an empty query should show. Make the layer list act on mouse-up to match the others.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "All 200 timed shows, and the cold first show, display a bare search box with zero rows",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/Launcher.swift",
+  "evidence": "Nothing runs the empty query at start-up: apply(theme:) calls rebuildRows() with no hits, and hide() only re-runs the query if the field is non-empty. So until something is typed the panel has 0 rows. In my variant the window server's on-screen list showed the panel at 700 x 69 pt with rows = 0 during never-typed show cycles, and 700 x 597 pt with 10 rows after one typed query. The stock self-test runs its show cycles before any typing, so the whole Show table describes the 69 pt box. In-process cost with ten rows was not resolvably higher (CA flush p50 1.6-2.2 ms vs 1.4-1.8 ms), so the numbers move little, but anything the window server does with an 8x larger window is outside these timings. It is also a behaviour inconsistency: first show has no rows, later empty shows have ten.",
+  "suggested_fix": "Run the empty query once in init so the first show matches later ones, and have the self-test assert rows.count == 10 during show cycles.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Show timings come from back-to-back cycles; after one second idle they are two to three times higher, still inside target",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/SelfTest.swift",
+  "evidence": "The self-test shows again about 8-20 ms after each hide. In my variant, with ten rows and a 1 s pause before each show (60 samples per mode, interleaved in blocks with the fast modes): handler to ordered front p50 3.7-4.6 ms vs 1.4-1.7 ms back-to-back under focus (a), 6.4 vs 3.4-3.5 under (b). First frame callback p50 / worst of 60: a/layers 8.2 / 15.6, a/table 6.8-8.7 / 20.2-23.3, a/swiftui 10.0 / 18.3, b/layers 13.3 / 19.4, against 3.8-4.7 back-to-back for (a) and 8.2-8.6 for (b). All remain under p50 16 / p99 33. Real use has minutes of idle, not one second, and that was not tested.",
+  "suggested_fix": "Space the timed shows 1-2 s apart with random jitter (or add such a phase) and report those; note that longer idle is untested.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "\"First frame callback\" and \"frame due\" are not observations of the panel being visible",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/Launcher.swift",
+  "evidence": "SPEC 3 row 1 ends at \"panel visible\". The measured end points are the return of CATransaction.flush() and the next display-link callback of the panel's view; neither shows the window server composited the window. The frame-due estimate is demonstrably unreliable: its minimum is negative (the frame was \"due\" before the handler was entered) in the builder's a/table file (-0.21 ms) and in four of my twelve stock runs (down to -3.38 ms in /Users/owner/dev/monocle/proto/review-measurement/results-run1/selftest-a-table.json). The README does say nothing after the commit is visible to the process.",
+  "suggested_fix": "Drop the frame-due column or clamp and label it; treat CA flush as the in-process end point and state that row 1 is unmeasured past the commit. Signposts plus Instruments could close the gap.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Sample counts are 201 shows and 202 hides, not 200; one hide is from the cold cycle",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/SelfTest.swift",
+  "evidence": "Every results JSON, the builder's and mine, has n=201 for show.* and n=202 for hide.total. metrics.reset() runs after the cold show but before the cold cycle's hide, so that hide is in the percentiles; the show and hide around the typing phase are recorded too. The engine split by query length has only 35-65 samples per column, below the SPEC's 200, so those p99 values are close to the maximum. Effect on the reported percentiles is negligible.",
+  "suggested_fix": "Reset after the cold hide and switch recording off for the typing-phase show and final hide; state the per-length sample counts in SUMMARY.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Focus (b) activation was refused in one of my runs, so \"never refused\" is not robust",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/review-measurement/results-run1/selftest-b-layers.json",
+  "evidence": "In my first matrix run the b/layers cell exited 1: in the runtime-switching check, 4 of 5 steps under focus (b) had the panel not key and Monocle not frontmost. The 200 timed cycles in that run had passed, with a slow tail (app active p99 25.1 ms vs 12.6 ms in the builder's run). It passed in the reversed-order run. Confound: another reviewer's harness was using the machine at the time, so this may be interference and not macOS refusing a background activation.",
+  "suggested_fix": "Have the timed b cycles count and report activation misses per cycle (the code tracks them but only notes five in a row), and re-run on a quiet machine.",
+  "confirmed_by_running": true
+ },
+ {
+  "title": "Whether SwiftUI has redrawn by the end of the timed interval is inferred, not shown",
+  "severity": "minor",
+  "file": "/Users/owner/dev/monocle/proto/Sources/MonoclePrototype/ResultLists.swift",
+  "evidence": "The SwiftUI check counts body evaluations inside the timed pass (429 of 429). Body evaluation is not the same as SwiftUI's layers being updated and committed, so the SwiftUI keystroke end point could still be early. Related: the README says a change made while hidden is not evaluated until the next show, yet in my variant a show following a typed-then-reset session cost no more up to the CA flush or first frame callback than a clean show (a/swiftui flush p50 1.89 vs 2.07-2.20 ms). I did not establish whether the redraw had happened by then.",
+  "suggested_fix": "After the flush in a self-test-only check, render the hosting view's layer tree to a bitmap and compare it with the expected rows, for both the keystroke path and a show after a hidden reset.",
+  "confirmed_by_running": false
+ }
+]

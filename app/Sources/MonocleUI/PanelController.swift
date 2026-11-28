@@ -1,0 +1,198 @@
+import AppKit
+import MonocleCore
+
+/// Borderless panels cannot become key unless they say so.
+final class LauncherPanel: NSPanel {
+    var keyEquivalentHandler: ((NSEvent) -> Bool)?
+    /// Called just before and just after a key-down is dispatched into the panel,
+    /// so the keystroke interval starts at the event instead of the text change.
+    var keyDownWillDispatch: ((NSEvent) -> Void)?
+    var keyDownDidDispatch: (() -> Void)?
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func sendEvent(_ event: NSEvent) {
+        guard event.type == .keyDown else { return super.sendEvent(event) }
+        keyDownWillDispatch?(event)
+        super.sendEvent(event)
+        keyDownDidDispatch?()
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if keyEquivalentHandler?(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+/// The one focus model: a pre-created, non-activating panel. The app the user
+/// was in stays active; the panel becomes key and takes the keyboard. Nothing
+/// here is exercised by the tests (they never create a window); see
+/// docs/ARCHITECTURE.md for what that leaves unverified.
+@MainActor
+public final class PanelController: NSObject, NSWindowDelegate {
+    public let launcher: LauncherController
+    public var recorder: LatencyRecorder?
+    private let panel: LauncherPanel
+    private var appliedScale: CGFloat = 0
+    private var theme: Theme
+
+    public init(launcher: LauncherController, theme: Theme, recorder: LatencyRecorder?) {
+        self.launcher = launcher
+        self.theme = theme
+        self.recorder = recorder
+        panel = LauncherPanel(contentRect: NSRect(x: 0, y: 0, width: theme.window.width, height: 100),
+                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        super.init()
+        panel.isFloatingPanel = true
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.isMovable = false
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
+        panel.worksWhenModal = true
+        panel.delegate = self
+        panel.keyEquivalentHandler = { [weak self] e in self?.handleKeyEquivalent(e) ?? false }
+        panel.keyDownWillDispatch = { [weak self] e in
+            let now = CACurrentMediaTime()
+            // NSEvent.timestamp is seconds since start-up, the clock CACurrentMediaTime reads.
+            // A stamp that is in the future or over a second old is not believed.
+            let age = now - e.timestamp
+            self?.launcher.keyOrigin = (age >= 0 && age < 1 ? e.timestamp : now, now)
+        }
+        panel.keyDownDidDispatch = { [weak self] in self?.launcher.keyOrigin = nil }
+
+        launcher.onRequestHide = { [weak self] in self?.hide() }
+        launcher.confirm = { action, item in PanelController.confirm(action, item) }
+        launcher.content.onPreferredHeightChange = { [weak self] h in self?.resize(height: h) }
+        panel.contentView = launcher.content
+        apply(theme: theme)
+        positionPanel()
+        // Draw once now so the first hotkey press does not pay for first layout and text setup.
+        launcher.content.displayNow()
+    }
+
+    public var isVisible: Bool { panel.isVisible }
+    private var scale: CGFloat { panel.screen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
+
+    // MARK: Theme and geometry
+
+    public func apply(theme: Theme) {
+        self.theme = theme
+        appliedScale = scale
+        panel.appearance = theme.nsAppearance
+        launcher.apply(theme: theme, scale: appliedScale)
+        resize(height: launcher.content.preferredHeight(rows: launcher.content.list.shownRowCount))
+    }
+
+    /// Icons, baselines and layer contents are prepared per backing scale: redo them on another display.
+    public func windowDidChangeBackingProperties(_ notification: Notification) {
+        guard scale != appliedScale else { return }
+        apply(theme: theme)
+    }
+
+    /// Grows or shrinks the panel with its top edge fixed.
+    private func resize(height h: CGFloat) {
+        var f = panel.frame
+        guard abs(f.height - h) > 0.01 || abs(f.width - CGFloat(theme.window.width)) > 0.01 else { return }
+        let top = f.maxY
+        f.size = NSSize(width: CGFloat(theme.window.width), height: h)
+        f.origin.y = top - h
+        panel.setFrame(f, display: false)
+        panel.invalidateShadow()  // the window's shape changed
+    }
+
+    /// Centred horizontally on the screen under the pointer, top edge in the upper part.
+    private func positionPanel() {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main ?? NSScreen.screens.first
+        guard let vf = screen?.visibleFrame else { return }
+        let top = vf.maxY - (vf.height * 0.16).rounded()
+        let f = panel.frame
+        panel.setFrameOrigin(NSPoint(x: (vf.midX - f.width / 2).rounded(), y: top - f.height))
+    }
+
+    // MARK: Show and hide
+
+    /// The hotkey handler calls this with the time it was entered.
+    public func toggle(handlerEntry: Double, eventAgeMs: Double? = nil) {
+        if panel.isVisible { hide() } else { show(handlerEntry: handlerEntry, eventAgeMs: eventAgeMs) }
+    }
+
+    public func show(handlerEntry t0: Double = CACurrentMediaTime(), eventAgeMs: Double? = nil, fromHotkey: Bool = true) {
+        let interval = Signposts.signposter.beginInterval("HotkeyToShown")
+        positionPanel()
+        panel.orderFrontRegardless()
+        panel.makeKey()
+        if launcher.content.field.currentEditor() == nil { panel.makeFirstResponder(launcher.content.field) }
+        launcher.content.styleFieldEditor()
+        let t1 = CACurrentMediaTime()
+        CATransaction.flush()
+        let t2 = CACurrentMediaTime()
+        Signposts.signposter.endInterval("HotkeyToShown", interval)
+        // Only real hotkey presses are recorded.
+        guard fromHotkey, let recorder else { return }
+        var ms = ["handler_to_ordered_front": (t1 - t0) * 1000, "handler_to_commit": (t2 - t0) * 1000]
+        if let eventAgeMs { ms["event_to_handler"] = eventAgeMs }
+        recorder.record(kind: "show", ms: ms)
+    }
+
+    public func hide() {
+        guard panel.isVisible else { return }
+        panel.orderOut(nil)
+        // Reset now so the next show has nothing to compute and looks like the first.
+        launcher.reset()
+    }
+
+    /// The panel lost key status: the user clicked elsewhere or another panel took the keyboard.
+    public func windowDidResignKey(_ notification: Notification) {
+        // A confirmation alert of our own takes key status too; the panel stays for it.
+        if NSApp.modalWindow != nil { return }
+        hide()
+    }
+
+    // MARK: Key equivalents
+
+    /// An accessory app has no Edit menu, so the usual editing chords are routed
+    /// here, together with Command-1 ... Command-9 for the visible rows.
+    private func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        if let digit = LauncherController.commandDigit(modifiers: event.modifierFlags,
+                                                       characters: event.charactersIgnoringModifiers) {
+            launcher.handle(.commandDigit(digit))
+            return true
+        }
+        guard let action = PanelController.editAction(modifiers: event.modifierFlags,
+                                                      characters: event.charactersIgnoringModifiers) else { return false }
+        return NSApp.sendAction(action, to: nil, from: self)
+    }
+
+    /// Command-A/C/V/X/Z and Shift-Command-Z, whatever Caps Lock is doing.
+    static func editAction(modifiers: NSEvent.ModifierFlags, characters: String?) -> Selector? {
+        let mods = modifiers.intersection([.command, .option, .control, .shift])
+        guard let c = characters?.lowercased() else { return nil }
+        if mods == .command {
+            switch c {
+            case "a": return #selector(NSText.selectAll(_:))
+            case "c": return #selector(NSText.copy(_:))
+            case "v": return #selector(NSText.paste(_:))
+            case "x": return #selector(NSText.cut(_:))
+            case "z": return Selector(("undo:"))
+            default: return nil
+            }
+        }
+        if mods == [.command, .shift], c == "z" { return Selector(("redo:")) }
+        return nil
+    }
+
+    private static func confirm(_ action: Action, _ item: Item) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "\(action.title)?"
+        alert.informativeText = item.title
+        alert.addButton(withTitle: action.title)
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}

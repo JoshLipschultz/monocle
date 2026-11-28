@@ -1,0 +1,162 @@
+info: Building targets in dependency order
+info: Target dependency graph (2 targets)
+info: Target 'AllExcludingTests' in project 'Aggregate'
+info: ➜ Explicit dependency on target 'qbench-product' in project 'qbench'
+info: Target 'qbench-product' in project 'qbench' (no dependencies)
+Building for production...
+Planning build
+Compute target dependency graph
+Gather provisioning inputs
+Planning complete
+Discovering version info for clang
+Discovering version info for swiftc
+Discovering version info for ld
+[Planning deferred tasks]
+Build description signature: 81f00c7eb21e3199a700c8b757df8447
+Build description path: /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/XCBuildData/81f00c7eb21e3199a700c8b757df8447.xcbuilddata
+Create build description
+Create build directory $(DERIVED_DATA_DIR)/ModuleCache.noindex
+    cd /Users/owner/dev/monocle/bench
+    builtin-create-build-directory /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/ModuleCache.noindex
+
+Create build directory $(OBJROOT)
+    cd /Users/owner/dev/monocle/bench
+    builtin-create-build-directory /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex
+
+Create build directory $(DERIVED_DATA_DIR)/CompilationCache.noindex
+    cd /Users/owner/dev/monocle/bench
+    builtin-create-build-directory /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/CompilationCache.noindex
+
+Create build directory $(DERIVED_DATA_DIR)/PCH
+    cd /Users/owner/dev/monocle/bench
+    builtin-create-build-directory /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/PCH
+
+Create build directory $(DERIVED_DATA_DIR)/SDKExplicitPrecompiledModules
+    cd /Users/owner/dev/monocle/bench
+    builtin-create-build-directory /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/SDKExplicitPrecompiledModules
+
+Create build directory $(TARGET_BUILD_DIR)
+    cd /Users/owner/dev/monocle/bench
+    builtin-create-build-directory /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products
+
+Create build directory $(OBJROOT)/SwiftExplicitPrecompiledModules
+    cd /Users/owner/dev/monocle/bench
+    builtin-create-build-directory /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/SwiftExplicitPrecompiledModules
+
+Create build directory $(OBJROOT)/ExplicitPrecompiledModules
+    cd /Users/owner/dev/monocle/bench
+    builtin-create-build-directory /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/ExplicitPrecompiledModules
+
+Create build directory $(OBJROOT)/EagerLinkingTBDs/Release
+    cd /Users/owner/dev/monocle/bench
+    builtin-create-build-directory /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/EagerLinkingTBDs/Release
+
+Create build directory $(TARGET_BUILD_DIR)/Release
+    cd /Users/owner/dev/monocle/bench
+    builtin-create-build-directory /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release
+
+Create build directory $(TARGET_BUILD_DIR)/Release/PackageFrameworks
+    cd /Users/owner/dev/monocle/bench
+    builtin-create-build-directory /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release/PackageFrameworks
+
+Write qbench.LinkFileList (arm64)
+    cd /Users/owner/dev/monocle/bench/swift
+    write-file /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench.LinkFileList
+
+Write qbench_const_extract_protocols.json (arm64)
+    cd /Users/owner/dev/monocle/bench/swift
+    write-file /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench_const_extract_protocols.json
+
+Write qbench.SwiftFileList (arm64)
+    cd /Users/owner/dev/monocle/bench/swift
+    write-file /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench.SwiftFileList
+
+Write qbench-OutputFileMap.json (arm64)
+    cd /Users/owner/dev/monocle/bench/swift
+    write-file /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench-OutputFileMap.json
+
+Build stat cache for /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.0.sdk
+    cd /Users/owner/dev/monocle/bench
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.0.sdk -o /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/SDKStatCaches.noindex/macosx27.0-26A425-a0facfad118c1a7a18f0aad9463f65497231f6df4def33e022ae2eb8f782df1a.sdkstatcache
+
+[16 / 21]
+Planning Swift module qbench (arm64)
+    cd /Users/owner/dev/monocle/bench
+    builtin-SwiftDriver -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name qbench -O -whole-module-optimization @/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench.SwiftFileList -DSWIFT_PACKAGE -DXcode -Xfrontend -target-cpu -Xfrontend apple-m4 -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.0.sdk -target arm64-apple-macos26.0 -g -module-cache-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/ModuleCache.noindex -Xfrontend -serialize-debugging-options -swift-version 6 -I /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib -F /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release -F /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks -c -num-threads 16 -Xcc -ivfsstatcache -Xcc /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/SDKStatCaches.noindex/macosx27.0-26A425-a0facfad118c1a7a18f0aad9463f65497231f6df4def33e022ae2eb8f782df1a.sdkstatcache -output-file-map /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench-OutputFileMap.json -save-temps -color-diagnostics -explicit-module-build -module-cache-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/ModuleCache.noindex -sdk-module-cache-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -package-name swift -emit-const-values -const-gather-protocols-list /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench_const_extract_protocols.json -Xcc -I/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release/include -Xcc -I/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/DerivedSources-normal/arm64 -Xcc -I/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/DerivedSources/arm64 -Xcc -I/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/DerivedSources -Xcc -DSWIFT_PACKAGE -working-directory /Users/owner/dev/monocle/bench -no-emit-module-separately-wmo
+
+[17 / 22] qbench-product
+Compile qbench (arm64)
+    cd /Users/owner/dev/monocle/bench
+    builtin-Swift-Compilation -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name qbench -O -whole-module-optimization @/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench.SwiftFileList -DSWIFT_PACKAGE -DXcode -Xfrontend -target-cpu -Xfrontend apple-m4 -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.0.sdk -target arm64-apple-macos26.0 -g -module-cache-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/ModuleCache.noindex -Xfrontend -serialize-debugging-options -swift-version 6 -I /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib -F /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release -F /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks -c -num-threads 16 -Xcc -ivfsstatcache -Xcc /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/SDKStatCaches.noindex/macosx27.0-26A425-a0facfad118c1a7a18f0aad9463f65497231f6df4def33e022ae2eb8f782df1a.sdkstatcache -output-file-map /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench-OutputFileMap.json -save-temps -color-diagnostics -explicit-module-build -module-cache-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/ModuleCache.noindex -sdk-module-cache-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -package-name swift -emit-const-values -const-gather-protocols-list /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench_const_extract_protocols.json -Xcc -I/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release/include -Xcc -I/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/DerivedSources-normal/arm64 -Xcc -I/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/DerivedSources/arm64 -Xcc -I/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/DerivedSources -Xcc -DSWIFT_PACKAGE -working-directory /Users/owner/dev/monocle/bench -no-emit-module-separately-wmo
+
+Compiling Clang module _SwiftConcurrencyShims
+Compiling Clang module _Builtin_stdbool
+Compiling Clang module _Builtin_stdarg
+Compiling Clang module _Builtin_stddef
+Compiling Clang module ptrauth
+Compiling Clang module ptrcheck
+Compiling Clang module _Builtin_float
+Compiling Clang module _AvailabilityInternal
+Compiling Clang module SwiftShims
+Compiling Clang module _DarwinFoundation1
+[28 / 57]
+Compiling Clang module _Builtin_limits
+Compiling Clang module _DarwinFoundation2
+Compiling Clang module _Builtin_stdint
+Compiling Clang module sys_types
+Compiling Clang module string_h
+Compiling Clang module libDER
+[35 / 57]
+Compiling Clang module _DarwinFoundation3
+Compiling Clang module _Builtin_inttypes
+Compiling Clang module Darwin
+[37 / 57]
+Compiling Clang module launch
+Compiling Clang module libkern
+Compiling Clang module MachO
+Compiling Clang module ObjectiveC
+[41 / 57]
+Compiling Clang module os_object
+Compiling Clang module os_workgroup
+Compiling Clang module Dispatch
+[44 / 57]
+Compiling Clang module XPC
+Compiling Clang module CoreFoundation
+Compiling Clang module CFNetwork
+[49 / 57]
+Compiling Clang module Security
+Compiling Clang module IOKit
+Compiling Clang module DiskArbitration
+[50 / 57]
+Compiling Clang module CoreServices
+[51 / 57]
+Compiling Clang module Foundation
+[52 / 57]
+Compile
+    cd /Users/owner/dev/monocle/bench
+    
+
+Compiling CoreSafe.swift, CoreUnsafe.swift, main.swift
+[53 / 57] qbench-product
+Discovering Swift tasks after 'Compiling CoreSafe.swift, CoreUnsafe.swift, main.swift'
+Unblock downstream dependents of qbench (arm64)
+    cd /Users/owner/dev/monocle/bench
+    builtin-Swift-Compilation-Requirements -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name qbench -O -whole-module-optimization @/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench.SwiftFileList -DSWIFT_PACKAGE -DXcode -Xfrontend -target-cpu -Xfrontend apple-m4 -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.0.sdk -target arm64-apple-macos26.0 -g -module-cache-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/ModuleCache.noindex -Xfrontend -serialize-debugging-options -swift-version 6 -I /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib -F /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release -F /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks -c -num-threads 16 -Xcc -ivfsstatcache -Xcc /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/SDKStatCaches.noindex/macosx27.0-26A425-a0facfad118c1a7a18f0aad9463f65497231f6df4def33e022ae2eb8f782df1a.sdkstatcache -output-file-map /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench-OutputFileMap.json -save-temps -color-diagnostics -explicit-module-build -module-cache-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/ModuleCache.noindex -sdk-module-cache-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -package-name swift -emit-const-values -const-gather-protocols-list /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench_const_extract_protocols.json -Xcc -I/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release/include -Xcc -I/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/DerivedSources-normal/arm64 -Xcc -I/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/DerivedSources/arm64 -Xcc -I/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/DerivedSources -Xcc -DSWIFT_PACKAGE -working-directory /Users/owner/dev/monocle/bench -no-emit-module-separately-wmo
+
+Link qbench (arm64)
+    cd /Users/owner/dev/monocle/bench/swift
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -Xlinker -reproducible -target arm64-apple-macos26.0 -emit-executable -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.0.sdk -Xlinker -no_warn_duplicate_libraries -L/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/EagerLinkingTBDs/Release -L/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release -L/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib -F/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/EagerLinkingTBDs/Release -F/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release -Fsystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks @/Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench.LinkFileList -Xlinker -dead_strip -Xlinker -object_path_lto -Xlinker /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench_lto.o -Xlinker -dependency_info -Xlinker /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench_dependency_info.dat -link-objc-runtime -L/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/macosx -L/usr/lib/swift -Xlinker -add_ast_path -Xlinker /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/qbench.build/Release/qbench-p.build/Objects-normal/arm64/qbench.swiftmodule -Xfrontend -target-cpu -Xfrontend apple-m4 -o /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release/qbench
+
+[55 / 57] qbench-product
+Generate qbench.dSYM for qbench
+    cd /Users/owner/dev/monocle/bench/swift
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/dsymutil /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release/qbench -o /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release/qbench.dSYM
+
+Register execution policy exception for qbench
+    cd /Users/owner/dev/monocle/bench/swift
+    builtin-RegisterExecutionPolicyException /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Products/Release/qbench
+
+Prune stale explicit modules at /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/SDKExplicitPrecompiledModules
+Prune stale explicit modules at /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/SwiftExplicitPrecompiledModules
+Prune stale explicit modules at /Users/owner/dev/monocle/bench/verify/swift-build-m4/out/Intermediates.noindex/ExplicitPrecompiledModules
+Build complete! (4.65 sec)

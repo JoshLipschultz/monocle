@@ -1,0 +1,16 @@
+.DS_Store
+# build output
+.build/
+.build-*/
+**/target/
+**/build/
+*.xcuserstate
+DerivedData/
+# benchmark corpora and results: real.bin holds real file names from this Mac
+bench/data/
+bench/verify/rust-target-*/
+bench/verify/swift-build-*/
+# local source archives and review scratch
+archive/
+proto/review-*/
+proto/results/

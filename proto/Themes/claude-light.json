@@ -1,0 +1,13 @@
+{
+  "name": "Claude Light",
+  "appearance": "light",
+  "window": { "background": "#FAF9F5FF", "borderColor": "#14141314", "borderWidth": 1, "cornerRadius": 16, "width": 700, "paddingH": 10, "paddingV": 10 },
+  "search": { "background": "#F0EEE6FF", "text": "#141413FF", "placeholder": "#6B6A64FF", "selection": "#D9775755", "caret": "#A8502EFF", "font": "Georgia", "fontSize": 28, "cornerRadius": 8, "paddingH": 12, "paddingV": 8, "spacing": 8 },
+  "row": {
+    "height": 52, "cornerRadius": 8, "paddingH": 8, "iconSize": 40, "iconPadding": 10, "textSpacing": 1,
+    "selectedBackground": "#D77554FF", "iconPlaceholder": "#14141317",
+    "title": { "font": "System", "size": 18, "color": "#141413FF", "selectedColor": "#141413FF" },
+    "subtitle": { "font": "System", "size": 12, "color": "#6B6A64FF", "selectedColor": "#141413E0" },
+    "shortcut": { "font": "System", "size": 14, "color": "#A8502EFF", "selectedColor": "#141413FF" }
+  }
+}

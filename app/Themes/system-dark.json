@@ -1,0 +1,15 @@
+{
+  "name": "System Dark",
+  "appearance": "dark",
+  "material": "popover",
+  "window": { "background": "#1C1C1E33", "borderColor": "system:separatorColor", "borderWidth": 1, "cornerRadius": 18, "width": 700, "paddingH": 10, "paddingV": 10 },
+  "search": { "background": "#FFFFFF14", "text": "system:labelColor", "placeholder": "#FFFFFF99", "selection": "system:selectedTextBackgroundColor", "caret": "system:controlAccentColor", "font": "System", "fontSize": 26, "cornerRadius": 8, "paddingH": 12, "paddingV": 8, "spacing": 8 },
+  "row": {
+    "height": 50, "cornerRadius": 8, "paddingH": 8, "iconSize": 38, "iconPadding": 10, "textSpacing": 1,
+    "selectedBackground": "system:selectedContentBackgroundColor", "iconPlaceholder": "#FFFFFF1F",
+    "title": { "font": "System", "size": 17, "color": "system:labelColor", "selectedColor": "system:alternateSelectedControlTextColor" },
+    "subtitle": { "font": "System", "size": 12, "color": "system:secondaryLabelColor", "selectedColor": "system:alternateSelectedControlTextColor" },
+    "shortcut": { "font": "System", "size": 13, "color": "system:secondaryLabelColor", "selectedColor": "system:alternateSelectedControlTextColor" }
+  },
+  "list": { "indicatorColor": "system:tertiaryLabelColor", "indicatorWidth": 3 }
+}

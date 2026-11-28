@@ -1,0 +1,342 @@
+## NOISE pass2/pass1 on med_us (|ratio-1|, per query x variant cell) and on min_us
+swift-safe   real      cells= 76  med: median 4.7% p90 12.1% max 33.1% (geomean ratio 1.007)   min: median 3.3% p90 15.0% max 33.2%
+swift-safe   synth500k cells= 76  med: median 4.4% p90 9.0% max 20.5% (geomean ratio 1.042)   min: median 2.8% p90 7.6% max 13.1%
+swift-unsafe real      cells= 76  med: median 2.5% p90 11.5% max 21.5% (geomean ratio 1.030)   min: median 0.6% p90 5.6% max 21.3%
+swift-unsafe synth500k cells= 76  med: median 4.0% p90 11.7% max 15.8% (geomean ratio 1.054)   min: median 1.7% p90 4.1% max 10.0%
+rust-safe    real      cells= 76  med: median 3.2% p90 11.9% max 30.3% (geomean ratio 1.026)   min: median 0.5% p90 4.4% max 13.1%
+rust-safe    synth500k cells= 76  med: median 2.8% p90 9.3% max 16.0% (geomean ratio 1.037)   min: median 1.4% p90 3.4% max 7.0%
+rust-unsafe  real      cells= 76  med: median 4.4% p90 11.5% max 17.2% (geomean ratio 1.041)   min: median 0.6% p90 3.7% max 16.2%
+rust-unsafe  synth500k cells= 76  med: median 1.8% p90 14.2% max 16.3% (geomean ratio 1.044)   min: median 0.8% p90 4.2% max 15.6%
+rust-nucleo  real      cells= 19  med: median 7.7% p90 12.5% max 15.5% (geomean ratio 1.081)   min: median 3.0% p90 7.1% max 7.8%
+rust-nucleo  synth500k cells= 19  med: median 3.1% p90 4.8% max 5.6% (geomean ratio 1.027)   min: median 2.1% p90 4.4% max 4.6%
+
+## TABLE (lower of pass1/pass2 med_us per query), median across queries in class, microseconds
+| corpus | variant | letters | swift-safe | swift-unsafe | rust-safe | rust-unsafe |
+|---|---|---|---|---|---|---|
+| real | best+mask | 1 | 460 | 405 | 356 | 318 |
+| real | best+mask | 2 | 417 | 336 | 345 | 343 |
+| real | best+mask | 3+ | 143 | 113 | 128 | 127 |
+| real | best | 1 | 582 | 526 | 478 | 452 |
+| real | best | 2 | 774 | 611 | 685 | 708 |
+| real | best | 3+ | 606 | 505 | 599 | 612 |
+| real | greedy+mask | 1 | 218 | 177 | 197 | 166 |
+| real | greedy+mask | 2 | 198 | 151 | 177 | 166 |
+| real | greedy+mask | 3+ | 94 | 67 | 76 | 72 |
+| real | greedy | 1 | 355 | 329 | 346 | 348 |
+| real | greedy | 2 | 523 | 434 | 512 | 529 |
+| real | greedy | 3+ | 547 | 490 | 571 | 594 |
+| real | nucleo (extra, different scoring) | 1 | - | - | rust-nucleo 637 | - |
+| real | nucleo (extra, different scoring) | 2 | - | - | rust-nucleo 1137 | - |
+| real | nucleo (extra, different scoring) | 3+ | - | - | rust-nucleo 542 | - |
+| synth500k | best+mask | 1 | 5952 | 5661 | 6981 | 6425 |
+| synth500k | best+mask | 2 | 10373 | 8627 | 10653 | 9867 |
+| synth500k | best+mask | 3+ | 4194 | 3436 | 4261 | 4056 |
+| synth500k | best | 1 | 6904 | 6610 | 7121 | 6988 |
+| synth500k | best | 2 | 12048 | 10215 | 12840 | 12028 |
+| synth500k | best | 3+ | 9802 | 8504 | 10256 | 9799 |
+| synth500k | greedy+mask | 1 | 3361 | 3063 | 3366 | 3195 |
+| synth500k | greedy+mask | 2 | 4572 | 4134 | 4460 | 4258 |
+| synth500k | greedy+mask | 3+ | 2404 | 2193 | 2300 | 2237 |
+| synth500k | greedy | 1 | 3964 | 3822 | 4076 | 3847 |
+| synth500k | greedy | 2 | 6179 | 5589 | 6180 | 6074 |
+| synth500k | greedy | 3+ | 7630 | 6978 | 7776 | 7512 |
+| synth500k | nucleo (extra, different scoring) | 1 | - | - | rust-nucleo 12259 | - |
+| synth500k | nucleo (extra, different scoring) | 2 | - | - | rust-nucleo 24750 | - |
+| synth500k | nucleo (extra, different scoring) | 3+ | - | - | rust-nucleo 15426 | - |
+
+## TABLE (pass1 med_us), median across queries in class, microseconds
+| corpus | variant | letters | swift-safe | swift-unsafe | rust-safe | rust-unsafe |
+|---|---|---|---|---|---|---|
+| real | best+mask | 1 | 478 | 405 | 356 | 318 |
+| real | best+mask | 2 | 417 | 336 | 345 | 343 |
+| real | best+mask | 3+ | 143 | 113 | 129 | 128 |
+| real | best | 1 | 613 | 526 | 517 | 452 |
+| real | best | 2 | 778 | 611 | 685 | 708 |
+| real | best | 3+ | 620 | 505 | 599 | 612 |
+| real | greedy+mask | 1 | 218 | 188 | 197 | 166 |
+| real | greedy+mask | 2 | 198 | 151 | 177 | 166 |
+| real | greedy+mask | 3+ | 94 | 70 | 78 | 73 |
+| real | greedy | 1 | 355 | 329 | 346 | 348 |
+| real | greedy | 2 | 545 | 440 | 512 | 529 |
+| real | greedy | 3+ | 588 | 490 | 571 | 595 |
+| real | nucleo (extra, different scoring) | 1 | - | - | rust-nucleo 637 | - |
+| real | nucleo (extra, different scoring) | 2 | - | - | rust-nucleo 1137 | - |
+| real | nucleo (extra, different scoring) | 3+ | - | - | rust-nucleo 542 | - |
+| synth500k | best+mask | 1 | 6007 | 5661 | 6981 | 6425 |
+| synth500k | best+mask | 2 | 10373 | 8627 | 10653 | 9898 |
+| synth500k | best+mask | 3+ | 4194 | 3436 | 4261 | 4061 |
+| synth500k | best | 1 | 6904 | 6610 | 7121 | 6988 |
+| synth500k | best | 2 | 12048 | 10215 | 12840 | 12029 |
+| synth500k | best | 3+ | 9802 | 8504 | 10256 | 9799 |
+| synth500k | greedy+mask | 1 | 3361 | 3063 | 3366 | 3195 |
+| synth500k | greedy+mask | 2 | 4572 | 4134 | 4460 | 4258 |
+| synth500k | greedy+mask | 3+ | 2404 | 2193 | 2300 | 2237 |
+| synth500k | greedy | 1 | 4149 | 3822 | 4076 | 3847 |
+| synth500k | greedy | 2 | 6179 | 5589 | 6180 | 6074 |
+| synth500k | greedy | 3+ | 7700 | 6978 | 7776 | 7516 |
+| synth500k | nucleo (extra, different scoring) | 1 | - | - | rust-nucleo 12580 | - |
+| synth500k | nucleo (extra, different scoring) | 2 | - | - | rust-nucleo 24750 | - |
+| synth500k | nucleo (extra, different scoring) | 3+ | - | - | rust-nucleo 15426 | - |
+
+## TABLE (pass2 med_us), median across queries in class, microseconds
+| corpus | variant | letters | swift-safe | swift-unsafe | rust-safe | rust-unsafe |
+|---|---|---|---|---|---|---|
+| real | best+mask | 1 | 460 | 429 | 377 | 336 |
+| real | best+mask | 2 | 433 | 340 | 373 | 344 |
+| real | best+mask | 3+ | 152 | 121 | 134 | 129 |
+| real | best | 1 | 587 | 543 | 478 | 465 |
+| real | best | 2 | 782 | 628 | 724 | 729 |
+| real | best | 3+ | 618 | 518 | 601 | 676 |
+| real | greedy+mask | 1 | 220 | 178 | 198 | 187 |
+| real | greedy+mask | 2 | 211 | 155 | 190 | 179 |
+| real | greedy+mask | 3+ | 97 | 68 | 80 | 72 |
+| real | greedy | 1 | 379 | 330 | 358 | 390 |
+| real | greedy | 2 | 537 | 439 | 518 | 562 |
+| real | greedy | 3+ | 547 | 498 | 582 | 604 |
+| real | nucleo (extra, different scoring) | 1 | - | - | rust-nucleo 687 | - |
+| real | nucleo (extra, different scoring) | 2 | - | - | rust-nucleo 1248 | - |
+| real | nucleo (extra, different scoring) | 3+ | - | - | rust-nucleo 579 | - |
+| synth500k | best+mask | 1 | 6230 | 6208 | 7702 | 6450 |
+| synth500k | best+mask | 2 | 10768 | 9388 | 11053 | 9910 |
+| synth500k | best+mask | 3+ | 4395 | 3680 | 4376 | 4077 |
+| synth500k | best | 1 | 7418 | 7324 | 7521 | 7090 |
+| synth500k | best | 2 | 12192 | 10607 | 13266 | 12142 |
+| synth500k | best | 3+ | 10365 | 8963 | 10342 | 10077 |
+| synth500k | greedy+mask | 1 | 3432 | 3325 | 3394 | 3229 |
+| synth500k | greedy+mask | 2 | 4627 | 4261 | 4508 | 4703 |
+| synth500k | greedy+mask | 3+ | 2631 | 2354 | 2541 | 2524 |
+| synth500k | greedy | 1 | 3964 | 4101 | 4104 | 4395 |
+| synth500k | greedy | 2 | 6468 | 5886 | 6348 | 6580 |
+| synth500k | greedy | 3+ | 7967 | 7261 | 8219 | 7576 |
+| synth500k | nucleo (extra, different scoring) | 1 | - | - | rust-nucleo 12342 | - |
+| synth500k | nucleo (extra, different scoring) | 2 | - | - | rust-nucleo 25638 | - |
+| synth500k | nucleo (extra, different scoring) | 3+ | - | - | rust-nucleo 15869 | - |
+
+## WORST QUERY per impl/corpus (by lower-of-two median; med and p99 from the same pass)
+real      best+mask swift-safe   worst=re      matches=14105  med=660 p99=987 (other pass med=711 p99=1278)
+real      best+mask swift-unsafe worst=re      matches=14105  med=511 p99=685 (other pass med=524 p99=585)
+real      best+mask rust-safe    worst=re      matches=14105  med=644 p99=779 (other pass med=654 p99=709)
+real      best+mask rust-unsafe  worst=re      matches=14105  med=601 p99=679 (other pass med=616 p99=682)
+real      best      swift-safe   worst=re      matches=14105  med=933 p99=1352 (other pass med=956 p99=1410)
+real      best      swift-unsafe worst=re      matches=14105  med=740 p99=956 (other pass med=755 p99=838)
+real      best      rust-safe    worst=re      matches=14105  med=903 p99=1192 (other pass med=918 p99=1115)
+real      best      rust-unsafe  worst=re      matches=14105  med=903 p99=1015 (other pass med=925 p99=1059)
+synth500k best+mask swift-safe   worst=re      matches=246589 med=14609 p99=16257 (other pass med=15287 p99=16467)
+synth500k best+mask swift-unsafe worst=re      matches=246589 med=12256 p99=13268 (other pass med=13235 p99=16793)
+synth500k best+mask rust-safe    worst=re      matches=246589 med=15057 p99=16593 (other pass med=16422 p99=17276)
+synth500k best+mask rust-unsafe  worst=re      matches=246589 med=13495 p99=14866 (other pass med=13549 p99=14582)
+synth500k best      swift-safe   worst=re      matches=246589 med=15623 p99=16458 (other pass med=16033 p99=18925)
+synth500k best      swift-unsafe worst=re      matches=246589 med=13120 p99=14380 (other pass med=13622 p99=14331)
+synth500k best      rust-safe    worst=rep     matches=126591 med=17007 p99=18121 (other pass med=17470 p99=19085)
+synth500k best      rust-unsafe  worst=rep     matches=126591 med=15612 p99=16376 (other pass med=15715 p99=16842)
+
+## BUDGET: number of queries (of 19) whose median / p99 exceed 1000 and 2000 us (worse of two passes for p99, lower for med)
+real      best+mask   swift-safe   med>1ms  0  med>2ms  0 | p99(worse)>1ms  2 >2ms  1 | p99(better)>1ms  0 >2ms  0 | max med 660 max p99(worse) 2038
+real      best+mask   swift-unsafe med>1ms  0  med>2ms  0 | p99(worse)>1ms  0 >2ms  0 | p99(better)>1ms  0 >2ms  0 | max med 511 max p99(worse) 685
+real      best+mask   rust-safe    med>1ms  0  med>2ms  0 | p99(worse)>1ms  0 >2ms  0 | p99(better)>1ms  0 >2ms  0 | max med 644 max p99(worse) 779
+real      best+mask   rust-unsafe  med>1ms  0  med>2ms  0 | p99(worse)>1ms  0 >2ms  0 | p99(better)>1ms  0 >2ms  0 | max med 601 max p99(worse) 682
+real      best        swift-safe   med>1ms  0  med>2ms  0 | p99(worse)>1ms  3 >2ms  0 | p99(better)>1ms  1 >2ms  0 | max med 933 max p99(worse) 1410
+real      best        swift-unsafe med>1ms  0  med>2ms  0 | p99(worse)>1ms  0 >2ms  0 | p99(better)>1ms  0 >2ms  0 | max med 740 max p99(worse) 956
+real      best        rust-safe    med>1ms  0  med>2ms  0 | p99(worse)>1ms  2 >2ms  0 | p99(better)>1ms  1 >2ms  0 | max med 903 max p99(worse) 1192
+real      best        rust-unsafe  med>1ms  0  med>2ms  0 | p99(worse)>1ms  3 >2ms  0 | p99(better)>1ms  1 >2ms  0 | max med 903 max p99(worse) 1091
+real      greedy+mask swift-safe   med>1ms  0  med>2ms  0 | p99(worse)>1ms  0 >2ms  0 | p99(better)>1ms  0 >2ms  0 | max med 282 max p99(worse) 688
+real      greedy+mask swift-unsafe med>1ms  0  med>2ms  0 | p99(worse)>1ms  0 >2ms  0 | p99(better)>1ms  0 >2ms  0 | max med 224 max p99(worse) 641
+real      greedy+mask rust-safe    med>1ms  0  med>2ms  0 | p99(worse)>1ms  0 >2ms  0 | p99(better)>1ms  0 >2ms  0 | max med 257 max p99(worse) 600
+real      greedy+mask rust-unsafe  med>1ms  0  med>2ms  0 | p99(worse)>1ms  0 >2ms  0 | p99(better)>1ms  0 >2ms  0 | max med 230 max p99(worse) 544
+real      greedy      swift-safe   med>1ms  0  med>2ms  0 | p99(worse)>1ms  0 >2ms  0 | p99(better)>1ms  0 >2ms  0 | max med 617 max p99(worse) 832
+real      greedy      swift-unsafe med>1ms  0  med>2ms  0 | p99(worse)>1ms  0 >2ms  0 | p99(better)>1ms  0 >2ms  0 | max med 528 max p99(worse) 633
+real      greedy      rust-safe    med>1ms  0  med>2ms  0 | p99(worse)>1ms  0 >2ms  0 | p99(better)>1ms  0 >2ms  0 | max med 646 max p99(worse) 852
+real      greedy      rust-unsafe  med>1ms  0  med>2ms  0 | p99(worse)>1ms  0 >2ms  0 | p99(better)>1ms  0 >2ms  0 | max med 662 max p99(worse) 927
+synth500k best+mask   swift-safe   med>1ms 19  med>2ms 18 | p99(worse)>1ms 19 >2ms 18 | p99(better)>1ms 19 >2ms 18 | max med 14609 max p99(worse) 19684
+synth500k best+mask   swift-unsafe med>1ms 19  med>2ms 17 | p99(worse)>1ms 19 >2ms 17 | p99(better)>1ms 19 >2ms 17 | max med 12256 max p99(worse) 16793
+synth500k best+mask   rust-safe    med>1ms 19  med>2ms 17 | p99(worse)>1ms 19 >2ms 18 | p99(better)>1ms 19 >2ms 17 | max med 15057 max p99(worse) 17276
+synth500k best+mask   rust-unsafe  med>1ms 19  med>2ms 17 | p99(worse)>1ms 19 >2ms 17 | p99(better)>1ms 19 >2ms 17 | max med 13495 max p99(worse) 14866
+synth500k best        swift-safe   med>1ms 19  med>2ms 19 | p99(worse)>1ms 19 >2ms 19 | p99(better)>1ms 19 >2ms 19 | max med 15623 max p99(worse) 18925
+synth500k best        swift-unsafe med>1ms 19  med>2ms 19 | p99(worse)>1ms 19 >2ms 19 | p99(better)>1ms 19 >2ms 19 | max med 13120 max p99(worse) 14380
+synth500k best        rust-safe    med>1ms 19  med>2ms 19 | p99(worse)>1ms 19 >2ms 19 | p99(better)>1ms 19 >2ms 19 | max med 17007 max p99(worse) 19085
+synth500k best        rust-unsafe  med>1ms 19  med>2ms 19 | p99(worse)>1ms 19 >2ms 19 | p99(better)>1ms 19 >2ms 19 | max med 15612 max p99(worse) 16962
+synth500k greedy+mask swift-safe   med>1ms 18  med>2ms 15 | p99(worse)>1ms 19 >2ms 16 | p99(better)>1ms 18 >2ms 15 | max med 5354 max p99(worse) 6176
+synth500k greedy+mask swift-unsafe med>1ms 18  med>2ms 14 | p99(worse)>1ms 19 >2ms 17 | p99(better)>1ms 18 >2ms 15 | max med 5032 max p99(worse) 5812
+synth500k greedy+mask rust-safe    med>1ms 18  med>2ms 15 | p99(worse)>1ms 19 >2ms 17 | p99(better)>1ms 18 >2ms 16 | max med 5264 max p99(worse) 6394
+synth500k greedy+mask rust-unsafe  med>1ms 18  med>2ms 15 | p99(worse)>1ms 19 >2ms 17 | p99(better)>1ms 18 >2ms 15 | max med 5090 max p99(worse) 10160
+synth500k greedy      swift-safe   med>1ms 19  med>2ms 19 | p99(worse)>1ms 19 >2ms 19 | p99(better)>1ms 19 >2ms 19 | max med 8568 max p99(worse) 11006
+synth500k greedy      swift-unsafe med>1ms 19  med>2ms 19 | p99(worse)>1ms 19 >2ms 19 | p99(better)>1ms 19 >2ms 19 | max med 7775 max p99(worse) 19083
+synth500k greedy      rust-safe    med>1ms 19  med>2ms 19 | p99(worse)>1ms 19 >2ms 19 | p99(better)>1ms 19 >2ms 19 | max med 9236 max p99(worse) 13979
+synth500k greedy      rust-unsafe  med>1ms 19  med>2ms 19 | p99(worse)>1ms 19 >2ms 19 | p99(better)>1ms 19 >2ms 19 | max med 8410 max p99(worse) 9560
+
+## RATIOS (per-query ratio of lower-of-two med_us; median [min..max] over queries in class)
+swift-safe   / rust-safe    real      best+mask   1: 1.17 [1.16..1.29]  2: 1.09 [1.02..1.30]  3+: 1.11 [0.96..1.25]  all: 1.14 [0.96..1.30]
+swift-safe   / rust-safe    real      best        1: 1.21 [1.17..1.24]  2: 1.07 [0.99..1.16]  3+: 1.00 [0.96..1.05]  all: 1.01 [0.96..1.24]
+swift-safe   / rust-safe    real      greedy+mask 1: 1.10 [1.04..1.20]  2: 1.10 [1.06..1.14]  3+: 1.11 [1.01..1.49]  all: 1.10 [1.01..1.49]
+swift-safe   / rust-safe    real      greedy      1: 1.03 [0.98..1.07]  2: 0.99 [0.94..1.06]  3+: 0.95 [0.93..0.99]  all: 0.96 [0.93..1.07]
+swift-safe   / rust-safe    synth500k best+mask   1: 0.96 [0.85..0.97]  2: 0.97 [0.92..1.03]  3+: 0.97 [0.76..1.04]  all: 0.97 [0.76..1.04]
+swift-safe   / rust-safe    synth500k best        1: 1.05 [0.92..1.05]  2: 0.97 [0.91..0.97]  3+: 0.98 [0.82..1.14]  all: 0.97 [0.82..1.14]
+swift-safe   / rust-safe    synth500k greedy+mask 1: 1.00 [1.00..1.04]  2: 1.01 [1.00..1.03]  3+: 1.02 [1.00..1.07]  all: 1.02 [1.00..1.07]
+swift-safe   / rust-safe    synth500k greedy      1: 0.99 [0.97..1.06]  2: 0.99 [0.95..1.05]  3+: 0.97 [0.88..1.01]  all: 0.97 [0.88..1.06]
+swift-unsafe / rust-unsafe  real      best+mask   1: 1.27 [1.23..1.31]  2: 0.91 [0.85..1.09]  3+: 0.88 [0.81..1.05]  all: 0.90 [0.81..1.31]
+swift-unsafe / rust-unsafe  real      best        1: 1.14 [1.13..1.19]  2: 0.85 [0.82..0.90]  3+: 0.81 [0.80..0.87]  all: 0.84 [0.80..1.19]
+swift-unsafe / rust-unsafe  real      greedy+mask 1: 0.97 [0.94..1.07]  2: 0.88 [0.83..0.94]  3+: 0.93 [0.85..1.03]  all: 0.94 [0.83..1.07]
+swift-unsafe / rust-unsafe  real      greedy      1: 0.97 [0.90..0.97]  2: 0.84 [0.81..0.88]  3+: 0.81 [0.80..0.88]  all: 0.84 [0.80..0.97]
+swift-unsafe / rust-unsafe  synth500k best+mask   1: 1.01 [0.86..1.03]  2: 0.90 [0.83..0.91]  3+: 0.85 [0.66..0.97]  all: 0.87 [0.66..1.03]
+swift-unsafe / rust-unsafe  synth500k best        1: 1.01 [0.88..1.05]  2: 0.89 [0.82..0.91]  3+: 0.87 [0.73..0.94]  all: 0.88 [0.73..1.05]
+swift-unsafe / rust-unsafe  synth500k greedy+mask 1: 0.96 [0.96..0.99]  2: 0.97 [0.96..0.97]  3+: 0.98 [0.95..1.02]  all: 0.97 [0.95..1.02]
+swift-unsafe / rust-unsafe  synth500k greedy      1: 0.99 [0.98..1.00]  2: 0.92 [0.92..0.93]  3+: 0.93 [0.92..0.95]  all: 0.93 [0.92..1.00]
+swift-safe   / swift-unsafe real      best+mask   1: 1.07 [1.02..1.14]  2: 1.24 [1.19..1.29]  3+: 1.27 [1.07..1.39]  all: 1.21 [1.02..1.39]
+swift-safe   / swift-unsafe real      best        1: 1.14 [1.06..1.14]  2: 1.26 [1.18..1.27]  3+: 1.20 [1.11..1.32]  all: 1.20 [1.06..1.32]
+swift-safe   / swift-unsafe real      greedy+mask 1: 1.26 [1.15..1.40]  2: 1.33 [1.27..1.40]  3+: 1.32 [1.09..1.64]  all: 1.33 [1.09..1.64]
+swift-safe   / swift-unsafe real      greedy      1: 1.08 [1.03..1.12]  2: 1.16 [1.08..1.25]  3+: 1.13 [1.01..1.22]  all: 1.12 [1.01..1.25]
+swift-safe   / swift-unsafe synth500k best+mask   1: 1.05 [1.04..1.07]  2: 1.19 [1.17..1.23]  3+: 1.20 [1.10..1.24]  all: 1.19 [1.04..1.24]
+swift-safe   / swift-unsafe synth500k best        1: 1.05 [1.04..1.06]  2: 1.18 [1.14..1.19]  3+: 1.18 [1.12..1.22]  all: 1.18 [1.04..1.22]
+swift-safe   / swift-unsafe synth500k greedy+mask 1: 1.09 [1.08..1.14]  2: 1.10 [1.09..1.12]  3+: 1.09 [1.03..1.15]  all: 1.09 [1.03..1.15]
+swift-safe   / swift-unsafe synth500k greedy      1: 1.05 [1.04..1.12]  2: 1.10 [1.05..1.15]  3+: 1.09 [1.03..1.12]  all: 1.08 [1.03..1.15]
+rust-safe    / rust-unsafe  real      best+mask   1: 1.13 [1.12..1.15]  2: 1.04 [1.00..1.07]  3+: 1.01 [0.82..1.10]  all: 1.02 [0.82..1.15]
+rust-safe    / rust-unsafe  real      best        1: 1.07 [1.04..1.08]  2: 0.99 [0.96..1.03]  3+: 0.98 [0.95..1.00]  all: 0.98 [0.95..1.08]
+rust-safe    / rust-unsafe  real      greedy+mask 1: 1.11 [1.09..1.19]  2: 1.07 [1.04..1.11]  3+: 1.05 [0.98..1.25]  all: 1.06 [0.98..1.25]
+rust-safe    / rust-unsafe  real      greedy      1: 1.02 [0.95..1.03]  2: 0.98 [0.95..1.01]  3+: 0.97 [0.95..0.99]  all: 0.98 [0.95..1.03]
+rust-safe    / rust-unsafe  synth500k best+mask   1: 1.09 [1.08..1.11]  2: 1.09 [1.08..1.12]  3+: 1.06 [1.02..1.09]  all: 1.08 [1.02..1.12]
+rust-safe    / rust-unsafe  synth500k best        1: 1.02 [1.01..1.05]  2: 1.07 [1.06..1.09]  3+: 1.04 [1.00..1.09]  all: 1.05 [1.00..1.09]
+rust-safe    / rust-unsafe  synth500k greedy+mask 1: 1.05 [1.05..1.07]  2: 1.06 [1.03..1.06]  3+: 1.03 [1.01..1.08]  all: 1.04 [1.01..1.08]
+rust-safe    / rust-unsafe  synth500k greedy      1: 1.06 [1.03..1.06]  2: 1.02 [1.01..1.03]  3+: 1.03 [1.02..1.11]  all: 1.03 [1.01..1.11]
+
+## best / greedy and nomask / mask (same impl)
+swift-safe   real      best+mask/greedy+mask 1: 1.83 [1.78..2.25]  2: 2.31 [1.84..2.48]  3+: 1.21 [0.94..2.11]
+swift-safe   real      best/greedy           1: 1.64 [1.63..1.65]  2: 1.48 [1.47..1.74]  3+: 1.10 [1.01..1.38]
+swift-safe   real      best/best+mask        1: 1.22 [1.20..1.50]  2: 1.85 [1.41..1.93]  3+: 4.13 [2.31..15.15]
+swift-safe   real      greedy/greedy+mask    1: 1.63 [1.35..1.66]  2: 2.61 [1.92..3.21]  3+: 5.97 [3.34..14.56]
+swift-safe   synth500k best+mask/greedy+mask 1: 1.87 [1.71..2.22]  2: 2.45 [2.15..2.97]  3+: 1.83 [1.11..2.48]
+swift-safe   synth500k best/greedy           1: 1.65 [1.57..2.14]  2: 1.91 [1.81..2.74]  3+: 1.28 [1.06..2.05]
+swift-safe   synth500k best/best+mask        1: 1.10 [1.06..1.16]  2: 1.13 [1.07..1.25]  3+: 2.34 [1.20..4.60]
+swift-safe   synth500k greedy/greedy+mask    1: 1.14 [1.10..1.38]  2: 1.41 [1.16..1.58]  3+: 3.20 [1.46..5.86]
+swift-unsafe real      best+mask/greedy+mask 1: 2.28 [2.15..2.45]  2: 2.54 [1.93..2.63]  3+: 1.37 [1.03..2.14]
+swift-unsafe real      best/greedy           1: 1.60 [1.55..1.61]  2: 1.39 [1.27..1.72]  3+: 1.04 [1.00..1.28]
+swift-unsafe real      best/best+mask        1: 1.30 [1.13..1.34]  2: 1.82 [1.45..1.95]  3+: 4.37 [2.30..17.91]
+swift-unsafe real      greedy/greedy+mask    1: 1.86 [1.51..2.12]  2: 3.05 [2.15..3.67]  3+: 6.91 [3.69..18.50]
+swift-unsafe synth500k best+mask/greedy+mask 1: 1.92 [1.81..2.31]  2: 2.23 [1.99..2.76]  3+: 1.72 [1.11..2.18]
+swift-unsafe synth500k best/greedy           1: 1.68 [1.61..2.14]  2: 1.81 [1.75..2.44]  3+: 1.19 [1.02..1.81]
+swift-unsafe synth500k best/best+mask        1: 1.11 [1.05..1.17]  2: 1.17 [1.07..1.26]  3+: 2.44 [1.16..4.32]
+swift-unsafe synth500k greedy/greedy+mask    1: 1.25 [1.14..1.33]  2: 1.35 [1.21..1.64]  3+: 3.26 [1.40..6.54]
+rust-safe    real      best+mask/greedy+mask 1: 1.81 [1.72..1.85]  2: 2.23 [1.77..2.54]  3+: 1.31 [1.04..2.10]
+rust-safe    real      best/greedy           1: 1.38 [1.36..1.43]  2: 1.37 [1.29..1.74]  3+: 1.06 [0.98..1.30]
+rust-safe    real      best/best+mask        1: 1.34 [1.16..1.40]  2: 1.95 [1.40..2.13]  3+: 4.70 [2.39..18.95]
+rust-safe    real      greedy/greedy+mask    1: 1.75 [1.39..1.91]  2: 2.96 [2.05..3.43]  3+: 7.07 [3.85..20.40]
+rust-safe    synth500k best+mask/greedy+mask 1: 2.07 [1.92..2.30]  2: 2.55 [2.30..3.08]  3+: 1.99 [1.11..2.91]
+rust-safe    synth500k best/greedy           1: 1.75 [1.58..2.02]  2: 2.02 [1.96..2.69]  3+: 1.29 [0.95..2.18]
+rust-safe    synth500k best/best+mask        1: 1.02 [0.97..1.08]  2: 1.17 [1.07..1.26]  3+: 2.34 [1.18..4.22]
+rust-safe    synth500k greedy/greedy+mask    1: 1.21 [1.11..1.31]  2: 1.39 [1.22..1.67]  3+: 3.52 [1.49..6.43]
+rust-unsafe  real      best+mask/greedy+mask 1: 1.76 [1.70..1.92]  2: 2.26 [1.91..2.63]  3+: 1.38 [1.04..2.17]
+rust-unsafe  real      best/greedy           1: 1.31 [1.24..1.38]  2: 1.34 [1.31..1.71]  3+: 1.04 [0.99..1.29]
+rust-unsafe  real      best/best+mask        1: 1.39 [1.23..1.55]  2: 2.02 [1.50..2.20]  3+: 4.81 [2.53..19.97]
+rust-unsafe  real      greedy/greedy+mask    1: 2.05 [1.51..2.21]  2: 3.14 [2.31..3.81]  3+: 7.63 [4.27..21.03]
+rust-unsafe  synth500k best+mask/greedy+mask 1: 2.01 [1.89..2.17]  2: 2.48 [2.20..2.94]  3+: 1.92 [1.12..2.90]
+rust-unsafe  synth500k best/greedy           1: 1.82 [1.63..2.05]  2: 1.92 [1.86..2.54]  3+: 1.26 [1.03..2.08]
+rust-unsafe  synth500k best/best+mask        1: 1.09 [1.03..1.16]  2: 1.18 [1.09..1.27]  3+: 2.40 [1.18..4.26]
+rust-unsafe  synth500k greedy/greedy+mask    1: 1.20 [1.10..1.35]  2: 1.43 [1.26..1.71]  3+: 3.44 [1.48..6.55]
+
+## RUST default CPU (apple-m1) / native (apple-m4): per-cell ratio of med_us (default pass vs lower-of-two native)
+rust-safe    real      best+mask   vs low: median 1.060 [0.99..1.39]   vs pass1: median 1.057
+rust-safe    real      best        vs low: median 1.009 [0.98..1.13]   vs pass1: median 1.004
+rust-safe    real      greedy+mask vs low: median 1.037 [0.81..1.17]   vs pass1: median 1.031
+rust-safe    real      greedy      vs low: median 0.998 [0.97..1.04]   vs pass1: median 0.996
+rust-safe    synth500k best+mask   vs low: median 1.028 [0.99..1.12]   vs pass1: median 1.028
+rust-safe    synth500k best        vs low: median 0.998 [0.98..1.07]   vs pass1: median 0.998
+rust-safe    synth500k greedy+mask vs low: median 1.012 [0.97..1.02]   vs pass1: median 1.012
+rust-safe    synth500k greedy      vs low: median 0.992 [0.94..1.02]   vs pass1: median 0.992
+rust-unsafe  real      best+mask   vs low: median 1.013 [0.95..1.10]   vs pass1: median 1.013
+rust-unsafe  real      best        vs low: median 1.002 [0.97..1.11]   vs pass1: median 1.002
+rust-unsafe  real      greedy+mask vs low: median 1.147 [0.99..1.26]   vs pass1: median 1.147
+rust-unsafe  real      greedy      vs low: median 1.103 [1.00..1.13]   vs pass1: median 1.089
+rust-unsafe  synth500k best+mask   vs low: median 1.010 [0.99..1.09]   vs pass1: median 1.010
+rust-unsafe  synth500k best        vs low: median 1.016 [0.99..1.14]   vs pass1: median 1.016
+rust-unsafe  synth500k greedy+mask vs low: median 1.123 [1.03..1.18]   vs pass1: median 1.123
+rust-unsafe  synth500k greedy      vs low: median 1.001 [0.99..1.10]   vs pass1: median 1.001
+
+## MIN-BASED cross-check: per-query ratio of min(min_us over both passes); median [min..max] per class
+swift-safe   / rust-safe    real      best+mask   1: 1.10 [1.08..1.11]  2: 1.01 [0.97..1.22]  3+: 1.09 [0.95..1.15]
+swift-safe   / rust-safe    real      best        1: 1.15 [1.12..1.15]  2: 1.03 [1.00..1.12]  3+: 0.98 [0.93..1.03]
+swift-safe   / rust-safe    real      greedy+mask 1: 0.98 [0.97..1.00]  2: 1.03 [0.98..1.07]  3+: 1.04 [0.91..1.42]
+swift-safe   / rust-safe    real      greedy      1: 0.94 [0.92..0.94]  2: 0.95 [0.93..0.97]  3+: 0.94 [0.91..0.96]
+swift-safe   / rust-safe    synth500k best+mask   1: 0.97 [0.82..0.98]  2: 0.96 [0.93..0.99]  3+: 0.96 [0.75..1.03]
+swift-safe   / rust-safe    synth500k best        1: 1.02 [0.87..1.05]  2: 0.96 [0.87..0.97]  3+: 0.97 [0.83..1.03]
+swift-safe   / rust-safe    synth500k greedy+mask 1: 0.99 [0.99..1.00]  2: 1.00 [0.99..1.00]  3+: 1.02 [0.99..1.06]
+swift-safe   / rust-safe    synth500k greedy      1: 0.96 [0.95..0.97]  2: 0.96 [0.94..1.01]  3+: 0.96 [0.95..0.99]
+swift-unsafe / rust-unsafe  real      best+mask   1: 1.34 [1.24..1.38]  2: 0.92 [0.85..1.11]  3+: 0.89 [0.80..1.00]
+swift-unsafe / rust-unsafe  real      best        1: 1.11 [1.10..1.15]  2: 0.85 [0.82..0.89]  3+: 0.82 [0.78..0.86]
+swift-unsafe / rust-unsafe  real      greedy+mask 1: 0.97 [0.95..1.07]  2: 0.91 [0.86..0.94]  3+: 0.95 [0.90..1.03]
+swift-unsafe / rust-unsafe  real      greedy      1: 0.96 [0.94..0.96]  2: 0.84 [0.81..0.88]  3+: 0.81 [0.79..0.89]
+swift-unsafe / rust-unsafe  synth500k best+mask   1: 1.02 [0.86..1.04]  2: 0.90 [0.84..0.92]  3+: 0.85 [0.67..0.97]
+swift-unsafe / rust-unsafe  synth500k best        1: 0.99 [0.88..1.02]  2: 0.89 [0.85..0.91]  3+: 0.87 [0.74..0.94]
+swift-unsafe / rust-unsafe  synth500k greedy+mask 1: 0.97 [0.97..0.99]  2: 0.96 [0.96..0.97]  3+: 0.97 [0.96..0.99]
+swift-unsafe / rust-unsafe  synth500k greedy      1: 0.99 [0.98..1.00]  2: 0.92 [0.92..0.93]  3+: 0.92 [0.92..0.95]
+swift-safe   / swift-unsafe real      best+mask   1: 0.99 [0.95..1.00]  2: 1.17 [1.13..1.20]  3+: 1.18 [1.05..1.30]
+swift-safe   / swift-unsafe real      best        1: 1.03 [1.02..1.04]  2: 1.19 [1.16..1.20]  3+: 1.15 [1.09..1.23]
+swift-safe   / swift-unsafe real      greedy+mask 1: 1.11 [1.02..1.13]  2: 1.30 [1.12..1.31]  3+: 1.19 [1.05..1.59]
+swift-safe   / swift-unsafe real      greedy      1: 1.01 [0.95..1.02]  2: 1.09 [1.06..1.12]  3+: 1.10 [0.99..1.15]
+swift-safe   / swift-unsafe synth500k best+mask   1: 1.03 [1.03..1.06]  2: 1.18 [1.16..1.20]  3+: 1.17 [1.09..1.22]
+swift-safe   / swift-unsafe synth500k best        1: 1.02 [1.01..1.06]  2: 1.15 [1.12..1.18]  3+: 1.15 [1.10..1.19]
+swift-safe   / swift-unsafe synth500k greedy+mask 1: 1.07 [1.07..1.08]  2: 1.09 [1.06..1.10]  3+: 1.09 [1.05..1.16]
+swift-safe   / swift-unsafe synth500k greedy      1: 1.01 [1.01..1.03]  2: 1.06 [1.05..1.12]  3+: 1.06 [1.03..1.10]
+rust-safe    / rust-unsafe  real      best+mask   1: 1.18 [1.13..1.23]  2: 1.05 [1.03..1.08]  3+: 1.00 [0.82..1.10]
+rust-safe    / rust-unsafe  real      best        1: 1.02 [1.00..1.03]  2: 0.96 [0.95..1.00]  3+: 0.98 [0.95..1.00]
+rust-safe    / rust-unsafe  real      greedy+mask 1: 1.11 [1.09..1.11]  2: 1.12 [1.04..1.15]  3+: 1.06 [1.01..1.38]
+rust-safe    / rust-unsafe  real      greedy      1: 1.02 [0.99..1.02]  2: 0.97 [0.95..0.98]  3+: 0.96 [0.94..0.98]
+rust-safe    / rust-unsafe  synth500k best+mask   1: 1.10 [1.08..1.10]  2: 1.09 [1.08..1.13]  3+: 1.07 [1.03..1.10]
+rust-safe    / rust-unsafe  synth500k best        1: 1.02 [0.99..1.04]  2: 1.08 [1.05..1.10]  3+: 1.03 [1.00..1.07]
+rust-safe    / rust-unsafe  synth500k greedy+mask 1: 1.06 [1.05..1.07]  2: 1.05 [1.03..1.06]  3+: 1.04 [1.02..1.08]
+rust-safe    / rust-unsafe  synth500k greedy      1: 1.05 [1.03..1.06]  2: 1.02 [1.02..1.03]  3+: 1.03 [1.00..1.04]
+
+## p99 > 1000us on real, per pass
+pass1 ('rust-safe', 'real', 'best', 're') min=848 med=903 p99=1192
+pass1 ('rust-safe', 'real', 'best', 'rep') min=768 med=875 p99=1081
+pass1 ('rust-unsafe', 'real', 'best', 're') min=870 med=903 p99=1015
+pass1 ('swift-safe', 'real', 'best', 'do') min=744 med=797 p99=1277
+pass1 ('swift-safe', 'real', 'best', 're') min=851 med=933 p99=1352
+pass1 ('swift-safe', 'real', 'best+mask', 's') min=344 med=389 p99=2038
+pass2 ('rust-safe', 'real', 'best', 're') min=880 med=918 p99=1115
+pass2 ('rust-unsafe', 'real', 'best', 'photo') min=606 med=682 p99=1091
+pass2 ('rust-unsafe', 'real', 'best', 're') min=879 med=925 p99=1059
+pass2 ('rust-unsafe', 'real', 'best', 'readme') min=658 med=722 p99=1067
+pass2 ('swift-safe', 'real', 'best', 'ps') min=698 med=776 p99=1049
+pass2 ('swift-safe', 'real', 'best', 're') min=846 med=956 p99=1410
+pass2 ('swift-safe', 'real', 'best+mask', 're') min=596 med=711 p99=1278
+
+## real, every query: lower-of-two med_us for best+mask per impl, with matches
+e        matches=27754  swift-safe=460  swift-unsafe=405  rust-safe=356  rust-unsafe=318   | best: 559  526  478  443
+a        matches=38834  swift-safe=517  swift-unsafe=482  rust-safe=442  rust-unsafe=391   | best: 619  545  512  480
+s        matches=34115  swift-safe=389  swift-unsafe=381  rust-safe=336  rust-unsafe=291   | best: 582  511  469  452
+re       matches=14105  swift-safe=660  swift-unsafe=511  rust-safe=644  rust-unsafe=601   | best: 933  740  903  903
+ps       matches=6655   swift-safe=420  swift-unsafe=327  rust-safe=367  rust-unsafe=367   | best: 758  595  690  716
+do       matches=14274  swift-safe=415  swift-unsafe=345  rust-safe=319  rust-unsafe=318   | best: 789  627  680  699
+in       matches=10216  swift-safe=336  swift-unsafe=282  rust-safe=323  rust-unsafe=302   | best: 649  550  653  634
+rep      matches=3401   swift-safe=363  swift-unsafe=277  rust-safe=334  rust-unsafe=316   | best: 841  637  800  799
+inv      matches=572    swift-safe=64  swift-unsafe=46  rust-safe=52  rust-unsafe=53   | best: 503  445  519  531
+img      matches=1787   swift-safe=144  swift-unsafe=107  rust-safe=133  rust-unsafe=121   | best: 575  478  549  560
+doc      matches=1583   swift-safe=190  swift-unsafe=149  rust-safe=173  rust-unsafe=171   | best: 607  482  581  595
+repo     matches=698    swift-safe=114  swift-unsafe=95  rust-safe=96  rust-unsafe=95   | best: 665  537  666  671
+photo    matches=96     swift-safe=49  swift-unsafe=43  rust-safe=46  rust-unsafe=47   | best: 573  504  568  582
+screen   matches=279    swift-safe=154  swift-unsafe=136  rust-safe=160  rust-unsafe=151   | best: 628  519  637  653
+invoice  matches=13     swift-safe=32  swift-unsafe=24  rust-safe=26  rust-unsafe=26   | best: 487  437  487  511
+readme   matches=130    swift-safe=153  swift-unsafe=144  rust-safe=139  rust-unsafe=137   | best: 642  543  670  673
+dcmt     matches=500    swift-safe=161  swift-unsafe=119  rust-safe=136  rust-unsafe=134   | best: 615  506  624  629
+qtp      matches=1272   swift-safe=142  swift-unsafe=122  rust-safe=124  rust-unsafe=150   | best: 569  494  564  576
+scrnsht  matches=172    swift-safe=106  swift-unsafe=85  rust-safe=96  rust-unsafe=96   | best: 604  505  617  631
+
+## synth500k, every query: lower-of-two med_us for best+mask per impl, with matches
+e        matches=411280 swift-safe=7455  swift-unsafe=7150  rust-safe=7757  rust-unsafe=6968   | greedy+mask: 3361  3089  3368  3204
+a        matches=285904 swift-safe=5933  swift-unsafe=5661  rust-safe=6106  rust-unsafe=5628   | greedy+mask: 3174  2948  3175  2972
+s        matches=352535 swift-safe=5952  swift-unsafe=5557  rust-safe=6981  rust-unsafe=6425   | greedy+mask: 3484  3063  3366  3195
+re       matches=246589 swift-safe=14609  swift-unsafe=12256  rust-safe=15057  rust-unsafe=13495   | greedy+mask: 4916  4435  4883  4588
+ps       matches=162917 swift-safe=10452  swift-unsafe=8896  rust-safe=10880  rust-unsafe=10055   | greedy+mask: 4863  4461  4730  4575
+do       matches=172401 swift-safe=10295  swift-unsafe=8358  rust-safe=9984  rust-unsafe=9163   | greedy+mask: 4280  3834  4189  3941
+in       matches=177538 swift-safe=9580  swift-unsafe=8026  rust-safe=10427  rust-unsafe=9679   | greedy+mask: 3846  3526  3851  3668
+rep      matches=126591 swift-safe=12931  swift-unsafe=10969  rust-safe=14411  rust-unsafe=13186   | greedy+mask: 5204  5032  5224  5090
+inv      matches=38640  swift-safe=4298  swift-unsafe=3498  rust-safe=4491  rust-unsafe=4245   | greedy+mask: 2073  1955  2068  2005
+img      matches=30842  swift-safe=3557  swift-unsafe=2952  rust-safe=3647  rust-unsafe=3466   | greedy+mask: 1910  1654  1777  1734
+doc      matches=107504 swift-safe=8697  swift-unsafe=7114  rust-safe=9698  rust-unsafe=8924   | greedy+mask: 3745  3433  3740  3585
+repo     matches=70038  swift-safe=11667  swift-unsafe=9738  rust-safe=12499  rust-unsafe=11693   | greedy+mask: 5354  5007  5264  5089
+photo    matches=22934  swift-safe=6042  swift-unsafe=4860  rust-safe=6212  rust-unsafe=5737   | greedy+mask: 3343  3042  3212  3118
+screen   matches=51316  swift-safe=7145  swift-unsafe=5903  rust-safe=9348  rust-unsafe=8908   | greedy+mask: 3213  2932  3212  3067
+invoice  matches=1560   swift-safe=2002  swift-unsafe=1821  rust-safe=1919  rust-unsafe=1881   | greedy+mask: 1800  1646  1735  1683
+readme   matches=11023  swift-safe=4089  swift-unsafe=3375  rust-safe=4032  rust-unsafe=3868   | greedy+mask: 2523  2311  2445  2337
+dcmt     matches=13113  swift-safe=3489  swift-unsafe=2932  rust-safe=3452  rust-unsafe=3232   | greedy+mask: 2286  2076  2155  2137
+qtp      matches=10551  swift-safe=1477  swift-unsafe=1292  rust-safe=1450  rust-unsafe=1406   | greedy+mask: 898  780  885  819
+scrnsht  matches=4764   swift-safe=2427  swift-unsafe=2061  rust-safe=2474  rust-unsafe=2312   | greedy+mask: 1709  1615  1622  1580

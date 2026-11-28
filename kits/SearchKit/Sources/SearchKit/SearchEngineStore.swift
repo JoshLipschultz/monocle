@@ -9,12 +9,24 @@ public protocol SearchStorage: Sendable {
     func load() throws -> Data?
     func save(_ data: Data) throws
     /// Called with bytes that could not be understood, before they are
-    /// overwritten, so the user's file is not silently lost.
+    /// overwritten, so the user's file is not silently lost. Must keep the
+    /// bytes somewhere or throw; when it throws the store refuses edits
+    /// rather than overwrite them.
     func preserveUnreadable(_ data: Data) throws
 }
 
+public enum SearchStorageError: Error, Equatable, Sendable {
+    /// The storage has no way to keep bytes aside.
+    case preserveNotImplemented
+}
+
 extension SearchStorage {
-    public func preserveUnreadable(_ data: Data) throws {}
+    /// A storage that implements only `load` and `save` cannot keep anything,
+    /// and says so: the store then blocks edits instead of overwriting bytes
+    /// it could not read.
+    public func preserveUnreadable(_ data: Data) throws {
+        throw SearchStorageError.preserveNotImplemented
+    }
 }
 
 /// Stores `search-engines.json` in the directory it is given. Writes are
@@ -88,6 +100,14 @@ public enum SearchStoreError: Error, Equatable, Sendable {
 /// Edits validate, persist, then commit; a failed save leaves the table as it
 /// was. Reading `table` is a brief lock and a copy of an immutable snapshot:
 /// take it when the table changes, not per keystroke.
+///
+/// Every edit first re-reads the storage (one extra `load()`; edits are rare).
+/// If the bytes are not the ones this store last read or wrote (another store
+/// on the same storage, or a hand edit of the file), that newer state is
+/// adopted first and the edit is applied on top of it, so the other writer's
+/// changes are kept. `reloadIfChanged()` does the same without an edit. This
+/// is check-then-write, not a lock: two processes saving in the same instant
+/// can still lose one write.
 public final class SearchEngineStore: Sendable {
     /// What went wrong reading the stored file.
     ///
@@ -100,8 +120,9 @@ public final class SearchEngineStore: Sendable {
     ///   decoded and were left out; the original bytes are preserved the
     ///   same way.
     ///
-    /// If `preserveUnreadable` itself fails, edits are refused as for
-    /// `unreadable` (see `isEditingBlocked`).
+    /// If `preserveUnreadable` itself fails (including a storage that does
+    /// not implement it), edits are refused as for `unreadable` (see
+    /// `isEditingBlocked`).
     public enum LoadIssue: Error, Equatable, Sendable {
         case unreadable(String)
         case corrupt(String)
@@ -165,8 +186,14 @@ public final class SearchEngineStore: Sendable {
     public let defaults: [SearchEngine]
     public let defaultFallbackIDs: [String]
     public let reservedKeywords: Set<String>
-    public let loadIssue: LoadIssue?
+    /// The problem met the last time the stored bytes were read: at init, or
+    /// later when an edit or `reloadIfChanged()` found the storage changed.
+    public var loadIssue: LoadIssue? { issue.withLock { $0 } }
 
+    private let issue: Mutex<LoadIssue?>
+    /// The bytes last read from or written to the storage (nil: nothing
+    /// stored). Only touched while holding `editing`.
+    private let seen: Mutex<Data?>
     private let storage: any SearchStorage
     private let state: Mutex<State>
     /// Serialises edits (validate + save + commit) without holding `state`
@@ -189,8 +216,10 @@ public final class SearchEngineStore: Sendable {
         var user = UserState()
         var issue: LoadIssue?
         var blocked = false
+        var seen: Data?
         do {
             if let data = try storage.load() {
+                seen = data
                 do {
                     let decoded = try Self.decode(data)
                     user = decoded.user
@@ -206,7 +235,8 @@ public final class SearchEngineStore: Sendable {
             issue = .unreadable(String(describing: error))
             blocked = true
         }
-        self.loadIssue = issue
+        self.issue = Mutex(issue)
+        self.seen = Mutex(seen)
         self.blocked = Mutex(blocked)
         self.state = Mutex(State(
             user: user,
@@ -242,9 +272,59 @@ public final class SearchEngineStore: Sendable {
     public func overwriteUnreadableStorage() throws {
         try editing.withLock { _ in
             let user = state.withLock { $0.user }
-            try storage.save(Self.encode(user))
+            let data = try Self.encode(user)
+            try storage.save(data)
+            seen.withLock { $0 = data }
             blocked.withLock { $0 = false }
         }
+    }
+
+    /// Re-reads the storage and, if it no longer holds the bytes this store
+    /// last read or wrote, adopts what is there (see the type's notes).
+    /// Returns true when the table changed. Call it when the app has reason
+    /// to think the file was edited (for example when Settings opens); every
+    /// edit does it anyway.
+    @discardableResult
+    public func reloadIfChanged() throws -> Bool {
+        try editing.withLock { _ in
+            if blocked.withLock({ $0 }) { throw SearchStoreError.storageNotLoaded }
+            return try adoptForeignChanges()
+        }
+    }
+
+    /// Must be called holding `editing`. Throws, changing nothing, when the
+    /// storage cannot be read, or holds bytes that are not usable and cannot
+    /// be kept aside: in both cases saving now would destroy them.
+    private func adoptForeignChanges() throws -> Bool {
+        let onDisk = try storage.load()
+        if onDisk == seen.withLock({ $0 }) { return false }
+        guard let onDisk else {
+            // The file was removed. Nothing to lose: keep the table in memory;
+            // the next save writes it again.
+            seen.withLock { $0 = nil }
+            return false
+        }
+        var adopted: UserState?
+        var problem: LoadIssue?
+        do {
+            let decoded = try Self.decode(onDisk)
+            adopted = decoded.user
+            if decoded.skipped > 0 { problem = .skippedRows(decoded.skipped) }
+        } catch {
+            problem = error
+        }
+        if problem != nil {
+            // As at init: unusable bytes are kept aside before anything can
+            // overwrite them. Corrupt or newer-version bytes are not adopted;
+            // the table in memory stays and the next save replaces them.
+            do { try storage.preserveUnreadable(onDisk) } catch { throw SearchStoreError.storageNotLoaded }
+        }
+        issue.withLock { $0 = problem }
+        seen.withLock { $0 = onDisk }
+        guard let adopted, adopted != state.withLock({ $0.user }) else { return false }
+        let table = Self.resolve(defaults: defaults, user: adopted, defaultFallbackIDs: defaultFallbackIDs)
+        state.withLock { $0 = State(user: adopted, table: table) }
+        return true
     }
 
     /// Problems that would stop `add`/`update` accepting this engine (an id
@@ -325,10 +405,13 @@ public final class SearchEngineStore: Sendable {
     /// default fallback list. User-added engines are kept unless
     /// `removingCustom` is true; a kept engine holds on to its keyword, so a
     /// restored default with the same keyword shows up in
-    /// `table.inactiveEngineIDs` until one of them is changed.
+    /// `table.inactiveEngineIDs` until one of them is changed. A user-added
+    /// engine that has the *id* of a shipped default stands in for that
+    /// default, so it is dropped like any other edit of one.
     public func restoreDefaults(removingCustom: Bool = false) throws {
         try edit { user, _ in
             user.overrides.removeAll { o in self.defaults.contains { $0.id == o.id } }
+            user.custom.removeAll { c in self.defaults.contains { $0.id == c.id } }
             user.removedDefaultIDs = []
             user.fallbackIDs = nil
             if removingCustom {
@@ -338,11 +421,13 @@ public final class SearchEngineStore: Sendable {
         }
     }
 
-    /// Restores one shipped default (edited or removed) to its shipped values.
+    /// Restores one shipped default (edited, removed, or replaced by a
+    /// user-added engine with the same id) to its shipped values.
     public func restoreDefault(id: String) throws {
         try edit { user, _ in
             guard self.isDefault(id: id) else { throw SearchStoreError.unknownEngine(id) }
             user.overrides.removeAll { $0.id == id }
+            user.custom.removeAll { $0.id == id }
             user.removedDefaultIDs.removeAll { $0 == id }
         }
     }
@@ -362,11 +447,16 @@ public final class SearchEngineStore: Sendable {
     private func edit<R>(_ body: (inout UserState, SearchTable) throws -> R) throws -> R {
         try editing.withLock { _ in
             if blocked.withLock({ $0 }) { throw SearchStoreError.storageNotLoaded }
+            // Changes written by someone else since the last read or save
+            // come first; the edit is then validated and applied on top.
+            _ = try adoptForeignChanges()
             let current = state.withLock { $0 }
             var user = current.user
             let result = try body(&user, current.table)
             if user != current.user {
-                try storage.save(Self.encode(user))
+                let data = try Self.encode(user)
+                try storage.save(data)
+                seen.withLock { $0 = data }
                 let table = Self.resolve(defaults: defaults, user: user, defaultFallbackIDs: defaultFallbackIDs)
                 state.withLock { $0 = State(user: user, table: table) }
             }

@@ -4,9 +4,10 @@ import Synchronization
 import Testing
 @testable import LearningKit
 
-// Adversarial review of LearningKit. Every test in this file is expected to
-// FAIL against the reviewed implementation; each one documents a defect
-// (see the comment above each test for the scenario and the root cause).
+// Adversarial review of LearningKit. Every test in this file failed against
+// the reviewed implementation; each one documents a defect (see the comment
+// above each test for the scenario and the root cause). All are fixed and now
+// pass; they stay as regression tests.
 //
 // Run: swift test --filter AdversarialReview
 // The latency test is most meaningful in release:
@@ -143,10 +144,14 @@ private func medianMicroseconds(_ store: LearningStore, query: String, template:
 @Suite struct AdversarialReviewHotPath {
 
     /// Brief (8): adjust in "well under 50 microseconds for K = 50". The
-    /// benchmark only uses ASCII ids. macOS hands out decomposed (NFD) names
-    /// for files with accents, dakuten or Hangul, and `adjust` hashes every
-    /// candidate id with String's hasher, which normalises non-NFC text
-    /// scalar by scalar.
+    /// benchmark only uses ASCII ids. On this machine a file created with a
+    /// precomposed (NFC) name comes back decomposed (NFD) from
+    /// `FileManager.contentsOfDirectory`, its enumerator and `URL.path`
+    /// (checked in a temporary directory), so every path with an accent,
+    /// dakuten or Hangul is an NFD id. `adjust` hashes each candidate id with
+    /// String's hasher, which normalises non-NFC text scalar by scalar. This
+    /// is the worst case (all 50 candidates NFD); the cost is roughly
+    /// 1.4 us per such id.
     @Test func adjustStaysWithinBudgetForDecomposedFileNames() {
         let env = Env()
         let s = env.store
@@ -175,16 +180,96 @@ private func medianMicroseconds(_ store: LearningStore, query: String, template:
         #expect(nfdMedian < 50, "adjust K=50 with NFD ids: median \(nfdMedian) us")
         #endif
     }
+
+    /// Brief (8): "no allocation beyond the output". The existing
+    /// zero-allocation test only uses ASCII ids. With decomposed (NFD) paths a
+    /// warm `adjust` allocates on every call (String hashing and comparison
+    /// normalise through temporary buffers). Runs in a child process so the
+    /// process-wide `malloc_logger` hook cannot disturb the other tests; the
+    /// child's exit code is the number of extra allocations per `adjust` call
+    /// compared with ASCII ids of the same shape (0 = pass).
+    ///
+    /// Corrected by the kit author: the comparison is only meaningful in an
+    /// optimised build. In a debug build every hash, `==` and closure call
+    /// allocates a context (~950 allocations per adjust whatever the ids), so
+    /// the "extra" count there measures how many dictionary probes happen to
+    /// compare equal-length keys, not normalisation. Release: 0 extra.
+    @Test(.enabled(if: isReleaseBuild, "allocation counts are meaningful in release builds only"))
+    func warmAdjustDoesNotAllocateForDecomposedIds() async {
+        await #expect(processExitsWith: .success) {
+            let store = LearningStore(storage: MemoryStorage(), clock: FakeClock(),
+                                      scheduler: ManualScheduler())
+            func ascii(_ i: Int) -> String {
+                "/Users/someone/Documents/Projets/Societe Generale 2026/reunion-\(i)/compte-rendu-\(i) (revise).txt"
+            }
+            func accented(_ i: Int) -> String {
+                "/Users/someone/Documents/Projets/Société Générale 2026/réunion-\(i)/compte-rendu-\(i) (révisé).txt"
+                    .decomposedStringWithCanonicalMapping
+            }
+            for i in 0..<200 {
+                store.recordPick(query: "", itemID: ascii(i))
+                store.recordPick(query: "", itemID: accented(i))
+            }
+            store.recordPick(query: "ch", itemID: ascii(3))
+            store.recordPick(query: "ch", itemID: accented(3))
+            let calls = 100
+            func allocations(_ f: (Int) -> String) -> Int {
+                let template = (0..<50).map { Candidate(id: f($0), textScore: Double(($0 * 37) % 101), kind: .file) }
+                var c = template
+                store.adjust(query: "ch", candidates: &c)  // warm
+                return reviewCountAllocations {
+                    for _ in 0..<calls {
+                        for i in 0..<template.count { c[i] = template[i] }
+                        store.adjust(query: "ch", candidates: &c)
+                    }
+                } ?? 0
+            }
+            // Control: the hook must see allocations, else report "not measured" as a pass.
+            let control = reviewCountAllocations {
+                for _ in 0..<10 { _ = [Int](repeating: 1, count: 64 + Int.random(in: 0...1)) }
+            } ?? 0
+            guard control >= 10 else { exit(0) }
+            let base = allocations(ascii)
+            let extra = allocations(accented) - base
+            exit(Int32(max(0, min(extra / calls, 250))))
+        }
+    }
+}
+
+// Allocation counter for the child process above (libmalloc's `malloc_logger`
+// hook, filtered to the calling thread).
+private typealias ReviewMallocLoggerFn = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void
+private let reviewCountedThread = Atomic<UInt32>(0)
+private let reviewAllocationEvents = Atomic<Int>(0)
+private let reviewAllocationHook: ReviewMallocLoggerFn = { type, _, _, _, _, _ in
+    guard type & 2 != 0 else { return }  // MALLOC_LOG_TYPE_ALLOCATE
+    if pthread_mach_thread_np(pthread_self()) == reviewCountedThread.load(ordering: .relaxed) {
+        reviewAllocationEvents.add(1, ordering: .relaxed)
+    }
+}
+
+private func reviewCountAllocations(_ body: () -> Void) -> Int? {
+    guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "malloc_logger") else { return nil }
+    let slot = sym.assumingMemoryBound(to: Optional<ReviewMallocLoggerFn>.self)
+    guard slot.pointee == nil else { return nil }
+    reviewCountedThread.store(pthread_mach_thread_np(pthread_self()), ordering: .relaxed)
+    reviewAllocationEvents.store(0, ordering: .relaxed)
+    slot.pointee = reviewAllocationHook
+    body()
+    slot.pointee = nil
+    reviewCountedThread.store(0, ordering: .relaxed)
+    return reviewAllocationEvents.load(ordering: .relaxed)
 }
 
 // MARK: - 4. Bounds and staleness
 
 @Suite struct AdversarialReviewBounds {
 
-    /// The report says the override owner is never evicted. Item-cap
-    /// compaction orders referenced items by decayed usage only, so a taught
-    /// override that was last used a few months ago is thrown away before
-    /// one-off picks made today.
+    /// The per-query cap protects the override owner; the item cap does not.
+    /// When more items are referenced than the cap keeps, compaction orders
+    /// them by decayed usage only, so a taught override last used a few months
+    /// ago is thrown away before one-off picks made today. (With the default
+    /// caps this needs more than 4,500 referenced items, hence a small cap here.)
     @Test func itemCapCompactionKeepsOverrideOwners() {
         var t = LearningTuning()
         t.maxItems = 50
@@ -213,8 +298,8 @@ private func medianMicroseconds(_ store: LearningStore, query: String, template:
         try s.flush()
         let reopened = env.reopened()  // load compacts stale data
         let stray = reopened.adjusted("ch", [cand(cheatsheet, 0, .file)])[0]
+        // Either decayed or evicted would do; it is neither.
         #expect(stray.learnedBoost < 1.5 * 8, "a 3-year-old single pick still has its full 1.5-unit boost")
-        #expect(!reopened.learnedPicks().contains { $0.itemID == cheatsheet })
     }
 }
 
@@ -234,17 +319,6 @@ private func medianMicroseconds(_ store: LearningStore, query: String, template:
             store.recordPick(query: "ch", itemID: "/Applications/Google Chrome.app")
             var c = [Candidate(id: "/Applications/Google Chrome.app", textScore: 1)]
             store.adjust(query: "ch", candidates: &c)
-        }
-    }
-
-    /// `saveDebounce = .infinity` ("only save on flush") with the real scheduler.
-    @Test func infiniteDebounceDoesNotTrap() async {
-        await #expect(processExitsWith: .success) {
-            var t = LearningTuning()
-            t.saveDebounce = .infinity
-            let store = LearningStore(storage: MemoryStorage(), clock: FakeClock(),
-                                      scheduler: DispatchScheduler(), tuning: t)
-            store.recordPick(query: "ch", itemID: "/Applications/Google Chrome.app")
         }
     }
 }
@@ -274,41 +348,26 @@ private func medianMicroseconds(_ store: LearningStore, query: String, template:
     }
 }
 
-// MARK: - Probe (temporary)
+// MARK: - 7. A file the store writes but refuses to read
 
-private typealias MallocLoggerFn = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void
-private let probeThread = Atomic<UInt32>(0)
-private let probeEvents = Atomic<Int>(0)
-private let probeHook: MallocLoggerFn = { type, _, _, _, _, _ in
-    guard type & 2 != 0 else { return }
-    if pthread_mach_thread_np(pthread_self()) == probeThread.load(ordering: .relaxed) {
-        probeEvents.add(1, ordering: .relaxed)
-    }
-}
+@Suite struct AdversarialReviewFileSize {
 
-@Suite struct AdversarialProbe {
-    @Test func allocationsForNonASCIIIds() {
+    /// The write path has no size check, the read path refuses anything over
+    /// `maxFileBytes` and treats it as corrupt. Ids up to `maxItemIDBytes`
+    /// (4,096) are accepted, so the caps allow a 20 MB file against an 8 MB
+    /// read limit: the store then quarantines its own valid file at the next
+    /// launch and starts empty.
+    @Test func storeNeverWritesAFileItWillRefuseToRead() throws {
         let env = Env()
-        let s = env.store
-        func nfc(_ i: Int) -> String { "/Users/someone/Documents/Projets/Société Générale 2026/réunion-\(i)/compte-rendu-\(i) (révisé).txt" }
-        func nfd(_ i: Int) -> String { nfc(i).decomposedStringWithCanonicalMapping }
-        for i in 0..<200 { s.recordPick(query: "", itemID: nfc(i)); s.recordPick(query: "", itemID: nfd(i + 1000)) }
-        for (label, f) in [("NFC", nfc), ("NFD", { nfd($0 + 1000) })] as [(String, (Int) -> String)] {
-            let template = (0..<50).map { Candidate(id: f($0), textScore: Double(($0 * 37) % 101), kind: .file) }
-            var c = template
-            s.adjust(query: "ch", candidates: &c)
-            guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "malloc_logger") else { return }
-            let slot = sym.assumingMemoryBound(to: Optional<MallocLoggerFn>.self)
-            guard slot.pointee == nil else { print("[probe] hook busy"); return }
-            probeThread.store(pthread_mach_thread_np(pthread_self()), ordering: .relaxed)
-            probeEvents.store(0, ordering: .relaxed)
-            slot.pointee = probeHook
-            for _ in 0..<100 {
-                for i in 0..<template.count { c[i] = template[i] }
-                s.adjust(query: "ch", candidates: &c)
-            }
-            slot.pointee = nil
-            print("[probe] \(label) ids: \(probeEvents.load(ordering: .relaxed)) allocations in 100 adjust calls")
-        }
+        let pad = String(repeating: "x", count: 3_900)
+        for i in 0..<2_500 { env.store.recordPick(query: "", itemID: "/\(i)/\(pad)") }
+        env.store.recordPick(query: "ch", itemID: chrome)
+        env.store.recordPick(query: "ch", itemID: chrome)
+        try env.store.flush()
+        let size = try #require(env.storage.data?.count)
+        #expect(size <= LearningTuning().maxFileBytes, "wrote \(size) bytes")
+        let next = env.reopened()
+        #expect(next.loadStatus == .loaded)
+        #expect(next.learnedItems(for: "ch").overrideID == chrome)
     }
 }

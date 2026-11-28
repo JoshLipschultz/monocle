@@ -1,40 +1,68 @@
 import Foundation
 import MonocleCore
+import ActionsKit
 
-/// STUB. Contextual actions (SPEC 4). Files and folders: Open, Show in Finder, Open With..., Quick Look,
-/// Copy Path, Copy, Move to Trash (asks first); folders also Browse Into and Open in Terminal.
-/// Apps: Quit (only while running) and Show Info, in addition to the Open and Show in Finder
-/// that MonocleApps already registers.
+/// Contextual actions (SPEC 4): what Tab lists for an app, a file or a folder, and what Return
+/// runs on a file or folder. The catalogue, availability, order and confirmation wording are
+/// ActionsKit's; `ContextualActions` maps them onto MonocleCore's `Action` and `ActionHost`.
 ///
-/// When filled in, `register` should call `registrar.add(actions:for:)` for `.file`, `.folder`
-/// and `.app`, at the default priority. Rules:
-/// - **The default action.** This module owns the `.file` and `.folder` kinds' actions: mark its
-///   Open with `isDefault: true` (that is what Return runs). For `.app` it only ADDS actions:
-///   never mark one as default there. Priority does not decide what Return runs.
-/// - **The host, at list time too.** `actions(for context:)` gets the same `ActionContext` as
-///   `perform`: offer Quit only when `context.host.isApplicationRunning(at:)`, and never ask
-///   NSWorkspace directly (tests use `RecordingActionHost` and set `runningApplications`).
-/// - **Open With...** returns `.showActions(title:actions:)` with one action per URL from
-///   `context.host.applications(toOpen:)` (the default application first), each calling
-///   `host.open(_:withApplicationAt:)`; `.failed("...")` when there is none.
-/// - **Move to Trash**: `needsConfirmation: true`, a `confirmationMessage` naming the file, and
-///   `.failed("...")` when `host.moveToTrash` returns false.
-/// - **Browse Into** (folders): `countsAsPick: false`, outcome
-///   `.setQuery(BrowseQuery.text(forFolder: path))`. MonocleFiles reads that text back with
-///   `BrowseQuery.parse`; nothing else needs agreeing between the two modules.
-/// - **Copy Path, Copy**: `.keepOpen` (the launcher returns to the row the action was run on).
-/// All side effects go through the host (`quickLook`, `copyFile`, `moveToTrash`,
-/// `quitApplication`, `showInfo`, `open(_:withApplicationAt:)`); tests assert `host.effects`.
+/// - Files: Open (default), Show in Finder, Open With…, Quick Look, Copy Path, Copy, Copy Name,
+///   Get Info, Move to Trash (asks first).
+/// - Folders: Open (default), Browse Into (`BrowseQuery`), Show in Finder, Open With…,
+///   Quick Look, Open in Terminal, Copy Path, Copy, Copy Name, Get Info, Move to Trash.
+/// - Apps, after MonocleApps' Open and Show in Finder: Show Info, Copy Bundle Identifier,
+///   Copy Path, and, while the app runs, Hide, Quit and Force Quit (asks first). Never a
+///   default there.
 ///
-/// This file is the module's entry point: the app's composition root already lists
-/// `ActionsModule` and calls `register(in:)` at launch, so filling the module in needs no
-/// change outside Sources/MonocleActions and Tests/MonocleActionsTests (see docs/MODULE_GUIDE.md).
+/// This file is the module's entry point: the app's composition root lists `ActionsModule`
+/// and calls `register(in:)` at launch.
 public enum ActionsModule: MonocleModule {
     public static let moduleName = "Actions"
-    /// false until the module is implemented. Flip it when `register` starts doing real work.
-    public static let isImplemented = false
+    public static let isImplemented = true
+
+    /// `Settings.modules["Actions"]`.
+    public struct Options: Codable, Equatable, Sendable {
+        public static let defaultTerminal = "/System/Applications/Utilities/Terminal.app"
+        /// The application Open in Terminal hands the folder to (a path, "~" allowed).
+        public var terminalApplication: String
+
+        public init(terminalApplication: String = Options.defaultTerminal) { self.terminalApplication = terminalApplication }
+
+        public init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            terminalApplication = (try? values.decode(String.self, forKey: .terminalApplication)) ?? Options.defaultTerminal
+        }
+
+        /// The application bundle to use: the one set if it is there, else Terminal, else none.
+        /// `exists` is injected so tests never look at the real disk.
+        public func resolvedTerminal(exists: (String) -> Bool) -> URL? {
+            let chosen = (terminalApplication.trimmingCharacters(in: .whitespaces) as NSString).expandingTildeInPath
+            for path in [chosen, Options.defaultTerminal] where !path.isEmpty && exists(path) {
+                return URL(fileURLWithPath: path)
+            }
+            return nil
+        }
+    }
 
     public static func register(in registrar: ModuleRegistrar) {
-        // Nothing yet.
+        let settings = registrar.settings
+        func options() -> Options { settings.settings.moduleSettings(moduleName, as: Options.self) ?? Options() }
+
+        let provider = ContextualActions(
+            terminalApplication: { options().resolvedTerminal { FileManager.default.fileExists(atPath: $0) } })
+        registrar.add(actions: provider, for: [.file, .folder, .app])
+
+        registrar.add(settingsPane: SettingsPane(id: moduleName, title: "Actions", symbol: "bolt") {
+            [SettingsField(id: "terminalApplication", label: "Open in Terminal uses",
+                           help: "The application that opens a folder for Open in Terminal. Leave empty for Terminal.",
+                           kind: .text(placeholder: Options.defaultTerminal),
+                           get: { .string(options().terminalApplication) },
+                           set: { value in
+                               var edited = options()
+                               let text = (value.stringValue ?? "").trimmingCharacters(in: .whitespaces)
+                               edited.terminalApplication = text.isEmpty ? Options.defaultTerminal : text
+                               _ = settings.update { $0.setModuleSettings(moduleName, edited) }
+                           })]
+        })
     }
 }

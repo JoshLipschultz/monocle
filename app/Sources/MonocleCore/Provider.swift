@@ -184,6 +184,12 @@ public protocol Provider: AnyObject {
     func stop()
     /// Throw the index away and rebuild it (status menu > Reindex).
     func reindex()
+    /// The launcher was just shown. For a provider whose answers depend on the state of the
+    /// machine at this moment (which apps are running, whether a disk is mounted): the cue
+    /// to bring that state up to date. It runs on the main actor right after the panel is on
+    /// screen and before the first keystroke, so return at once: start the work in the
+    /// background and report a change with `host.indexDidChange`. The default does nothing.
+    func launcherDidShow()
 
     /// Synchronous, same-frame results. Append to `results`; do not reorder or remove what is there.
     func query(_ query: Query, into results: inout [Candidate])
@@ -212,6 +218,7 @@ public extension Provider {
     func start(host: any ProviderHost) {}
     func stop() {}
     func reindex() {}
+    func launcherDidShow() {}
     func queryStream(_ query: Query) -> AsyncStream<[Candidate]>? { nil }
     func item(for id: ItemID) -> Item? { nil }
     func candidate(for id: ItemID, query: Query) -> Candidate? {

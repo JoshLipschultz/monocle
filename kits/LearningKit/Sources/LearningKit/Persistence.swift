@@ -98,6 +98,37 @@ enum Codec {
 
     private static func finite(_ x: Double) -> Double { x.isFinite ? x : 0 }
 
+    /// Encodes `m`, guaranteeing the result is no larger than `maxBytes` (the
+    /// limit the store reads back), so the store never writes a file it would
+    /// then refuse and quarantine. With the default caps a full store is well
+    /// under the limit and this is a single encode. Otherwise the snapshot
+    /// (never the live store) is compacted to proportionally smaller item and
+    /// query caps, keeping override owners and the most used items, and encoded
+    /// again; a few rounds at most (items for four rounds, then queries too),
+    /// ending at worst with an empty file, which always fits a sane limit.
+    static func encode(fitting m: Model, maxBytes: Int, now: Double) throws -> Data {
+        var data = try encode(m)
+        guard data.count > maxBytes else { return data }
+        var shrunk = m
+        for round in 0..<16 {
+            let ratio = max(0, min(0.9, 0.9 * Double(maxBytes) / Double(max(data.count, 1))))
+            // Items first (queries whose picks all go are dropped with them,
+            // and override owners are kept longest); query count only if that
+            // is not enough, since queries are trimmed least recently used first.
+            shrunk.tuning.maxItems = Int(Double(shrunk.items.count) * ratio)
+            if round >= 4 || shrunk.items.isEmpty {
+                shrunk.tuning.maxQueries = Int(Double(shrunk.queries.count) * ratio)
+            }
+            shrunk.tuning.evictionTarget = 1
+            shrunk.compact(now: now)
+            data = try encode(shrunk)
+            if data.count <= maxBytes || (shrunk.items.isEmpty && shrunk.queries.isEmpty) { return data }
+        }
+        // Did not converge (absurd limits): write an empty store rather than a
+        // file the next launch would refuse and quarantine.
+        return try encode(Model(tuning: m.tuning))
+    }
+
     static func decode(_ data: Data, tuning: LearningTuning, now: Double) -> DecodeOutcome {
         let decoder = JSONDecoder()
         guard let header = try? decoder.decode(Header.self, from: data) else { return .corrupt }
@@ -110,16 +141,20 @@ enum Codec {
 
         // Items.
         var map = [Int32](repeating: -1, count: file.items.count)
-        var seen: [String: Int32] = [:]
+        var seen: [ItemKey: Int32] = [:]
         for (i, entry) in file.items.enumerated() {
             guard let it = entry.value, !it.id.isEmpty, it.id.utf8.count <= tuning.maxItemIDBytes,
-                  seen[it.id] == nil else { dropped += 1; continue }
+                  seen[ItemKey(it.id)] == nil else { dropped += 1; continue }
             var usage = it.u, at = it.t
             if !usage.isFinite || usage < 0 { usage = 0; dropped += 1 }
             if !at.isFinite { at = 0; usage = 0; dropped += 1 }
             let index = Int32(m.items.count)
-            m.items.append(ItemRecord(id: it.id, usage: min(usage, maxUsage), usageAt: min(at, now)))
-            seen[it.id] = index
+            // Timestamps are kept exactly as stored, even if they are ahead of
+            // this launch's clock: a launch with a wrong clock must not rewrite
+            // history. Readers clamp instead (decay uses max(0, now - t), the
+            // listing shows min(t, now)).
+            m.items.append(ItemRecord(id: it.id, usage: min(usage, maxUsage), usageAt: at))
+            seen[ItemKey(it.id)] = index
             map[i] = index
         }
         func item(_ i: Int?) -> Int32 {
@@ -142,7 +177,7 @@ enum Codec {
                 guard ii >= 0, sp.n >= 1, sp.t.isFinite, !picks.contains(where: { $0.item == ii }) else {
                     dropped += 1; continue
                 }
-                picks.append(PickStat(item: ii, count: Int32(clamping: min(sp.n, Int(maxCount))), lastUsed: min(sp.t, now)))
+                picks.append(PickStat(item: ii, count: Int32(clamping: min(sp.n, Int(maxCount))), lastUsed: sp.t))
             }
             let cap = max(1, tuning.maxPicksPerQuery)
             if picks.count > cap {

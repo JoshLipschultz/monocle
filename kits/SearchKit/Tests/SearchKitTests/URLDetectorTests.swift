@@ -16,7 +16,7 @@ import Testing
         ("github.io", "https://github.io"),
         ("example.com.", "https://example.com."),
         ("https://example.com", "https://example.com"),
-        ("HTTP://example.com/a b".replacingOccurrences(of: " ", with: "%20"), "HTTP://example.com/a%20b"),
+        ("HTTP://example.com/a b".replacingOccurrences(of: " ", with: "%20"), "http://example.com/a%20b"),   // scheme lowercased, rest as typed
         ("http://localhost", "http://localhost"),
         ("https://user:pw@example.com:1/x?y#z", "https://user:pw@example.com:1/x?y#z"),
         ("localhost", "http://localhost"),
@@ -78,10 +78,14 @@ import Testing
 
     @Test func neverCrashesOnGarbage() {
         var rng = SystemRandomNumberGenerator()
-        let alphabet = Array("ab.:/?#[]@%-_ 1é日\u{0}\u{301}{}\\\"")
-        for _ in 0..<5000 {
+        // Scheme letters in both cases, so the explicit-scheme branch is reached.
+        let alphabet = Array("abhtpsHTPS.:/?#[]@%-_ 1é日\u{0}\u{301}{}\\\"")
+        for i in 0..<5000 {
             let n = Int.random(in: 0...12, using: &rng)
-            let s = String((0..<n).map { _ in alphabet.randomElement(using: &rng)! })
+            var s = String((0..<n).map { _ in alphabet.randomElement(using: &rng)! })
+            // Random text almost never spells a scheme, so a third of the
+            // strings are given one (in mixed case).
+            if i % 3 == 0 { s = ["http://", "HTTPS://", "hTTp://", "https://["].randomElement(using: &rng)! + s }
             if let url = URLDetector.detect(s) {
                 #expect(url.scheme == "http" || url.scheme == "https", "\(s.debugDescription)")
                 #expect(url.host?.isEmpty == false, "\(s.debugDescription)")

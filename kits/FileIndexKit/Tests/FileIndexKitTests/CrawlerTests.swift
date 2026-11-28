@@ -64,11 +64,8 @@ final class CrawlerTests: XCTestCase {
                 XCTAssertEqual(b.2, f.2, "mtime \(path)")
                 var st = stat()
                 XCTAssertEqual(lstat(t.p(path), &st), 0)
-                let isLink = (st.st_mode & S_IFMT) == S_IFLNK
-                if !isLink {
-                    XCTAssertEqual(b.1, f.1, "size \(path)")
-                    XCTAssertEqual(b.1, (st.st_mode & S_IFMT) == S_IFDIR ? 0 : UInt64(st.st_size), "size vs lstat \(path)")
-                }
+                XCTAssertEqual(b.1, f.1, "size \(path)")
+                XCTAssertEqual(b.1, (st.st_mode & S_IFMT) == S_IFREG ? UInt64(st.st_size) : 0, "size vs lstat \(path)")
                 XCTAssertEqual(b.2, Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec))
                 XCTAssertEqual(b.0 == .file, (st.st_mode & S_IFMT) != S_IFDIR, path)
             }

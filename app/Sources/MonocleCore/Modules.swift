@@ -76,14 +76,17 @@ public struct SettingsField: Identifiable {
 }
 
 /// A page of the settings window contributed by a module
-/// (`registrar.add(settingsPane:)`). MonocleSettingsUI shows one toolbar tab
-/// per pane, after its own. `fields` is asked again each time the page is
-/// shown and after every `set`, so a field can appear or change with the state.
+/// (`registrar.add(settingsPane:)`). MonocleSettingsUI lists the modules' pages
+/// in the sidebar of one tab ("Commands"), in registration order: a toolbar tab
+/// each would not fit the toolbar. `fields` is asked again each time the page
+/// is shown, after every `set`, and when the module calls
+/// `registrar.settingsPaneDidChange(id)`, so a field can appear or change with
+/// the state.
 public struct SettingsPane: Identifiable {
     /// The module's name.
     public var id: String
     public var title: String
-    /// SF Symbol for the toolbar tab.
+    /// SF Symbol shown next to the title in the list of pages.
     public var symbol: String
     public var fields: @MainActor () -> [SettingsField]
 
@@ -181,6 +184,8 @@ public final class ModuleRegistrar {
     private var reindexHandlers: [@MainActor () -> Void] = []
     private var startHandlers: [@MainActor () -> Void] = []
     private var stopHandlers: [@MainActor () -> Void] = []
+    private var paneObservers: [(token: Int, handler: @MainActor (String) -> Void)] = []
+    private var nextPaneObserver = 0
 
     public init(storage: StorageRoot, settings: SettingsStore, clock: any MonocleClock = SystemClock()) {
         self.storage = storage
@@ -225,10 +230,41 @@ public final class ModuleRegistrar {
 
     public func add(menuCommand: MenuCommand) { menuCommands.append(menuCommand) }
 
+    /// What a module's settings page shows changed without the user touching the page (a
+    /// background update finished, a command failed, a status line changed). If the page is
+    /// on screen the settings window asks it for its fields again; otherwise nothing happens.
+    /// Cheap to call, and not needed after a field's own `set`: the window re-reads then anyway.
+    public func settingsPaneDidChange(_ id: String) {
+        for observer in paneObservers { observer.handler(id) }
+    }
+
+    /// For the settings window: hear about `settingsPaneDidChange` while it is open. Returns
+    /// a token for `removeSettingsPaneObserver`.
+    @discardableResult
+    public func observeSettingsPanes(_ handler: @escaping @MainActor (String) -> Void) -> Int {
+        nextPaneObserver += 1
+        paneObservers.append((nextPaneObserver, handler))
+        return nextPaneObserver
+    }
+
+    public func removeSettingsPaneObserver(_ token: Int) {
+        paneObservers.removeAll { $0.token == token }
+    }
+
     /// Where rows of a kind stand among equal scores: lower is earlier. The
     /// built-in kinds are app 0, calculation 1, text 2, action 3, clipboard 5,
     /// webSearch 6, folder 20, file 21; a kind without a rank gets 10.
     public func setKindRank(_ rank: Int, for kind: ItemKind) { kindRanks[kind] = rank }
+
+    /// The query pipeline over everything the modules registered: the providers in
+    /// registration order, the ranker (a pass-through until a module installs one) and the
+    /// kind ranks. The app builds its pipeline with this, and so do the tests that register
+    /// every module together, so the two cannot drift apart.
+    public func makePipeline(limit: Int = QueryPipeline.defaultLimit) -> QueryPipeline {
+        let pipeline = QueryPipeline(providers: providers, ranker: ranker ?? PassthroughRanker(), limit: limit)
+        for (kind, rank) in kindRanks { pipeline.kindRank[kind] = rank }
+        return pipeline
+    }
 
     /// Runs once at launch, after every module has registered and just before
     /// the providers are started: load a store, schedule a refresh. For modules

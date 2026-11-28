@@ -38,11 +38,16 @@ final class EntryTableTests: XCTestCase {
         t.removeSubtree(a, removed: &removed)
         XCTAssertEqual(removed, [], "removing twice is a no-op")
 
-        // Freed ids are reused and the reused slot is clean.
+        // Freed ids are parked until the pass ends, then reused; the reused slot is clean.
+        let fresh = insert(&t, "fresh", root)
+        XCTAssertFalse([a, b, c, d, e].contains(fresh), "no reuse inside the pass that freed the ids")
+        t.removeSubtree(fresh, removed: &removed)
+        removed = []
+        t.releaseParkedIDs()
         let f = insert(&t, "f", root, kind: .folder)
-        XCTAssertTrue(removed.isEmpty && [a, b, c, d, e].contains(f))
+        XCTAssertTrue([a, b, c, d, e, fresh].contains(f))
         XCTAssertEqual(t.children(of: f), [])
-        XCTAssertEqual(t.slotCount, 6)
+        XCTAssertEqual(t.slotCount, 7)
     }
 
     func testMoveKeepsIDAndSubtree() {
@@ -107,6 +112,7 @@ final class SnapshotTests: XCTestCase {
         _ = ins("x", doomed, .file)
         var removed: [UInt32] = []
         t.removeSubtree(doomed, removed: &removed) // leaves tombstones
+        t.releaseParkedIDs()
         _ = app
         let meta = SnapshotMeta(savedAt: 1_800_000_000, roots: [RootMeta(
             configuredPath: "/tmp/snap-root", canonicalPath: "/tmp/snap-root", entryID: root, rulesFingerprint: 77,

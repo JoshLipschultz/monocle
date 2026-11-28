@@ -111,6 +111,11 @@ public final class QueryPipeline {
         routes = router.resolve(query.raw).routes
     }
 
+    /// Tells every provider the launcher was just shown (`Provider.launcherDidShow`).
+    public func launcherDidShow() {
+        for p in providers { p.launcherDidShow() }
+    }
+
     /// Strict ranking order.
     public func precedes(_ a: Candidate, _ b: Candidate) -> Bool {
         if a.pin != b.pin { return a.pin > b.pin }

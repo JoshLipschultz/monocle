@@ -64,6 +64,7 @@ func syntheticIcon(_ icon: ItemIcon, _ px: Int) -> CGImage? {
     let p = CGFloat(px)
     switch icon {
     case .none: return nil
+    case .glyph(let text): return IconCache.glyphImage(text, pixels: px)   // text drawn with Core Text: nothing of this Mac shows
     case .fileIcon(let path):
         var h: UInt32 = 2166136261
         for b in path.utf8 { h = (h ^ UInt32(b)) &* 16777619 }

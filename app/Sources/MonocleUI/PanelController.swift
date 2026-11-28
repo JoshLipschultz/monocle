@@ -135,10 +135,14 @@ public final class PanelController: NSObject, NSWindowDelegate {
         let t2 = CACurrentMediaTime()
         Signposts.signposter.endInterval("HotkeyToShown", interval)
         // Only real hotkey presses are recorded.
-        guard fromHotkey, let recorder else { return }
-        var ms = ["handler_to_ordered_front": (t1 - t0) * 1000, "handler_to_commit": (t2 - t0) * 1000]
-        if let eventAgeMs { ms["event_to_handler"] = eventAgeMs }
-        recorder.record(kind: "show", ms: ms)
+        if fromHotkey, let recorder {
+            var ms = ["handler_to_ordered_front": (t1 - t0) * 1000, "handler_to_commit": (t2 - t0) * 1000]
+            if let eventAgeMs { ms["event_to_handler"] = eventAgeMs }
+            recorder.record(kind: "show", ms: ms)
+        }
+        // After the panel is on screen and outside the timed interval: providers refresh what
+        // depends on the moment (running apps, mounted disks) in the background.
+        launcher.launcherDidShow()
     }
 
     public func hide() {
@@ -198,27 +202,42 @@ public final class PanelController: NSObject, NSWindowDelegate {
         modifiers.intersection([.command, .option, .control, .shift]) == .command && characters == ","
     }
 
-    /// What the confirmation alert asks: the action's own question, or its title with a question mark.
-    static func confirmationText(_ action: Action, _ item: Item) -> (message: String, informative: String) {
-        (action.confirmationMessage ?? "\(action.title)?", item.title)
+    /// What the confirmation alert says: the action's own question, or its title with a
+    /// question mark; underneath, what the action says will be lost or changed, or the item's
+    /// title; and the button that goes ahead, named by the action (its own title otherwise).
+    static func confirmationText(_ action: Action, _ item: Item)
+        -> (message: String, informative: String, button: String, isDestructive: Bool) {
+        (action.confirmationMessage ?? "\(action.title)?", action.confirmationDetail ?? item.title,
+         action.confirmationButton ?? action.title, action.isDestructive)
     }
 
-    /// Asks before a destructive action. An alert needs an active application,
-    /// so Monocle activates for it and hands activation straight back to the
-    /// application the user was in: Monocle has no window to be active for, and
-    /// staying active would leave the keyboard going nowhere. After Cancel the
-    /// panel is still showing and takes the keyboard again. Not exercised by
-    /// any test (no alert is ever shown in one).
+    /// Asks before an action that says `needsConfirmation`, with the action's own
+    /// question, its line about what will be lost and its button name
+    /// (`confirmationText`); a destructive action gets the warning style and a
+    /// destructive button. An alert needs an active application, so Monocle
+    /// activates for it and hands activation straight back to the application the
+    /// user was in: Monocle has no window to be active for, and staying active
+    /// would leave the keyboard going nowhere. After Cancel the panel is still
+    /// showing and takes the keyboard again. Not exercised by any test (no alert
+    /// is ever shown in one).
     private func confirm(_ action: Action, _ item: Item) -> Bool {
         let text = PanelController.confirmationText(action, item)
         let alert = NSAlert()
         alert.messageText = text.message
         alert.informativeText = text.informative
-        alert.addButton(withTitle: action.title)
+        if text.isDestructive { alert.alertStyle = .warning }
+        // The first button is the default one (Return goes ahead, Escape cancels): the user has
+        // just pressed Return on the action, and the alert is the second look.
+        let proceed = alert.addButton(withTitle: text.button)
+        proceed.hasDestructiveAction = text.isDestructive
         alert.addButton(withTitle: "Cancel")
         let previous = NSWorkspace.shared.frontmostApplication
         NSApp.activate()
+        // A Return key still held down from choosing the action must not answer the question:
+        // repeated key-downs are dropped while the alert is up, so only a fresh press confirms.
+        let repeats = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { $0.isARepeat ? nil : $0 }
         let confirmed = alert.runModal() == .alertFirstButtonReturn
+        if let repeats { NSEvent.removeMonitor(repeats) }
         if let previous, previous.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous.activate() }
         if !confirmed, panel.isVisible { panel.makeKey() }
         return confirmed

@@ -26,7 +26,9 @@ final class RowRenderingTests: XCTestCase {
             // Measured to the right of the icon (the placeholder tile is not text), on the alpha channel.
             let textArea = CGRect(x: (layout.title.minX - 3) * scale, y: 0, width: layout.width * scale, height: layout.height * scale)
             let cases: [(String, ThemeStyle.Text, CGRect, RowModel)] = [
-                ("title", style.title, layout.title, RowModel(key: "k", title: "Hxgjp Åbd", subtitle: "", hint: "", icon: nil)),
+                // A space on the second line draws nothing and keeps the title on the first line's
+                // baseline (a title with no second line at all is centred in the row instead).
+                ("title", style.title, layout.title, RowModel(key: "k", title: "Hxgjp Åbd", subtitle: " ", hint: "", icon: nil)),
                 ("subtitle", style.subtitle, layout.subtitle, RowModel(key: "k", title: "", subtitle: "Hxgjp Åbd", hint: "", icon: nil)),
                 ("hint", style.shortcut, layout.hint, RowModel(key: "k", title: "", subtitle: "", hint: "\u{2318}8", icon: nil)),
             ]

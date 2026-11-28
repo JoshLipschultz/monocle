@@ -31,6 +31,8 @@ public struct CrawlResult: Sendable {
     var kinds: [UInt8] = []
     var mtimes: [Int64] = []
     var sizes: [UInt64] = []
+    /// Inode numbers (0 when the file system did not report one).
+    var fileIDs: [UInt64] = []
 
     /// True when macOS refused access to the root (privacy protection or permissions).
     public var accessDenied: Bool { rootError == EPERM || rootError == EACCES }
@@ -78,7 +80,7 @@ public struct CrawlResult: Sendable {
     }
 
     @inline(__always)
-    mutating func append(name: UnsafeBufferPointer<UInt8>, parent: Int32, kind: UInt8, mtime: Int64, size: UInt64) {
+    mutating func append(name: UnsafeBufferPointer<UInt8>, parent: Int32, kind: UInt8, mtime: Int64, size: UInt64, fileID: UInt64) {
         nameOffsets.append(UInt32(names.count))
         nameLengths.append(UInt16(truncatingIfNeeded: name.count))
         names.append(contentsOf: name)
@@ -86,6 +88,7 @@ public struct CrawlResult: Sendable {
         kinds.append(kind)
         mtimes.append(mtime)
         sizes.append(size)
+        fileIDs.append(fileID)
     }
 }
 
@@ -181,7 +184,7 @@ public enum Crawler {
                 let parent = Int32(cursor)
                 for i in 0..<listing.count {
                     listing.withName(i) { name in
-                        result.append(name: name, parent: parent, kind: listing.kinds[i], mtime: listing.mtimes[i], size: listing.sizes[i])
+                        result.append(name: name, parent: parent, kind: listing.kinds[i], mtime: listing.mtimes[i], size: listing.sizes[i], fileID: listing.fileIDs[i])
                     }
                 }
             }
@@ -266,7 +269,7 @@ public enum Crawler {
             result.append(
                 name: name, parent: parentIndex, kind: verdict.rawValue,
                 mtime: nanoseconds(st.pointee.st_mtimespec),
-                size: isDirectory ? 0 : UInt64(max(0, st.pointee.st_size)))
+                size: info == FTS_F ? UInt64(max(0, st.pointee.st_size)) : 0, fileID: UInt64(st.pointee.st_ino))
             if isDirectory {
                 ent.pointee.fts_number = result.count // index + 1
                 if verdict == .package {

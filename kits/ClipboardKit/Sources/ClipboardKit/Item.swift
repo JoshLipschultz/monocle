@@ -21,10 +21,13 @@ public struct ClipboardItem: Sendable, Equatable, Identifiable, Codable {
     public internal(set) var sourceApp: SourceApp?
     /// Size of the primary payload in bytes (UTF-8 text, image data, or path bytes).
     public internal(set) var byteCount: Int
-    /// Text to match queries against: the plain text (up to `inlineTextBytes`),
-    /// the file paths one per line, or empty for images.
+    /// Text to match queries against: the plain text, or the file paths one
+    /// per line, in both cases cut to `inlineTextBytes`; empty for images.
+    /// It can also be empty for a text item whose first character alone is
+    /// larger than `inlineTextBytes` (use `title`, which is never empty).
     public internal(set) var searchText: String
-    /// True when `searchText` is only a prefix of a longer text stored in a blob.
+    /// True when `searchText` is only a prefix: of a longer text stored in a
+    /// blob (text kinds), or of the full path list in `filePaths` (files).
     public internal(set) var isTextTruncated: Bool
     /// Absolute paths, for the files kind.
     public internal(set) var filePaths: [String]
@@ -40,20 +43,29 @@ public struct ClipboardItem: Sendable, Equatable, Identifiable, Codable {
         kind != .image || blobs.contains(.image)
     }
 
-    /// Structural validity of a decoded record; anything failing is dropped on load.
+    /// Structural validity of a record. Anything failing is dropped on load,
+    /// and `ClipboardHistory.add` refuses to create a record that fails, so
+    /// the writer and the loader cannot disagree about what is storable.
     var isValid: Bool {
-        guard ClipboardItem.isSafeID(id), copyCount >= 1, byteCount >= 0,
+        guard ClipboardItem.isSafeID(id), copyCount >= 1, byteCount >= 0, !title.isEmpty,
               date.timeIntervalSinceReferenceDate.isFinite,
               firstCopied.timeIntervalSinceReferenceDate.isFinite else { return false }
         switch kind {
         case .text, .richText:
-            return !searchText.isEmpty && filePaths.isEmpty && image == nil
+            // The inline text may only be empty when the full text is in a blob.
+            return (isTextTruncated || !searchText.isEmpty) && filePaths.isEmpty && image == nil
                 && (isTextTruncated == blobs.contains(.text))
         case .files:
-            return !filePaths.isEmpty && filePaths.allSatisfy { $0.hasPrefix("/") } && image == nil
+            return !filePaths.isEmpty && filePaths.allSatisfy(ClipboardItem.isUsablePath) && image == nil
         case .image:
             return image != nil && filePaths.isEmpty
         }
+    }
+
+    /// Absolute, NUL-free, and not a file-reference URL path ("/.file/id=..."),
+    /// which is not a path a person can read or that stays meaningful.
+    static func isUsablePath(_ path: String) -> Bool {
+        path.hasPrefix("/") && !path.hasPrefix("/.file/") && !path.utf8.contains(0)
     }
 
     /// Ids become file names, so only UUID-like characters are accepted.
@@ -116,9 +128,16 @@ public struct ClipboardLoadReport: Sendable, Equatable {
         case fresh
         /// The index was read normally.
         case loaded
-        /// The index was unreadable or partly invalid. Whatever could be read
-        /// was kept; an unreadable index was moved aside to `index.corrupt.json`.
+        /// The index was corrupt or partly invalid. Valid records were kept
+        /// and the index rewritten; an index that could not be parsed at all
+        /// was deleted together with the payloads only it could reach (no
+        /// copy is kept), and the history starts empty.
         case recovered
+        /// An index exists but could not be read (permissions, an I/O error,
+        /// or something that is not a regular file is in its place). Nothing
+        /// on disk was touched; the history is empty and read-only until the
+        /// next launch finds it readable, or until `clearAll()` is called.
+        case indexUnreadable
         /// The index was written by a newer version of the kit. Nothing on
         /// disk was touched; the history is empty and read-only until
         /// `clearAll()` is called.

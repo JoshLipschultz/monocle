@@ -250,6 +250,68 @@ final class FileIndexTests: XCTestCase {
         rig.finish()
     }
 
+    func testFolderRenamedWhileItsContentsChangeInTheSameBatch() {
+        // A: an event for the old path precedes the rename pair.
+        let t = TempDir("index")
+        t.file("F/a.txt"); t.file("F/sub/deep.txt")
+        let rig = Rig(tmp: t)
+        let a = rig.id("F/a.txt")!, deep = rig.id("F/sub/deep.txt")!, folder = rig.id("F")!
+        t.file("F/x.txt"); t.file("F/sub/more.txt")
+        let ino = inode(t.p("F"))
+        t.move("F", "G")
+        rig.recorder.clear()
+        rig.send([
+            ("F/x.txt", .fileCreated, 0), ("F/sub/more.txt", .fileCreated, 0),
+            ("F", .dirRenamed, ino), ("G", .dirRenamed, ino),
+        ])
+        XCTAssertEqual(rig.paths, ["G", "G/a.txt", "G/x.txt", "G/sub", "G/sub/deep.txt", "G/sub/more.txt"])
+        XCTAssertEqual(rig.id("G"), folder)
+        XCTAssertEqual(rig.id("G/a.txt"), a, "contents of a renamed folder keep their ids")
+        XCTAssertEqual(rig.id("G/sub/deep.txt"), deep)
+        XCTAssertFalse(rig.recorder.changes.contains(.removed(a)))
+        XCTAssertEqual(rig.status.entryCount, 6)
+
+        // B: an event for the new path follows the rename pair.
+        t.move("G", "H")
+        t.file("H/y.txt"); t.remove("H/a.txt")
+        rig.recorder.clear()
+        rig.send([("G", .dirRenamed, ino), ("H", .dirRenamed, ino), ("H/y.txt", .fileCreated, 0), ("H/a.txt", .fileRemoved, 0)])
+        XCTAssertEqual(rig.paths, ["H", "H/x.txt", "H/y.txt", "H/sub", "H/sub/deep.txt", "H/sub/more.txt"])
+        XCTAssertEqual(rig.id("H/sub/deep.txt"), deep)
+        XCTAssertTrue(rig.recorder.changes.contains(.removed(a)))
+
+        // C: the folder really is gone (not renamed): its contents go with it.
+        t.remove("H")
+        rig.send([("H/sub/deep.txt", .fileRemoved, 0), ("H/x.txt", .fileRemoved, 0)])
+        XCTAssertEqual(rig.paths, ["H"], "only the reported files' parents were relisted; H itself was not reported")
+        rig.send([("H", .dirRemoved, 0)])
+        XCTAssertEqual(rig.paths, [])
+        rig.finish()
+    }
+
+    func testIDsAreNotReusedInsideThePassThatFreedThem() throws {
+        let t = TempDir("index")
+        t.dir("D"); t.file("other.txt")
+        let storage = InMemorySnapshotStorage()
+        let rig = Rig(tmp: t, storage: storage)
+        // D becomes a package (old entry removed, package entry added) in the same batch in
+        // which a file appears inside it. The file must not be attached to whatever entry
+        // inherits D's old id.
+        var info = [UInt8](repeating: 0, count: 32); info[8] = 0x20
+        XCTAssertEqual(setxattr(t.p("D"), "com.apple.FinderInfo", &info, 32, 0, 0), 0)
+        t.file("D/new.txt")
+        rig.send([("D", [.itemFinderInfoMod, .itemIsDir], 0), ("D/new.txt", .fileCreated, 0)])
+        XCTAssertEqual(rig.paths, ["D", "other.txt"])
+        XCTAssertEqual(rig.index.record(t.p("D"))?.kind, .package)
+        rig.index.withView { v in
+            v.forEachEntry { id in
+                if let parent = v.parent(of: id) { XCTAssertEqual(v.kind(of: parent), .folder) }
+            }
+        }
+        rig.finish()
+        XCTAssertNoThrow(try SnapshotCodec.decode(storage.load()!), "the saved snapshot passes its own validation")
+    }
+
     func testCaseOnlyRename() {
         let t = TempDir("index")
         t.file("readme.txt")
@@ -490,13 +552,15 @@ final class FileIndexTests: XCTestCase {
             RootConfiguration(path: t.p("A")),
             RootConfiguration(path: t.p("A/inner"), overrides: RuleOverrides(removedSkippedDirectoryNames: ["build"])),
             RootConfiguration(path: t.p("B"), overrides: RuleOverrides(skipHidden: false)),
-            RootConfiguration(path: t.p("A") + "/"), // duplicate of the first, ignored
+            RootConfiguration(path: t.p("A") + "/"), // duplicate of the first: a status row, nothing indexed
         ])
-        XCTAssertEqual(rig.index.statuses.count, 3)
+        XCTAssertEqual(rig.index.statuses.count, 4, "one row per configured root")
+        XCTAssertEqual(rig.index.statuses[3].state, .duplicate(of: t.p("A")))
+        XCTAssertEqual(rig.index.statuses[3].path, t.p("A") + "/")
         XCTAssertEqual(rig.index.relativePaths(under: t.path), [
             "A/x.txt", "A/inner/y.txt", "A/inner/build", "A/inner/build/z.o", "B/.dot",
         ])
-        XCTAssertEqual(rig.index.statuses.map(\.entryCount), [1, 3, 1])
+        XCTAssertEqual(rig.index.statuses.map(\.entryCount), [1, 3, 1, 0])
         // Each path exists exactly once even though A contains A/inner.
         rig.index.withView { v in
             var seen = Set<String>()
@@ -548,6 +612,10 @@ final class FileIndexTests: XCTestCase {
         rig.index.setConfiguration(IndexConfiguration(roots: [RootConfiguration(path: ""), RootConfiguration(path: "relative")], rules: rules))
         rig.index.waitUntilIdle()
         XCTAssertEqual(rig.index.withView { $0.count }, 0)
+        XCTAssertEqual(rig.index.statuses.map(\.path), ["", "relative"], "unusable roots keep a status row")
+        XCTAssertEqual(rig.index.statuses.map(\.state), [.invalidPath, .invalidPath])
+        rig.index.setConfiguration(IndexConfiguration(roots: [], rules: rules))
+        rig.index.waitUntilIdle()
         XCTAssertEqual(rig.index.statuses, [])
         rig.finish()
     }
@@ -701,20 +769,84 @@ final class FileIndexTests: XCTestCase {
         XCTAssertEqual(rig.recorder.callbacksAfterStop, 0)
         XCTAssertEqual(rig.paths, ["a.txt"], "the last state stays readable")
 
-        // stop() called from inside a consumer callback must not deadlock.
+        // stop() called from inside the change callback: no deadlock, nothing afterwards.
         let rig2 = Rig(tmp: t, start: false)
         let index2 = rig2.index
         let done = expectation(description: "stopped from callback")
-        rig2.recorder.onBatch = { _ in index2.stop(); done.fulfill() }
+        let recorder2 = rig2.recorder
+        rig2.recorder.onBatch = { _ in index2.stop(); recorder2.markStopped(); done.fulfill() }
         index2.start()
         wait(for: [done], timeout: 30)
+        index2.waitUntilIdle()
         rig2.recorder.onBatch = nil
+        XCTAssertEqual(rig2.recorder.callbacksAfterStop, 0)
+        XCTAssertTrue(rig2.source.streams.allSatisfy { $0.stopped }, "no stream is started after stop")
+        XCTAssertFalse(index2.statuses[0].isWatching)
         // stop() before start() is harmless, and start() afterwards is a no-op.
         let rig3 = Rig(tmp: t, start: false)
         rig3.index.stop()
         rig3.index.start()
         rig3.index.waitUntilIdle()
         XCTAssertEqual(rig3.recorder.batches.count, 0)
+    }
+
+    func testStopFromStatusCallbackMidScan() throws {
+        let t = TempDir("index")
+        generateTree(at: t.path, targetEntries: 20_000)
+        let storage = InMemorySnapshotStorage()
+        let rig = Rig(tmp: t, rules: .none, storage: storage, start: false)
+        let index = rig.index, recorder = rig.recorder
+        let stopped = expectation(description: "stopped mid-scan")
+        stopped.assertForOverFulfill = false
+        rig.recorder.onStatus = { statuses in
+            if case .scanning(let seen, _) = statuses[0].state, seen > 0 {
+                index.stop()
+                recorder.markStopped()
+                stopped.fulfill()
+            }
+        }
+        index.start()
+        wait(for: [stopped], timeout: 30)
+        index.waitUntilIdle()
+        rig.recorder.onStatus = nil
+        XCTAssertEqual(recorder.callbacksAfterStop, 0, "the cancelled scan's partial changes are not delivered after stop")
+        XCTAssertTrue(rig.source.streams.allSatisfy { $0.stopped })
+        XCTAssertEqual(index.statuses[0].state, .incomplete)
+        // The snapshot written by that stop is valid and does not claim a finished scan.
+        let (table, meta) = try SnapshotCodec.decode(try XCTUnwrap(storage.load()))
+        XCTAssertEqual(meta.roots.count, 1)
+        XCTAssertEqual(meta.roots[0].scanComplete, false)
+        XCTAssertGreaterThan(table.liveCount, 1)
+        // And the next launch completes the job.
+        let rig2 = Rig(tmp: t, rules: .none, storage: storage)
+        XCTAssertNil(rig2.index.lastSnapshotError)
+        XCTAssertEqual(rig2.status.state, .idle)
+        XCTAssertEqual(rig2.status.entryCount, 20_000)
+        rig2.finish()
+    }
+
+    func testEventBatchesThatChangeNothingDoNotRewriteTheSnapshot() throws {
+        let t = TempDir("index")
+        t.file("a.txt")
+        let storage = InMemorySnapshotStorage()
+        let source = FakeEventSource()
+        var options = FileIndex.Options()
+        options.snapshotSaveDelay = 0.05
+        let index = FileIndex(configuration: IndexConfiguration(roots: [RootConfiguration(path: t.path)]), storage: storage, eventSource: source, options: options)
+        index.start(); index.waitUntilIdle()
+        waitFor("first save") { storage.load() != nil }
+        storage.remove()
+        for _ in 0..<5 { source.send(t.path, [(t.p(".git/index.lock"), .fileCreated, 0)]) }
+        usleep(400_000)
+        XCTAssertNil(storage.load(), "churn in an excluded folder does not trigger snapshot writes")
+        t.file("b.txt")
+        source.send(t.path, [(t.p("b.txt"), .fileCreated, 0)])
+        waitFor("save after a real change") { storage.load() != nil }
+        // The advanced event id is still persisted on stop.
+        source.send(t.path, [(t.p(".git/index.lock"), .fileRemoved, 0)])
+        index.stop()
+        let (_, meta) = try SnapshotCodec.decode(storage.load()!)
+        XCTAssertEqual(meta.roots[0].lastEventID, source.eventID)
     }
 
     func testStatusReadsDoNotBlockBehindAScan() {

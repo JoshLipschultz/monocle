@@ -75,6 +75,7 @@ public final class ClipboardHistory: @unchecked Sendable {
         var needsSave = false
         if let data = storage.read(storage.indexURL) {
             let decoder = JSONDecoder()
+            var parsed = false
             if let header = try? decoder.decode(IndexHeader.self, from: data) {
                 if header.schemaVersion > IndexFile.currentSchemaVersion {
                     // Written by a newer build: leave every file alone.
@@ -83,26 +84,36 @@ public final class ClipboardHistory: @unchecked Sendable {
                     _loadReport = report
                     return
                 }
-                if header.schemaVersion < 1 {
-                    storage.quarantineIndex()
-                    report.status = .recovered
-                } else if let lossy = try? decoder.decode(LossyIndex.self, from: Self.migrate(data, from: header.schemaVersion)) {
+                if header.schemaVersion >= 1,
+                   let lossy = try? decoder.decode(LossyIndex.self, from: Self.migrate(data, from: header.schemaVersion)) {
                     report.status = lossy.dropped > 0 ? .recovered : .loaded
                     report.droppedItems = lossy.dropped
                     loaded = lossy.items
-                } else {
-                    storage.quarantineIndex()
-                    report.status = .recovered
+                    parsed = true
                 }
-            } else {
-                storage.quarantineIndex()
+            }
+            if !parsed {
+                // Not an index at all. Nothing in it can be used, and the
+                // payloads only it could reach are removed below, so no copy
+                // is kept either: a copy would hold clipboard text outside
+                // retention, per-item delete and (until clear-all) the user's
+                // control.
+                storage.remove(storage.indexURL)
                 report.status = .recovered
             }
-        } else if storage.exists(storage.indexURL) {
-            // Present but unreadable (e.g. it is a directory or permissions are wrong).
-            storage.quarantineIndex()
-            report.status = .recovered
+        } else if storage.exists(storage.indexURL), !storage.removeEmptyDirectory(storage.indexURL) {
+            // Present but not readable right now (permissions, I/O error, or
+            // a non-empty directory; an empty directory was just removed and
+            // the history starts fresh). That says nothing about its contents, so
+            // nothing is deleted: the stored payloads may be perfectly good.
+            readOnly = true
+            _lastPersistenceError = "index could not be read: \(storage.indexURL.path)"
+            report.status = .indexUnreadable
+            _loadReport = report
+            return
         }
+        // A quarantined index left by an earlier version of the kit.
+        storage.remove(storage.corruptIndexURL)
 
         // Validate records and their blobs.
         var seen = Set<String>()
@@ -135,13 +146,14 @@ public final class ClipboardHistory: @unchecked Sendable {
             needsSave = true
             if report.status == .loaded { report.status = .recovered }
         }
-        valid.sort { $0.date > $1.date }
+        // The stored order is the order the user saw (most recently copied
+        // first). It is not re-derived from dates: the wall clock can step back.
         _items = valid
         let before = _items.count
         pruneLocked()
         if _items.count != before { needsSave = true }
         report.itemCount = _items.count
-        report.removedStrayFiles = storage.removeStrayFiles(keeping: Self.blobNames(_items))
+        report.removedStrayFiles = storage.removeStrayFiles(keeping: Self.blobNames(_items)).removed
         if needsSave { saveLocked() }
         _loadReport = report
     }
@@ -192,7 +204,8 @@ public final class ClipboardHistory: @unchecked Sendable {
         return _items.first { $0.id == id }
     }
 
-    /// Description of the most recent failed disk write, nil after a successful one.
+    /// Description of the most recent failed disk operation (a write, or a
+    /// delete during `clearAll`), nil after a successful one.
     public var lastPersistenceError: String? {
         lock.lock(); defer { lock.unlock() }
         return _lastPersistenceError
@@ -213,18 +226,56 @@ public final class ClipboardHistory: @unchecked Sendable {
     // MARK: Capturing
 
     /// Applies the capture rules to `pasteboard` and records the content if allowed.
+    ///
+    /// The content is recorded only if `pasteboard.changeCount` is the same
+    /// before the type check and after the last data read, so the rules are
+    /// never applied to one copy and the data taken from the next. If the
+    /// pasteboard changes during the read, the new contents are evaluated
+    /// from scratch (up to three attempts, then `.skipped(.pasteboardChanged)`).
+    /// `sourceApp` is applied to whichever contents are finally read; a host
+    /// that needs the app re-sampled per copy should use `ClipboardPoller`.
     @discardableResult
     public func capture(from pasteboard: some ClipboardPasteboard, sourceApp: SourceApp?) -> CaptureOutcome {
-        let config = configuration
-        switch ClipboardCapture.evaluate(pasteboard, sourceApp: sourceApp, configuration: config) {
-        case .skipped(let reason): return .skipped(reason)
-        case .capture(let content): return add(content, sourceApp: sourceApp)
-        }
+        capture(from: pasteboard, sourceApp: sourceApp, stillWanted: { true }).outcome
+            ?? .skipped(.pasteboardChanged)
     }
 
-    /// Records already-extracted content, bypassing the pasteboard rules (the
-    /// exclusion list is still honoured). Re-adding existing content moves it
-    /// to the top, keeping its id and pin.
+    /// As above, for the poller. `stillWanted` is asked before each read and
+    /// again just before storing; when it says no, nothing is stored.
+    /// With `expectedChangeCount`, only the contents with exactly that change
+    /// count are considered and there is no retry: `sourceApp` was sampled
+    /// for that copy, and a later copy may come from a different (possibly
+    /// excluded) app, so it must not be judged or stored under this one.
+    /// Returns the outcome together with the change count it belongs to, or
+    /// (nil, nil) when nothing was decided.
+    func capture(from pasteboard: some ClipboardPasteboard, sourceApp: SourceApp?,
+                 expectedChangeCount: Int? = nil,
+                 stillWanted: () -> Bool) -> (outcome: CaptureOutcome?, changeCount: Int?) {
+        let config = configuration
+        for _ in 0..<(expectedChangeCount == nil ? 3 : 1) {
+            guard stillWanted() else { return (nil, nil) }
+            let before = pasteboard.changeCount
+            if let expected = expectedChangeCount, before != expected { return (nil, nil) }
+            let decision = ClipboardCapture.evaluate(pasteboard, sourceApp: sourceApp, configuration: config)
+            guard pasteboard.changeCount == before else { continue }
+            guard stillWanted() else { return (nil, nil) }
+            switch decision {
+            case .skipped(let reason): return (.skipped(reason), before)
+            case .capture(let content): return (add(content, sourceApp: sourceApp), before)
+            }
+        }
+        return (nil, nil)
+    }
+
+    /// Records already-extracted content, bypassing the pasteboard rules: the
+    /// marker types and the size caps (`maxTextBytes`, `maxFileListBytes`,
+    /// image caps) are the caller's business here. The exclusion list is
+    /// still honoured. Re-adding existing content moves it to the top,
+    /// keeping its id and pin.
+    ///
+    /// Content that could not be loaded back is refused rather than stored:
+    /// blank text (`.empty`), and relative or otherwise unusable file paths or
+    /// an inconsistent `CapturedContent` (`.unsupported`).
     @discardableResult
     public func add(_ content: CapturedContent, sourceApp: SourceApp?) -> CaptureOutcome {
         writeLock.lock(); defer { writeLock.unlock() }
@@ -234,18 +285,22 @@ public final class ClipboardHistory: @unchecked Sendable {
         }
         let config = _configuration
         let now = clock.now()
+        let inlineBytes = max(1, config.inlineTextBytes)
 
         // Build the record.
         var blobs: [(BlobRole, Data)] = []
         var searchText = ""
         var truncated = false
-        let title: String
+        var kind = content.kind
+        var title: String
         switch content.kind {
         case .text, .richText:
             guard let text = content.text, !text.isEmpty else { return .skipped(.empty) }
             title = ClipboardTitle.make(from: text, limit: config.titleLength)
+            // Nothing visible (only whitespace or invisible characters).
+            guard !title.isEmpty else { return .skipped(.empty) }
             if text.utf8.count > max(0, config.inlineTextBytes) {
-                searchText = Self.prefix(of: text, maxBytes: max(1, config.inlineTextBytes))
+                searchText = Self.prefix(of: text, maxBytes: inlineBytes)
                 truncated = true
                 blobs.append((.text, Data(text.utf8)))
             } else {
@@ -253,10 +308,28 @@ public final class ClipboardHistory: @unchecked Sendable {
             }
             if let rtf = content.rtf { blobs.append((.rtf, rtf)) }
             if let html = content.html { blobs.append((.html, html)) }
+            kind = (content.rtf != nil || content.html != nil) ? .richText : .text
         case .files:
             guard !content.filePaths.isEmpty else { return .skipped(.empty) }
-            searchText = content.filePaths.joined(separator: "\n")
+            // The paths are the payload (`filePaths`); `searchText` is only a
+            // bounded prefix of them, so a long list is not stored twice.
+            for path in content.filePaths {
+                let separator = searchText.isEmpty ? 0 : 1
+                if searchText.utf8.count + separator + path.utf8.count > inlineBytes {
+                    let room = inlineBytes - searchText.utf8.count - separator
+                    let part = room > 0 ? Self.prefix(of: path, maxBytes: room) : ""
+                    if !part.isEmpty {
+                        if separator == 1 { searchText.append("\n") }
+                        searchText.append(part)
+                    }
+                    truncated = true
+                    break
+                }
+                if separator == 1 { searchText.append("\n") }
+                searchText.append(path)
+            }
             title = Self.fileTitle(content.filePaths, limit: config.titleLength)
+            if title.isEmpty { title = content.filePaths.count == 1 ? "1 file" : "\(content.filePaths.count) files" }
         case .image:
             guard let info = content.image else { return .skipped(.empty) }
             title = Self.imageTitle(info)
@@ -267,20 +340,39 @@ public final class ClipboardHistory: @unchecked Sendable {
         // texts are held in full) the same text.
         let existingIndex = _items.firstIndex { other in
             other.contentHash == content.contentHash && other.byteCount == content.byteCount
-                && Self.kindClass(other.kind) == Self.kindClass(content.kind)
+                && Self.kindClass(other.kind) == Self.kindClass(kind)
                 && (truncated || other.isTextTruncated || other.searchText == searchText)
         }
 
         var item: ClipboardItem
+        let oldRoles: [BlobRole]
         if let idx = existingIndex {
             item = _items[idx]
+            oldRoles = item.blobs
         } else {
             item = ClipboardItem(
-                id: UUID().uuidString, kind: content.kind, title: title, date: now, firstCopied: now,
+                id: UUID().uuidString, kind: kind, title: title, date: now, firstCopied: now,
                 copyCount: 0, isPinned: false, sourceApp: sourceApp, byteCount: content.byteCount,
                 searchText: searchText, isTextTruncated: truncated, filePaths: content.filePaths,
                 image: content.image, blobs: [], contentHash: content.contentHash)
+            oldRoles = []
         }
+        // A re-copy replaces the stored representations with the latest
+        // ones, except that an image blob already held is not thrown away.
+        let newRoles = blobs.map(\.0)
+        let keptImage = oldRoles.contains(.image) && !newRoles.contains(.image)
+        item.blobs = newRoles + (keptImage ? [.image] : [])
+        item.kind = kind
+        item.title = title
+        item.date = now
+        if item.copyCount < Int.max { item.copyCount += 1 }   // a damaged index may hold any value
+        item.searchText = searchText
+        item.isTextTruncated = truncated
+        if sourceApp != nil || existingIndex == nil { item.sourceApp = sourceApp }
+        if content.image != nil { item.image = content.image }
+
+        // The loader drops records that fail `isValid`; never create one.
+        guard item.isValid else { return .skipped(.unsupported) }
 
         // Write blobs before the index refers to them.
         do {
@@ -292,26 +384,9 @@ public final class ClipboardHistory: @unchecked Sendable {
             if existingIndex == nil { storage.removeBlobs(of: item) }
             return .skipped(.storageUnavailable)
         }
-        let newRoles = blobs.map(\.0)
-        if existingIndex != nil {
-            // A re-copy replaces the stored representations with the latest
-            // ones, except that an image blob already held is not thrown away.
-            for role in item.blobs where !newRoles.contains(role) && role != .image {
-                storage.remove(storage.blobURL(id: item.id, role: role))
-            }
-            let keptImage = item.blobs.contains(.image) && !newRoles.contains(.image)
-            item.blobs = newRoles + (keptImage ? [.image] : [])
-        } else {
-            item.blobs = newRoles
+        for role in oldRoles where !item.blobs.contains(role) {
+            storage.remove(storage.blobURL(id: item.id, role: role))
         }
-        item.kind = content.kind
-        item.title = title
-        item.date = now
-        item.copyCount += 1
-        item.searchText = searchText
-        item.isTextTruncated = truncated
-        if sourceApp != nil || existingIndex == nil { item.sourceApp = sourceApp }
-        if content.image != nil { item.image = content.image }
 
         var updated = _items
         if let idx = existingIndex { updated.remove(at: idx) }
@@ -348,31 +423,56 @@ public final class ClipboardHistory: @unchecked Sendable {
         return true
     }
 
-    /// Deletes every item (optionally keeping pinned ones), all blobs, and any
-    /// quarantined corrupt index.
+    /// Deletes every item (optionally keeping pinned ones) and all their blobs.
     ///
-    /// If the history was read-only because of a newer-schema index, this also
-    /// deletes that index and makes the history writable again.
-    public func clearAll(keepPinned: Bool = false) {
+    /// If the history was read-only because of a newer-schema or unreadable
+    /// index, this also deletes that index and makes the history writable again.
+    ///
+    /// Returns false, and sets `lastPersistenceError`, when something could
+    /// not be deleted from disk (for example the directory has become
+    /// read-only). The in-memory list is cleared regardless; if the index
+    /// file cannot be deleted, it is overwritten in place with an empty index
+    /// when that is still possible, so the cleared items do not come back at
+    /// the next launch. Show the error to the user: a failed clear is a
+    /// privacy problem, not a cosmetic one.
+    @discardableResult
+    public func clearAll(keepPinned: Bool = false) -> Bool {
         writeLock.lock(); defer { writeLock.unlock() }
+        let wasReadOnly = readOnly
         if readOnly {
-            guard (try? storage.prepare()) != nil else { return }
+            do {
+                try storage.prepare()
+            } catch {
+                lock.withLock { _lastPersistenceError = "\(error)" }
+                return false
+            }
             readOnly = false
         }
         let remaining = keepPinned ? _items.filter(\.isPinned) : []
         lock.withLock { _items = remaining }
-        storage.remove(storage.corruptIndexURL)
-        storage.removeStrayFiles(keeping: Self.blobNames(_items))
-        if _items.isEmpty {
+        var failure = storage.remove(storage.corruptIndexURL)
+        if let f = storage.removeStrayFiles(keeping: Self.blobNames(remaining)).failure, failure == nil { failure = f }
+        if remaining.isEmpty {
             // Leave no index at all rather than an empty one.
-            storage.remove(storage.indexURL)
-            lock.withLock {
-                _generation &+= 1
-                _lastPersistenceError = nil
+            if let f = storage.remove(storage.indexURL) {
+                failure = f
+                let empty = try? JSONEncoder().encode(IndexFile(schemaVersion: IndexFile.currentSchemaVersion, items: []))
+                if let empty, storage.overwriteInPlace(storage.indexURL, with: empty) {
+                    failure = f + " (its contents were erased in place instead)"
+                } else if wasReadOnly {
+                    // Still cannot be replaced: stay read-only as before.
+                    readOnly = true
+                }
             }
+            lock.withLock { _generation &+= 1 }
         } else {
-            changedLocked()
+            let saved = saveLocked()
+            lock.withLock { _generation &+= 1 }
+            if !saved { failure = lock.withLock { _lastPersistenceError } ?? failure }
         }
+        // After the save, which resets the error on success.
+        lock.withLock { _lastPersistenceError = failure }
+        return failure == nil
     }
 
     /// Applies retention now (the poller calls this on every tick, so items
@@ -482,16 +582,19 @@ public final class ClipboardHistory: @unchecked Sendable {
         lock.withLock { _generation &+= 1 }
     }
 
-    private func saveLocked() {
-        guard !readOnly else { return }
+    @discardableResult
+    private func saveLocked() -> Bool {
+        guard !readOnly else { return false }
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             let data = try encoder.encode(IndexFile(schemaVersion: IndexFile.currentSchemaVersion, items: _items))
             try storage.writeAtomically(data, to: storage.indexURL)
             lock.withLock { _lastPersistenceError = nil }
+            return true
         } catch {
             lock.withLock { _lastPersistenceError = "\(error)" }
+            return false
         }
     }
 
@@ -504,7 +607,10 @@ public final class ClipboardHistory: @unchecked Sendable {
     }
 
     /// Longest prefix of `text` that fits in `maxBytes` UTF-8 bytes without
-    /// splitting a character.
+    /// splitting a character. When even the first character does not fit (one
+    /// huge grapheme cluster), falls back to cutting between its scalars, and
+    /// returns "" only when the first scalar alone is too large.
+    /// Cost: O(maxBytes).
     static func prefix(of text: String, maxBytes: Int) -> String {
         var bytes = 0
         var end = text.startIndex
@@ -514,6 +620,17 @@ public final class ClipboardHistory: @unchecked Sendable {
             if bytes + size > maxBytes { break }
             bytes += size
             end = next
+        }
+        if end == text.startIndex, let first = text.first {
+            var out = String.UnicodeScalarView()
+            var used = 0
+            for scalar in first.unicodeScalars {
+                let size = UTF8.width(scalar)
+                if used + size > maxBytes { break }
+                out.append(scalar)
+                used += size
+            }
+            return String(out)
         }
         return String(text[..<end])
     }

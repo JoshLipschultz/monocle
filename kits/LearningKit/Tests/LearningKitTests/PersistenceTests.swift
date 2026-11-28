@@ -62,10 +62,21 @@ import Testing
         let aside = dir.url.appendingPathComponent("learning.corrupt.json")
         #expect(try Data(contentsOf: aside) == Data("{ not json".utf8))
         #expect(!FileManager.default.fileExists(atPath: storage.fileURL.path))
-        // A second corruption replaces the older quarantined copy.
+        // A second corruption rotates: the newest copy takes the plain name,
+        // the first one is kept as .1. Only DirectoryStorage.quarantineCopies are kept.
         try Data("garbage 2".utf8).write(to: storage.fileURL)
         _ = LearningStore(storage: storage, clock: FakeClock(), scheduler: ManualScheduler())
         #expect(try Data(contentsOf: aside) == Data("garbage 2".utf8))
+        let first = dir.url.appendingPathComponent("learning.corrupt.1.json")
+        #expect(try Data(contentsOf: first) == Data("{ not json".utf8))
+        for k in 3...5 {
+            try Data("garbage \(k)".utf8).write(to: storage.fileURL)
+            _ = LearningStore(storage: storage, clock: FakeClock(), scheduler: ManualScheduler())
+        }
+        let names = try FileManager.default.contentsOfDirectory(atPath: dir.url.path).sorted()
+        #expect(names == ["learning.corrupt.1.json", "learning.corrupt.2.json", "learning.corrupt.json"])
+        #expect(try Data(contentsOf: aside) == Data("garbage 5".utf8))
+        #expect(try Data(contentsOf: dir.url.appendingPathComponent("learning.corrupt.2.json")) == Data("garbage 3".utf8))
         // Too large is refused without reading.
         var t = LearningTuning()
         t.maxFileBytes = 4
@@ -222,10 +233,48 @@ import Testing
         env.store.recordPick(query: "new", itemID: "y")
         try env.store.flush()
         env.clock.advance(days: 100)  // "old" is now 400 days unused, "new" 100
+        // Staleness is measured against the user's latest activity ("new", day
+        // 300), so 100 days without the launcher do not count yet: "old" is
+        // 300 days older than that and is kept.
         let t = env.reopened()
-        #expect(t.learnedPicks().map(\.query) == ["new"])
-        // x: 400 days unreferenced, usage ~ 2^-13 < floor: dropped. y kept (referenced).
-        #expect(t.usage().map(\.itemID) == ["y"])
+        #expect(t.learnedPicks().map(\.query) == ["new", "old"])
+        // Once the user is active again (day 400), "old" is 400 days behind.
+        t.recordPick(query: "sa", itemID: "z")
+        try t.flush()
+        let u = env.reopened()
+        #expect(u.learnedPicks().map(\.query) == ["new", "sa"])
+        // x: unreferenced, usage ~ 2^-13 < floor: dropped. y, z kept (referenced).
+        #expect(Set(u.usage().map(\.itemID)) == ["y", "z"])
+    }
+
+    @Test func longAbsenceKeepsEverything() throws {
+        let env = Env()
+        env.store.recordPick(query: "ch", itemID: "chrome")
+        env.store.recordPick(query: "ch", itemID: "chrome")
+        try env.store.flush()
+        env.clock.advance(days: 1_000)  // the launcher unused for almost 3 years
+        let t = env.reopened()
+        #expect(t.loadStatus == .loaded)
+        #expect(t.learnedItems(for: "ch").overrideID == "chrome")
+        // Usage still decays with real time.
+        #expect(t.usage()[0].score < 0.001)
+    }
+
+    @Test func storedFutureTimestampsAreKeptButNeverShownAhead() throws {
+        let env = Env()
+        env.store.recordPick(query: "ch", itemID: "chrome")
+        try env.store.flush()
+        let real = env.clock.now().timeIntervalSince1970
+        env.clock.set(real - 86_400)  // a launch with the clock one day behind
+        let t = env.reopened()
+        #expect(t.learnedPicks()[0].lastUsed.timeIntervalSince1970 == real - 86_400)
+        #expect(t.usage()[0].lastUsed.timeIntervalSince1970 == real - 86_400)
+        #expect(abs(t.usage()[0].score - 1) < 1e-12)  // never inflated above the stored value
+        t.recordPick(query: "", itemID: "other")
+        try t.flush()
+        env.clock.set(real)
+        let u = env.reopened()
+        #expect(u.learnedPicks()[0].lastUsed.timeIntervalSince1970 == real)  // history not rewritten
     }
 }
 

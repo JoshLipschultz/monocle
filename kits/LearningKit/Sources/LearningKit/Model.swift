@@ -46,6 +46,19 @@ struct TrieNode {
 struct Contribution {
     var query: Int32
     var factor: Double
+    /// Selection keys when there are more neighbours than the cap: nearer
+    /// first (higher factor), then the stronger habit (highest pick count in
+    /// that query), then the more recently used query.
+    var strength: Int32
+    var lastUsed: Double
+}
+
+/// True if neighbour `a` should be kept before `b`.
+@inline(__always)
+func ranksBefore(_ a: Contribution, _ b: Contribution) -> Bool {
+    if a.factor != b.factor { return a.factor > b.factor }
+    if a.strength != b.strength { return a.strength > b.strength }
+    return a.lastUsed > b.lastUsed
 }
 
 struct BFSEntry {
@@ -60,7 +73,7 @@ let maxUsage: Double = 1_000_000
 struct Model {
     var tuning: LearningTuning
     var items: [ItemRecord] = []
-    var itemIndex: [String: Int32] = [:]
+    var itemIndex: [ItemKey: Int32] = [:]
     var queries: [QueryRecord] = []
     var trie: [TrieNode] = [TrieNode(byte: 0)]
 
@@ -76,11 +89,13 @@ struct Model {
 
     init(tuning: LearningTuning) {
         self.tuning = tuning
-        contrib.reserveCapacity(64)
-        bfs.reserveCapacity(256)
+        // Every neighbour the walk can reach fits, so a warm `adjust` never grows them.
+        contrib.reserveCapacity(maxBFSNodes + tuning.distance + 2)
+        bfs.reserveCapacity(maxBFSNodes)
     }
 
-    /// Bound on trie nodes visited when looking for extensions of a query.
+    /// Bound on trie nodes visited when looking for extensions of a query
+    /// (`neighbourCap` is clamped to 1,024, so this is at most 16,384).
     var maxBFSNodes: Int { max(32, tuning.neighbourCap * 16) }
 
     // MARK: Decay
@@ -127,7 +142,7 @@ struct Model {
 
     mutating func rebuildIndexes() {
         itemIndex.removeAll(keepingCapacity: true)
-        for (i, item) in items.enumerated() { itemIndex[item.id] = Int32(i) }
+        for (i, item) in items.enumerated() { itemIndex[ItemKey(item.id)] = Int32(i) }
         trie.removeAll(keepingCapacity: true)
         trie.append(TrieNode(byte: 0))
         for i in queries.indices {
@@ -139,10 +154,14 @@ struct Model {
     // MARK: Recording
 
     mutating func internItem(_ id: String) -> Int32 {
-        if let i = itemIndex[id] { return i }
+        if let i = itemIndex[ItemKey(id)] { return i }
+        // Stored contiguous (a bridged NSString id is copied once here, off the
+        // hot path), so later comparisons against it take the memcmp path.
+        var stored = id
+        stored.makeContiguousUTF8()
         let i = Int32(items.count)
-        items.append(ItemRecord(id: id, usage: 0, usageAt: 0))
-        itemIndex[id] = i
+        items.append(ItemRecord(id: stored, usage: 0, usageAt: 0))
+        itemIndex[ItemKey(stored)] = i
         return i
     }
 
@@ -207,7 +226,7 @@ struct Model {
 
     mutating func forget(key: UnsafeBufferPointer<UInt8>, id: String, now: Double) -> Bool {
         let q = lookup(key)
-        guard q >= 0, let item = itemIndex[id] else { return false }
+        guard q >= 0, let item = itemIndex[ItemKey(id)] else { return false }
         var rec = queries[Int(q)]
         guard let p = rec.picks.firstIndex(where: { $0.item == item }) else { return false }
         rec.picks.remove(at: p)
@@ -219,7 +238,7 @@ struct Model {
     }
 
     mutating func forget(ids: Set<String>, now: Double) -> Bool {
-        let doomed = Set(ids.compactMap { itemIndex[$0] })
+        let doomed = Set(ids.compactMap { itemIndex[ItemKey($0)] })
         guard !doomed.isEmpty else { return false }
         compact(now: now, removingItems: doomed)
         return true
@@ -232,6 +251,20 @@ struct Model {
         trie = [TrieNode(byte: 0)]
     }
 
+    /// The time staleness is measured at: the earlier of `now` and the newest
+    /// timestamp in the store (latest pick or use). Measuring against the
+    /// user's latest activity means one launch with a wrong clock (ahead or
+    /// behind) or a long absence never wipes learning; a query is dropped once
+    /// it is `maxQueryAge` older than what the user has done since. A corrupt
+    /// far-future timestamp cannot push the reference past the real clock.
+    func stalenessReference(now: Double) -> Double {
+        var newest = -Double.infinity
+        for rec in queries where rec.lastUsed > newest { newest = rec.lastUsed }
+        for item in items where item.usageAt > newest { newest = item.usageAt }
+        guard newest.isFinite else { return now }
+        return now.isFinite ? min(now, newest) : newest
+    }
+
     /// Drops stale and over-cap entries and renumbers everything.
     /// Cost: O(items + queries x picks), plus a sort when over a cap. Runs on
     /// load, on forget, and when a pick pushes the store over a cap (then it
@@ -239,18 +272,23 @@ struct Model {
     mutating func compact(now: Double, removingItems removed: Set<Int32> = []) {
         let t = tuning
         let target = min(max(t.evictionTarget.isFinite ? t.evictionTarget : 0.9, 0), 1)
+        let ref = stalenessReference(now: now)
 
-        // 1. Queries: drop removed items' picks, empty and stale queries.
+        // 1. Queries: drop removed items' picks, stale picks (never the owner or
+        //    the run holder), then empty and stale queries.
         var kept: [QueryRecord] = []
         kept.reserveCapacity(queries.count)
-        let oldest = now - (t.maxQueryAge.isFinite ? t.maxQueryAge : .infinity)
+        let oldest = ref - (t.maxQueryAge.isFinite ? max(t.maxQueryAge, 0) : .infinity)
         for var rec in queries {
             if !removed.isEmpty {
                 rec.picks.removeAll { removed.contains($0.item) }
                 if removed.contains(rec.owner) { rec.owner = -1 }
                 if removed.contains(rec.lastPicked) { rec.lastPicked = -1; rec.run = 0 }
             }
-            if rec.picks.isEmpty || rec.lastUsed < oldest { continue }
+            if rec.lastUsed < oldest || rec.picks.isEmpty { continue }
+            let owner = rec.owner, last = rec.lastPicked
+            rec.picks.removeAll { $0.lastUsed < oldest && $0.item != owner && $0.item != last }
+            if rec.picks.isEmpty { continue }
             kept.append(rec)
         }
         let queryCap = max(0, t.maxQueries)
@@ -261,21 +299,25 @@ struct Model {
         }
 
         // 2. Items: keep referenced ones, and unreferenced ones still in use.
-        var referenced = [Bool](repeating: false, count: items.count)
-        for rec in kept { for p in rec.picks { referenced[Int(p.item)] = true } }
+        //    Priority when over the cap: override owners, then other
+        //    referenced items, then unreferenced ones; most used first within each.
+        var priority = [UInt8](repeating: 0, count: items.count)
+        for rec in kept {
+            for p in rec.picks where priority[Int(p.item)] < 1 { priority[Int(p.item)] = 1 }
+            if rec.owner >= 0 { priority[Int(rec.owner)] = 2 }
+        }
         var survivors: [Int32] = []
         survivors.reserveCapacity(items.count)
         for i in items.indices where !removed.contains(Int32(i)) {
-            if referenced[i] || decayedUsage(items[i], now: now) >= t.frecencyFloor { survivors.append(Int32(i)) }
+            if priority[i] > 0 || decayedUsage(items[i], now: ref) >= t.frecencyFloor { survivors.append(Int32(i)) }
         }
         let itemCap = max(0, t.maxItems)
         if survivors.count > itemCap {
             let keep = Int(Double(itemCap) * target)
-            // Keep referenced items first, then the most used; the tail is evicted.
             survivors.sort {
-                let a = referenced[Int($0)], b = referenced[Int($1)]
-                if a != b { return a }
-                return decayedUsage(items[Int($0)], now: now) > decayedUsage(items[Int($1)], now: now)
+                let a = priority[Int($0)], b = priority[Int($1)]
+                if a != b { return a > b }
+                return decayedUsage(items[Int($0)], now: ref) > decayedUsage(items[Int($1)], now: ref)
             }
             survivors.removeSubrange(min(keep, survivors.count)...)
             survivors.sort()
@@ -310,10 +352,18 @@ struct Model {
 
     // MARK: Hot path
 
-    /// Gathers the queries whose picks apply to `key`: the exact query (factor
-    /// 1), its prefixes and its extensions up to `distance` characters away
-    /// (factor carry^d). Returns the exact query's override owner, or -1.
-    /// Cost: one pass over the key bytes + at most `maxBFSNodes` trie nodes.
+    /// Gathers the queries whose picks apply to `key` into `contrib`: the
+    /// exact query (factor 1, always kept) and up to `neighbourCap` of its
+    /// prefixes and extensions within `distance` characters (factor carry^d).
+    /// Every neighbour the bounded walk reaches is considered; when there are
+    /// more than the cap, the nearest are kept, then the strongest habits,
+    /// then the most recently used, so the cap never depends on trie order.
+    /// Returns the exact query's override owner, or -1.
+    ///
+    /// Cost: one pass over the key bytes, at most `maxBFSNodes` trie nodes
+    /// (256 by default), one look at each reached neighbour's picks (<= 8),
+    /// and, only when over the cap, a bounded insertion of O(n x cap)
+    /// compares. No allocation (scratch capacity is reserved for the budget).
     mutating func collectContributions(_ key: UnsafeBufferPointer<UInt8>) -> Int32 {
         contrib.removeAll(keepingCapacity: true)
         guard !key.isEmpty, key.count <= tuning.maxQueryBytes, !queries.isEmpty else { return -1 }
@@ -324,60 +374,90 @@ struct Model {
         var length: Int32 = 0  // in Unicode scalars
         for b in key where (b & 0xC0) != 0x80 { length += 1 }
 
-        // Exact match and prefixes, in one walk.
+        // Exact match and prefixes, in one walk. Slot 0 is reserved for the
+        // exact query; neighbours follow.
+        contrib.append(Contribution(query: -1, factor: 1, strength: 0, lastUsed: 0))
         var node: Int32 = 0
         var scalars: Int32 = 0
-        var neighbours = 0
         var matched = true
         for b in key {
             if (b & 0xC0) != 0x80 {
                 if node != 0 {
                     let q = trie[Int(node)].query
                     let d = length - scalars
-                    if q >= 0, d <= maxD, neighbours < cap {
-                        contrib.append(Contribution(query: q, factor: pow(carry, Double(d))))
-                        neighbours += 1
-                    }
+                    if q >= 0, d <= maxD { appendNeighbour(q, factor: pow(carry, Double(d))) }
                 }
                 scalars += 1
             }
             node = child(of: node, byte: b)
             if node < 0 { matched = false; break }
         }
-        guard matched else { return -1 }
         var owner: Int32 = -1
-        let exact = trie[Int(node)].query
-        if exact >= 0 {
-            contrib.append(Contribution(query: exact, factor: 1))
-            owner = queries[Int(exact)].owner
-        }
-
-        // Extensions, nearest first.
-        guard maxD > 0, neighbours < cap else { return owner }
-        bfs.removeAll(keepingCapacity: true)
-        bfs.append(BFSEntry(node: node, depth: 0))
-        var head = 0
-        let nodeBudget = maxBFSNodes
-        outer: while head < bfs.count {
-            let entry = bfs[head]
-            head += 1
-            var c = trie[Int(entry.node)].firstChild
-            while c >= 0 {
-                let n = trie[Int(c)]
-                let d = (n.byte & 0xC0) != 0x80 ? entry.depth + 1 : entry.depth
-                if d <= maxD {
-                    if n.query >= 0 {
-                        contrib.append(Contribution(query: n.query, factor: pow(carry, Double(d))))
-                        neighbours += 1
-                        if neighbours >= cap { break outer }
+        if matched {
+            let exact = trie[Int(node)].query
+            if exact >= 0 {
+                contrib[0].query = exact
+                owner = queries[Int(exact)].owner
+            }
+            // Extensions, breadth first.
+            if maxD > 0, cap > 0 {
+                bfs.removeAll(keepingCapacity: true)
+                bfs.append(BFSEntry(node: node, depth: 0))
+                var head = 0
+                let nodeBudget = maxBFSNodes
+                outer: while head < bfs.count {
+                    let entry = bfs[head]
+                    head += 1
+                    var c = trie[Int(entry.node)].firstChild
+                    while c >= 0 {
+                        let n = trie[Int(c)]
+                        let d = (n.byte & 0xC0) != 0x80 ? entry.depth + 1 : entry.depth
+                        if d <= maxD {
+                            if n.query >= 0 { appendNeighbour(n.query, factor: pow(carry, Double(d))) }
+                            if bfs.count >= nodeBudget { break outer }
+                            bfs.append(BFSEntry(node: c, depth: d))
+                        }
+                        c = n.next
                     }
-                    if bfs.count >= nodeBudget { break outer }
-                    bfs.append(BFSEntry(node: c, depth: d))
                 }
-                c = n.next
             }
         }
+        let hasExact = contrib[0].query >= 0
+        if !hasExact { contrib.removeFirst() }  // shifts at most the budget, no allocation
+        selectNeighbours(from: hasExact ? 1 : 0, cap: cap)
         return owner
+    }
+
+    @inline(__always)
+    private mutating func appendNeighbour(_ q: Int32, factor: Double) {
+        var strength: Int32 = 0
+        for p in queries[Int(q)].picks where p.count > strength { strength = p.count }
+        contrib.append(Contribution(query: q, factor: factor, strength: strength, lastUsed: queries[Int(q)].lastUsed))
+    }
+
+    /// Keeps the best `cap` neighbours in `contrib[from...]` (see `ranksBefore`),
+    /// in place: a bounded insertion sort into the first `cap` slots.
+    private mutating func selectNeighbours(from start: Int, cap: Int) {
+        let n = contrib.count - start
+        guard n > cap else { return }
+        contrib.withUnsafeMutableBufferPointer { buf in
+            var kept = 0  // buf[start ..< start + kept] is sorted best first
+            for i in start..<buf.count {
+                let x = buf[i]
+                if kept == cap {
+                    if cap == 0 || !ranksBefore(x, buf[start + cap - 1]) { continue }
+                    kept -= 1  // the worst kept one is dropped
+                }
+                var j = start + kept
+                while j > start, ranksBefore(x, buf[j - 1]) {
+                    buf[j] = buf[j - 1]
+                    j -= 1
+                }
+                buf[j] = x
+                kept += 1
+            }
+        }
+        contrib.removeSubrange((start + cap)...)
     }
 
     /// Re-scores and re-orders `candidates` in place. See `LearningStore.adjust`.
@@ -394,7 +474,7 @@ struct Model {
             var overrideAt = -1
             var bestOther = -Double.infinity
             for i in 0..<buf.count {
-                let idx = itemIndex[buf[i].id] ?? -1
+                let idx = itemIndex[ItemKey(buf[i].id)] ?? -1
                 var learned = 0.0
                 var usage = 0.0
                 if idx >= 0 {

@@ -59,6 +59,23 @@ public struct ClipboardPollerConfiguration: Sendable, Equatable {
         self.maxInterval = max(self.baseInterval, maxInterval)
         self.backoffMultiplier = max(1.0, backoffMultiplier)
         self.idleTicksBeforeBackoff = max(0, idleTicksBeforeBackoff)
+        self = normalized()
+    }
+
+    /// Smallest interval the poller will ever schedule.
+    public static let minimumInterval: TimeInterval = 0.01
+
+    /// A copy with every field forced into its valid range (non-finite or
+    /// too-small intervals become `minimumInterval`, `maxInterval` is at
+    /// least `baseInterval`, the multiplier is at least 1). The fields are
+    /// plain `var`s, so `ClipboardPoller` applies this to whatever it is given.
+    public func normalized() -> ClipboardPollerConfiguration {
+        var c = self
+        c.baseInterval = baseInterval.isFinite ? max(Self.minimumInterval, baseInterval) : Self.minimumInterval
+        c.maxInterval = maxInterval.isFinite ? max(c.baseInterval, maxInterval) : c.baseInterval
+        c.backoffMultiplier = backoffMultiplier.isFinite ? max(1.0, backoffMultiplier) : 1.0
+        c.idleTicksBeforeBackoff = max(0, idleTicksBeforeBackoff)
+        return c
     }
 }
 
@@ -69,6 +86,10 @@ public struct ClipboardPollerConfiguration: Sendable, Equatable {
 ///   the history was enabled, or while it was paused, is never recorded.
 /// - Each tick costs one `changeCount` read plus an O(n) retention check;
 ///   pasteboard data is read only when the count changed.
+/// - A change is recorded only if `changeCount` is the same before the type
+///   check and after the last data read, and the poller is still running and
+///   not paused at that point; otherwise the read is thrown away and the new
+///   contents are judged afresh (fresh types, fresh source app) on the next tick.
 /// - While nothing changes, the interval grows from `baseInterval` to
 ///   `maxInterval`; any change (or `pollNow()`) snaps it back.
 /// - While paused or stopped no timer is scheduled at all.
@@ -81,7 +102,14 @@ public final class ClipboardPoller: @unchecked Sendable {
     private let onOutcome: (@Sendable (CaptureOutcome) -> Void)?
 
     private let lock = NSLock()       // guards the state below
-    private let pollLock = NSLock()   // serialises polls (timer vs pollNow)
+    /// Serialises pasteboard reads + captures (timer vs `pollNow`). Never held
+    /// while calling `sourceApp` or `onOutcome`, so both may call back into
+    /// the poller.
+    private let pollLock = NSLock()
+    /// Bumped whenever the baseline is set from outside a poll (start,
+    /// resume, ignoreCurrentContents), so an in-flight poll does not
+    /// overwrite a newer baseline with an older change count.
+    private var baselineVersion: UInt64 = 0
     private var running = false
     private var paused = false
     private var epoch: UInt64 = 0
@@ -91,10 +119,17 @@ public final class ClipboardPoller: @unchecked Sendable {
     private var interval: TimeInterval
 
     /// - Parameters:
-    ///   - sourceApp: asked once per detected change for the app to attribute
-    ///     it to (typically the frontmost app). Called on the scheduler's thread.
+    ///   - configuration: used after `normalized()`, so out-of-range values
+    ///     cannot produce a zero-delay loop.
+    ///   - sourceApp: asked once per detected change, before the pasteboard
+    ///     is read, for the app to attribute it to (typically the frontmost
+    ///     app). Called on the polling thread (the scheduler's, or the
+    ///     caller's for `pollNow()`), outside all locks.
     ///   - onOutcome: called after every detected change with what happened,
-    ///     including skips. Called on the scheduler's thread, outside all locks.
+    ///     including skips. Called on the polling thread, outside all locks.
+    ///
+    /// Both closures may call any method of the poller or the history,
+    /// including `pollNow()` and `ignoreCurrentContents()`.
     public init(pasteboard: any ClipboardPasteboard,
                 history: ClipboardHistory,
                 scheduler: any ClipboardScheduler,
@@ -104,6 +139,7 @@ public final class ClipboardPoller: @unchecked Sendable {
         self.pasteboard = pasteboard
         self.history = history
         self.scheduler = scheduler
+        let configuration = configuration.normalized()
         self.configuration = configuration
         self.sourceApp = sourceApp
         self.onOutcome = onOutcome
@@ -128,6 +164,7 @@ public final class ClipboardPoller: @unchecked Sendable {
         guard !running else { return }
         running = true
         lastChangeCount = count
+        baselineVersion &+= 1
         if !paused { rescheduleLocked(resetInterval: true) }
     }
 
@@ -139,6 +176,8 @@ public final class ClipboardPoller: @unchecked Sendable {
     }
 
     /// Stops recording until `resume()`. Can be called before `start()`.
+    /// Once this returns nothing more is recorded: a capture already in
+    /// progress on another thread is discarded before it is stored.
     public func pause() {
         lock.lock(); defer { lock.unlock() }
         paused = true
@@ -152,6 +191,7 @@ public final class ClipboardPoller: @unchecked Sendable {
         guard paused else { return }
         paused = false
         lastChangeCount = count
+        baselineVersion &+= 1
         if running { rescheduleLocked(resetInterval: true) }
     }
 
@@ -175,11 +215,15 @@ public final class ClipboardPoller: @unchecked Sendable {
     /// a new copy. Call it right after writing. Without it the restored item
     /// is simply re-captured: it moves to the top, its copy count goes up and
     /// its source app becomes whatever the host reports.
+    ///
+    /// Waits for a poll in progress on another thread; safe to call from the
+    /// `sourceApp` and `onOutcome` closures.
     public func ignoreCurrentContents() {
         pollLock.lock(); defer { pollLock.unlock() }
         let count = pasteboard.changeCount
         lock.lock(); defer { lock.unlock() }
         lastChangeCount = count
+        baselineVersion &+= 1
     }
 
     private func fire(_ firedEpoch: UInt64) {
@@ -204,19 +248,53 @@ public final class ClipboardPoller: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// One check. Returns nil when the change count is unchanged.
+    /// True while a capture begun under baseline `version` should still be
+    /// stored: running, not paused, and not re-baselined (pause + resume, or
+    /// `ignoreCurrentContents()`) since it began.
+    private func isWanted(since version: UInt64) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return running && !paused && baselineVersion == version
+    }
+
+    /// One check. Returns nil when the change count is unchanged, when the
+    /// poller was paused or stopped meanwhile, or when the pasteboard changed
+    /// again after `sourceApp` was asked (the next tick tries again).
     private func poll() -> CaptureOutcome? {
-        pollLock.lock(); defer { pollLock.unlock() }
-        let count = pasteboard.changeCount
-        lock.lock()
-        let changed = running && !paused && count != lastChangeCount
-        if changed { lastChangeCount = count }
-        lock.unlock()
         history.prune()
-        guard changed else { return nil }
-        let outcome = history.capture(from: pasteboard, sourceApp: sourceApp())
-        onOutcome?(outcome)
-        return outcome
+
+        // Cheap look, so `sourceApp` is only asked when there is a change and
+        // is asked outside `pollLock`.
+        let glimpse = pasteboard.changeCount
+        lock.lock()
+        let maybeChanged = running && !paused && glimpse != lastChangeCount
+        lock.unlock()
+        guard maybeChanged else { return nil }
+        let app = sourceApp()
+
+        pollLock.lock()
+        lock.lock()
+        let wanted = running && !paused
+        let last = lastChangeCount
+        let version = baselineVersion
+        lock.unlock()
+        // Re-check: `sourceApp` may have called `ignoreCurrentContents()`, or
+        // another thread may have handled this change already.
+        guard wanted, pasteboard.changeCount != last else {
+            pollLock.unlock()
+            return nil
+        }
+        // Only the copy `sourceApp` was asked about (`glimpse`) is judged; a
+        // newer one waits for the next tick and a fresh `sourceApp` answer.
+        let result = history.capture(from: pasteboard, sourceApp: app, expectedChangeCount: glimpse, stillWanted: { self.isWanted(since: version) })
+        if let seen = result.changeCount {
+            lock.lock()
+            if baselineVersion == version { lastChangeCount = seen }
+            lock.unlock()
+        }
+        pollLock.unlock()
+
+        if let outcome = result.outcome { onOutcome?(outcome) }
+        return result.outcome
     }
 
     private func cancelLocked() {

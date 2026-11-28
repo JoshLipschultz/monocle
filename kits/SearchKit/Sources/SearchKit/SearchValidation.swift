@@ -18,6 +18,10 @@ public struct SearchValidationIssue: Error, Sendable, Equatable {
         case tooLong
         /// The keyword would be read as a web address ("a.com").
         case looksLikeURL
+        /// The keyword contains a character that cannot be seen or typed: a
+        /// format character (zero-width space or joiner, byte-order mark,
+        /// bidi control, soft hyphen) or a combining mark with no base.
+        case invisibleCharacters
         case template(SearchTemplateError)
     }
 
@@ -58,6 +62,7 @@ public enum SearchValidation {
         }) {
             reasons.append(.containsWhitespace)
         }
+        if hasInvisibleCharacters(k) { reasons.append(.invisibleCharacters) }
         if k.count > maxKeywordLength { reasons.append(.tooLong) }
         let reservedLower = Set(reserved.map { $0.lowercased() })
         // A reserved prefix character also rules out keywords starting with it
@@ -71,6 +76,20 @@ public enum SearchValidation {
             reasons.append(.duplicate(of: clash.id))
         }
         return reasons
+    }
+
+    /// True for a format character (general category Cf: U+200B-U+200F,
+    /// U+202A-U+202E, U+2060, U+FEFF, U+00AD …) anywhere, or a combining
+    /// mark at the start. Variation selectors are left alone, so a plain
+    /// emoji keyword is fine; an emoji sequence joined with U+200D is not.
+    static func hasInvisibleCharacters(_ keyword: String) -> Bool {
+        if let first = keyword.unicodeScalars.first {
+            switch first.properties.generalCategory {
+            case .nonspacingMark, .spacingMark, .enclosingMark: return true
+            default: break
+            }
+        }
+        return keyword.unicodeScalars.contains { $0.properties.generalCategory == .format }
     }
 
     /// Checks a whole engine against the rest of the table. An empty result

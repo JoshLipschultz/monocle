@@ -21,13 +21,19 @@ private final class NoPreserveStorage: SearchStorage {
     func preserveUnreadable(_ data: Data) throws { throw Boom() }
 }
 
-/// Holds bytes but always fails to load them.
+/// Holds bytes it cannot read back (think: a file with the wrong permissions)
+/// until they are replaced by a save. The store re-reads before every edit,
+/// so a storage that could never be read would rightly never be written.
 private final class FlakyStorage: SearchStorage {
     struct Boom: Error {}
     let stored: Mutex<Data?>
+    let readable = Mutex(false)
     init(_ data: Data?) { stored = Mutex(data) }
-    func load() throws -> Data? { throw Boom() }
-    func save(_ data: Data) throws { stored.withLock { $0 = data } }
+    func load() throws -> Data? {
+        guard readable.withLock({ $0 }) else { throw Boom() }
+        return stored.withLock { $0 }
+    }
+    func save(_ data: Data) throws { stored.withLock { $0 = data }; readable.withLock { $0 = true } }
 }
 
 @Suite struct TemplateLiteralEncodingTests {
@@ -301,7 +307,7 @@ private final class FlakyStorage: SearchStorage {
         "cash.app", "Monocle.app", "id_ed25519.pub", "a.b.c.app", "min.d.ts",
         "https://example.com:0", "https://example.com:65536", "https://example.com:", "https://example.com:8o",
         "http://1.2.3", "http://1.2.3.4.5", "http://999.1.1.1", "http://example.123",
-        "https://a..b", "https://-a.com", "https://exa_mple.com", "https://.", "https://..", "https://@", "https://user@",
+        "https://a..b", "https://-a.com", "exa_mple.com", "my_file.py", "https://.", "https://..", "https://@", "https://user@",
         "https://[::1", "https://[::1]x", "https://a:b:c",
         "example.com://x", "ftp.example.com://x", "next=https://x.com",
     ])

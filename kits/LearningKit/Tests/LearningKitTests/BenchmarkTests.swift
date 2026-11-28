@@ -71,6 +71,14 @@ private func benchmarkFixture() -> (LearningStore, [Candidate]) {
     return (s, cands)
 }
 
+/// True in optimised builds (`swift test -c release -Xswiftc -enable-testing`),
+/// where the latency and allocation claims are asserted.
+#if DEBUG
+let isReleaseBuild = false
+#else
+let isReleaseBuild = true
+#endif
+
 struct SeededRNG: RandomNumberGenerator {
     var state: UInt64
     init(seed: UInt64) { state = seed }
@@ -111,8 +119,9 @@ struct SeededRNG: RandomNumberGenerator {
             let worst = Double(samples[iterations - 1]) / 1_000
             print(String(format: "[LearningKit] adjust K=50 near caps, query %@: median %.2f us, p99 %.2f us, max %.2f us",
                          "\"\(query)\"", median, p99, worst))
-            // Measured, not asserted tightly (debug builds and loaded machines vary).
-            #expect(median < 5_000)
+            // Debug builds are unoptimised (about 10x slower): only a sanity
+            // bound there. Release asserts the brief's budget (measured ~9 us).
+            #expect(median < (isReleaseBuild ? 50 : 5_000), "median \(median) us")
         }
     }
 
@@ -138,7 +147,12 @@ struct SeededRNG: RandomNumberGenerator {
         print(String(format: "[LearningKit] recordPick near caps: %.2f us per pick", per))
     }
 
-    @Test func adjustDoesNotAllocateWhenWarm() {
+    /// Release only: unoptimised builds box closure contexts and call generic
+    /// code unspecialised, so they allocate on every call (~950 per adjust);
+    /// the claim is about the shipped, optimised build. Shown as skipped in a
+    /// plain `swift test`.
+    @Test(.enabled(if: isReleaseBuild, "allocation claim is checked in release builds only"))
+    func adjustDoesNotAllocateWhenWarm() {
         hookLock.withLock { _ in
             let (s, template) = benchmarkFixture()
             var c = template
@@ -149,7 +163,7 @@ struct SeededRNG: RandomNumberGenerator {
                 for _ in 0..<100 { _ = [Int](repeating: 1, count: 64 + Int.random(in: 0...1)) }
             }
             guard let control, control >= 100 else {
-                print("[LearningKit] malloc_logger hook unavailable (control = \(String(describing: control))); allocation claim not measured")
+                Issue.record("malloc_logger hook unavailable (control = \(String(describing: control))); allocation claim not measured")
                 return
             }
             var queries = ["ch", "c", "chr", "zzzz", "", "CH ", "chess game"]
@@ -161,13 +175,7 @@ struct SeededRNG: RandomNumberGenerator {
             }
             queries.removeAll()
             print("[LearningKit] heap allocations in 1,000 warm adjust calls (ASCII queries): \(count ?? -1); control \(control)")
-            #if DEBUG
-            // Unoptimised builds box closure captures and call generic code
-            // unspecialised, so they allocate; the claim is about release builds
-            // (`swift test -c release -Xswiftc -enable-testing`).
-            #else
             #expect(count == 0)
-            #endif
         }
     }
 

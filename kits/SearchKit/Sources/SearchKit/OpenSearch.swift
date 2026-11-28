@@ -44,6 +44,10 @@ public enum OpenSearchError: Error, Equatable, Sendable {
     case invalidTemplate(SearchTemplateError)
     /// A required template parameter SearchKit has no value for.
     case unsupportedParameter(String)
+    /// Not UTF-8 (or an ASCII-compatible single-byte encoding) or UTF-16:
+    /// the detected or declared encoding. Refused because the DTD check is
+    /// only made in those encodings.
+    case unsupportedEncoding(String)
 }
 
 /// Parses an OpenSearch 1.1 description document from bytes already in hand.
@@ -55,6 +59,8 @@ public enum OpenSearchParser {
     public static func parse(_ data: Data) throws(OpenSearchError) -> OpenSearchDescription {
         guard !data.isEmpty else { throw .empty }
         guard data.count <= maxDocumentBytes else { throw .tooLarge }
+        // Only encodings the DTD check below can see through are accepted.
+        try checkEncoding(data)
         // DTDs and entity declarations have no place in these documents and
         // are the vector for entity-expansion attacks: refuse outright.
         // Checked on the raw bytes in UTF-8 and both UTF-16 byte orders; the
@@ -83,30 +89,34 @@ public enum OpenSearchParser {
         let shortName = collapse(delegate.shortName)
         guard !shortName.isEmpty else { throw .missingShortName }
 
-        var searchTemplate: String?
-        var suggestions: String?
+        // The first usable candidate of each kind wins. A candidate that
+        // needs a parameter SearchKit cannot supply, or whose template does
+        // not compile (too long, too many placeholders, bad host …), is
+        // skipped; if no results candidate is usable the first one's error
+        // is reported. An unusable suggestions template is never fatal.
+        var resolvedTemplate: String?
+        var resolvedSuggestions: String?
+        var firstError: OpenSearchError?
         for url in delegate.urls {
             guard url.method == "get", !url.template.isEmpty else { continue }
             let isResults = url.rel.isEmpty || url.rel.contains("results")
             let isSuggestions = url.rel.contains("suggestions")
             switch url.mediaType {
             case "text/html", "application/xhtml+xml":
-                if searchTemplate == nil && isResults { searchTemplate = url.fullTemplate }
+                guard resolvedTemplate == nil, isResults else { continue }
+                do {
+                    resolvedTemplate = try usable(url)
+                } catch {
+                    if firstError == nil { firstError = error }
+                }
             case "application/x-suggestions+json", "application/json":
-                if suggestions == nil && (isResults || isSuggestions) { suggestions = url.fullTemplate }
+                guard resolvedSuggestions == nil, isResults || isSuggestions else { continue }
+                resolvedSuggestions = try? usable(url)
             default:
                 break
             }
         }
-        guard let rawTemplate = searchTemplate else { throw .noSearchURL }
-        let resolved = try resolveParameters(rawTemplate)
-        do { _ = try SearchTemplate(resolved) } catch { throw .invalidTemplate(error) }
-
-        // A broken suggestions template is dropped, not fatal.
-        var resolvedSuggestions: String?
-        if let s = suggestions, let r = try? resolveParameters(s), (try? SearchTemplate(r)) != nil {
-            resolvedSuggestions = r
-        }
+        guard let resolved = resolvedTemplate else { throw firstError ?? .noSearchURL }
 
         let image = delegate.images.map(collapse).first { !$0.isEmpty }
         let longName = collapse(delegate.longName)
@@ -148,6 +158,83 @@ public enum OpenSearchParser {
         }
         out += rest
         return out
+    }
+
+    /// Encoding labels accepted in the XML declaration, by what the first
+    /// bytes look like. Every "ASCII" one keeps ASCII bytes as themselves,
+    /// so `<!DOCTYPE` cannot hide from the byte scan.
+    private static let asciiLabels: Set<String> = [
+        "utf-8", "utf8", "us-ascii", "ascii", "iso-8859-1", "latin1", "windows-1252",
+    ]
+    private static let utf16Labels: Set<String> = ["utf-16", "utf-16le", "utf-16be"]
+
+    /// Throws unless the document is UTF-8/ASCII-compatible or UTF-16, judged
+    /// by its first bytes and by every `encoding` label in its XML
+    /// declaration. What the XML parser would do with any other encoding is
+    /// not something SearchKit relies on.
+    private static func checkEncoding(_ data: Data) throws(OpenSearchError) {
+        let head = [UInt8](data.prefix(1024))
+        func starts(_ prefix: [UInt8]) -> Bool { head.starts(with: prefix) }
+        // UTF-32 first: its little-endian BOM begins with the UTF-16 one.
+        if starts([0x00, 0x00, 0xFE, 0xFF]) || starts([0xFF, 0xFE, 0x00, 0x00])
+            || starts([0x00, 0x00, 0xFF, 0xFE]) || starts([0xFE, 0xFF, 0x00, 0x00])
+            || starts([0x00, 0x00, 0x00]) || (head.count >= 4 && head[1] == 0 && head[2] == 0 && head[3] == 0) {
+            throw .unsupportedEncoding("UTF-32")
+        }
+        let utf16 = starts([0xFE, 0xFF]) || starts([0xFF, 0xFE])
+            || (head.count >= 2 && (head[0] == 0) != (head[1] == 0))
+        // The declaration is ASCII in every accepted encoding: drop the BOM
+        // and, for UTF-16, the zero bytes, and read it as ASCII.
+        var ascii = head[...]
+        if utf16 {
+            if starts([0xFE, 0xFF]) || starts([0xFF, 0xFE]) { ascii = ascii.dropFirst(2) }
+            // Markup in UTF-16 starts with ASCII characters, so zero and
+            // non-zero bytes strictly alternate. Anything else (the unusual
+            // UCS-4 byte orders, `00 3C 00 00`) is not UTF-16.
+            let lead = Array(ascii.prefix(4))
+            guard lead.count == 4, (lead[0] == 0) != (lead[1] == 0), (lead[0] == 0) == (lead[2] == 0),
+                  (lead[1] == 0) == (lead[3] == 0) else {
+                throw .malformedXML("not UTF-8 or UTF-16 markup")
+            }
+            ascii = ArraySlice(ascii.filter { $0 != 0 })
+        } else if starts([0xEF, 0xBB, 0xBF]) {
+            ascii = ascii.dropFirst(3)
+        }
+        let isSpace: (UInt8) -> Bool = { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }
+        guard let first = ascii.first(where: { !isSpace($0) }) else { throw .malformedXML("no element") }
+        guard first == UInt8(ascii: "<") else {
+            // Not markup in any accepted encoding (plain text, EBCDIC, …).
+            throw .malformedXML("document does not start with \"<\"")
+        }
+        guard ascii.starts(with: Array("<?xml".utf8)) else { return }   // no declaration: UTF-8 or UTF-16
+        let text = String(decoding: ascii, as: UTF8.self)
+        guard let end = text.range(of: "?>") else { throw .malformedXML("unterminated XML declaration") }
+        let lowered = text[..<end.lowerBound].lowercased()
+        var declaration = Substring(lowered)
+        let allowed = utf16 ? utf16Labels : asciiLabels
+        while let r = declaration.range(of: "encoding") {
+            var rest = declaration[r.upperBound...].drop(while: { $0.isWhitespace })
+            guard rest.first == "=" else { throw .unsupportedEncoding("unreadable declaration") }
+            rest = rest.dropFirst().drop(while: { $0.isWhitespace })
+            guard let quote = rest.first, quote == "\"" || quote == "'",
+                  let close = rest.dropFirst().firstIndex(of: quote) else {
+                throw .unsupportedEncoding("unreadable declaration")
+            }
+            let label = String(rest[rest.index(after: rest.startIndex)..<close])
+            guard allowed.contains(label) else { throw .unsupportedEncoding(label) }
+            declaration = rest[rest.index(after: close)...]
+        }
+    }
+
+    /// The candidate's template with parameters resolved, if it compiles.
+    private static func usable(_ url: URLElement) throws(OpenSearchError) -> String {
+        // Nothing this long can compile; refuse before building anything.
+        guard url.template.utf8.count <= SearchTemplate.maxTemplateBytes * 4 else {
+            throw .invalidTemplate(.tooLong)
+        }
+        let resolved = try resolveParameters(url.fullTemplate)
+        do { _ = try SearchTemplate(resolved) } catch { throw .invalidTemplate(error) }
+        return resolved
     }
 
     private static func collapse(_ s: String) -> String {
@@ -195,9 +282,12 @@ public enum OpenSearchParser {
             var out: [UInt8] = []
             var inPlaceholder = false
             let bytes = Array(text.utf8)
+            // Found once, so the pass stays linear: a "{" opens a placeholder
+            // only if some "}" follows it.
+            let lastClose = keepingPlaceholders ? (bytes.lastIndex(of: UInt8(ascii: "}")) ?? -1) : -1
             for (i, b) in bytes.enumerated() {
                 if keepingPlaceholders {
-                    if !inPlaceholder, b == UInt8(ascii: "{"), bytes[i...].contains(UInt8(ascii: "}")) {
+                    if !inPlaceholder, b == UInt8(ascii: "{"), i < lastClose {
                         inPlaceholder = true
                     }
                     if inPlaceholder {

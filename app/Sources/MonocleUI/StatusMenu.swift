@@ -243,6 +243,14 @@ public final class SystemActionHost: ActionHost {
         for app in running(at: url) { app.terminate() }
     }
 
+    public func hideApplication(at url: URL) {
+        for app in running(at: url) { app.hide() }
+    }
+
+    public func forceQuitApplication(at url: URL) {
+        for app in running(at: url) { app.forceTerminate() }
+    }
+
     /// Finder's Get Info. Needs the user's permission to control Finder the first time.
     public func showInfo(_ url: URL) {
         let escaped = url.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")

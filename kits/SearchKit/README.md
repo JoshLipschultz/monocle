@@ -53,6 +53,7 @@ try store.restoreDefaults()          // keeps user-added engines; removingCustom
 store.validate(draft)                // [SearchValidationIssue] for live form feedback
 store.loadIssue                      // why the stored file was not (fully) used, if so
 store.isEditingBlocked               // true when saving would destroy an unread file
+try store.reloadIfChanged()          // pick up a hand edit / another store's save; true if the table changed
 
 // OpenSearch import (the app obtains the bytes; SearchKit does not fetch):
 let description = try OpenSearchParser.parse(data)
@@ -69,8 +70,8 @@ let engine = description.engine(keyword: description.suggestedKeyword)
 | `URLDetector` | `detect(_:) -> URL?` for typed addresses. |
 | `SearchValidation`, `SearchValidationIssue` | Keyword / template / duplicate / reserved checks. |
 | `OpenSearchParser`, `OpenSearchDescription` | OpenSearch 1.1 document -> engine. |
-| `SearchEngineStore` | Defaults + user changes, validated edits, persistence. |
-| `SearchStorage`, `FileSearchStorage`, `InMemorySearchStorage` | The persistence seam. |
+| `SearchEngineStore` | Defaults + user changes, validated edits, persistence, `reloadIfChanged()`. |
+| `SearchStorage`, `FileSearchStorage`, `InMemorySearchStorage`, `SearchStorageError` | The persistence seam. |
 
 ### Behaviour worth knowing
 
@@ -97,10 +98,29 @@ let engine = description.engine(keyword: description.suggestedKeyword)
 - **Templates** must be `http://` or `https://`, have a host, and contain
   `{searchTerms}` outside the host. Other schemes (`claude://`, `file:`,
   `javascript:` …) are rejected, as is any other `{placeholder}`.
+- **Template limits:** at most `SearchTemplate.maxTemplateBytes` (2048 UTF-8
+  bytes) and `SearchTemplate.maxPlaceholders` (8) occurrences of
+  `{searchTerms}` (`.tooLong`, `.tooManyPlaceholders`). With the input cap
+  this bounds one expansion at roughly 55 KB however hostile the template.
+  The limit lives in `SearchTemplate.init`, so validation, the table (such an
+  engine is inactive and never a fallback) and OpenSearch import all share it.
+- **Template hosts** must pass the same host and port rules as a typed
+  `http(s)://` address (`.invalidHost` otherwise): `https://example.com:99999/`,
+  `https://example..com/`, `https://999.999.999.999/` and `https://[zz]/` are
+  not valid engines. A test checks the validator and the detector agree on 25
+  authorities.
 - **URL detection** accepts `http(s)://…` (host and port still have to be
   well formed: `https://example.com:99999` and `http://256.1.1.1` are not
-  offered), `localhost[:port]`, IPv4, `[IPv6]`, and dotted hosts ending in a
-  listed TLD or any two-letter label. A `://` only counts as a scheme at the
+  offered), `localhost[:port]` in any case and with a path, `?query` or
+  `#fragment`, IPv4, `[IPv6]`, and dotted hosts ending in a listed TLD or any
+  two-letter label. With an explicit scheme an underscore is allowed in a
+  host label (`http://my_service:8080/health`,
+  `https://my_bucket.s3.amazonaws.com/…`); bare text with an underscore
+  (`my_file.py`, `api_v2.example.com`) is not an address. A typed scheme is
+  lowercased in the result (`HTTPS://Example.com/A` -> `https://Example.com/A`);
+  nothing else is rewritten. A bracketed host must be a real IPv6 address
+  (one `::` at most, 1-4 hex digits per group, eight groups or fewer with
+  `::`, optional trailing dotted quad; no zone ids). A `://` only counts as a scheme at the
   start, so `example.com/login?next=https://x.com` is a bare address. Bare
   names whose ending is usually a file or bundle extension (`readme.md`,
   `main.rs`, `a.zip`, `archive.tar.gz`, `Safari.app`, `key.pub`) are not URLs
@@ -137,14 +157,46 @@ let engine = description.engine(keyword: description.suggestedKeyword)
     unseen. Build a new store once the file is readable, or call
     `overwriteUnreadableStorage()` on the user's say-so.
   Only one preserved copy is kept; a later one replaces it.
-- **OpenSearch:** takes the first GET `text/html` results `<Url>` (and the first
-  JSON suggestions `<Url>`; media-type parameters such as `; charset=UTF-8` are
-  ignored), folds `<Param>` children into the query (form-encoded, placed
+- **A storage of your own must implement `preserveUnreadable`.** The protocol's
+  default implementation throws `SearchStorageError.preserveNotImplemented`,
+  so a storage with only `load` and `save` works on good data but blocks
+  editing (rather than overwrite) when it holds bytes the store cannot use.
+- **Changes made behind the store's back are kept.** Before every edit the
+  store re-reads the storage (one extra `load()`). If the bytes are not the
+  ones it last read or wrote (a second store on the same storage, a hand
+  edit while the app runs), it adopts that state first, then validates and
+  applies the edit on top of it. If those bytes are unusable they are handed
+  to `preserveUnreadable` first and `loadIssue` is updated; if that fails, or
+  the storage cannot be re-read, the edit throws and nothing is written.
+  `reloadIfChanged()` does the adoption without an edit. This is
+  check-then-write, not a file lock: keep one store per process.
+- **Restoring a default also drops a user-added engine that has the same id**
+  (it was standing in for that default); `restoreDefaults()` does the same
+  for every shipped id and keeps all other user engines.
+- **Keywords** may not contain whitespace or control characters, nor format
+  characters (zero-width space/joiner, byte-order mark, bidi controls, soft
+  hyphen) or start with a combining mark (`.invisibleCharacters`). The cost:
+  an emoji sequence joined with U+200D, or a keyword using ZWNJ, is refused;
+  single emoji (with or without a variation selector) are fine.
+- **`inactiveEngineIDs`** also lists an engine whose keyword contains
+  whitespace (possible only in a hand-edited file): it could never be typed.
+- **OpenSearch:** takes the first *usable* GET `text/html` results `<Url>` (and
+  the first usable JSON suggestions `<Url>`; media-type parameters such as
+  `; charset=UTF-8` are ignored): a candidate that needs a parameter SearchKit
+  cannot supply, or whose template does not compile, is skipped, and the first
+  candidate's error is thrown only when none works. It folds `<Param>` children into the query (form-encoded, placed
   before any `#fragment`), keeps an `<Image>` whole (inline `data:` icons), resolves
   `{inputEncoding}`/`{outputEncoding}` to UTF-8, `{startPage}`/`{startIndex}` to 1,
   `{count}` to 20, `{language}` to `*`, and optional parameters to empty.
-  POST-only engines, unknown required parameters, documents over 1 MB, and any
-  document with a DTD or entity declaration are refused.
+  POST-only engines, documents with no usable results `<Url>`, documents over
+  1 MB, and any document with a DTD or entity declaration are refused.
+  Only UTF-8 (or US-ASCII, ISO-8859-1, windows-1252) and UTF-16 documents are
+  read: UTF-32, any other declared encoding, a declaration that disagrees
+  with the bytes, and anything not starting with `<` are refused before the
+  XML parser sees them (`.unsupportedEncoding`, `.malformedXML`), because the
+  DTD check is only made in those encodings. Parsing is linear in the
+  document size (a 200 KB `<Param>` of braces takes under 10 ms in release,
+  about 0.15 s in debug).
 
 ## Cost on the keystroke path
 
@@ -154,9 +206,9 @@ benchmark:
 
 | | release | debug |
 |---|---|---|
-| `SearchTable.results(for:into:)` | ~1.5 µs per call | ~6.5 µs |
-| `SearchTemplate.expand` | ~0.11 µs | ~2.3 µs |
-| `URLDetector.detect` | ~0.33 µs | ~0.9 µs |
+| `SearchTable.results(for:into:)` | ~1.6-1.7 µs per call | ~7-10 µs |
+| `SearchTemplate.expand` | ~0.12 µs | ~2.3-2.7 µs |
+| `URLDetector.detect` | ~0.35 µs | ~0.9 µs |
 
 `results(for:)` does one O(1) length check, one keyword dictionary lookup, one URL-detection pass, and
 per row produced: one template expansion (a single allocation), one
@@ -194,7 +246,7 @@ and DuckDuckGo (`/ac/?type=list`). They are unofficial endpoints, medium
 confidence, and nothing in SearchKit calls them. The default fallback list is
 Google only.
 
-## Verified by tests (`swift test`, 95 tests, debug and release)
+## Verified by tests (`swift test`, 152 tests, debug and release)
 
 - Encoding: spaces, `+ & # = % ? /`, quotes and braces, control characters,
   unicode (NFC, CJK, emoji), empty and 10,000-character queries, round trip
@@ -228,8 +280,29 @@ Google only.
   corrupt/newer/partly malformed files with the bytes preserved, edits refused
   after a failed load or a failed preserve, concurrent edits and reads.
 
-`ReviewRegressionTests.swift` holds the cases from an adversarial review of the
-first version (public API only); `HardeningTests.swift` covers the fixes.
+- Second review: template length/placeholder limits at and over the bound and
+  the worst-case expansion size; hostile `<Param>` brace runs of five shapes
+  at 200 KB (timed); OpenSearch candidate choice; a DOCTYPE refused in 16
+  encodings under 52 encoding/label combinations, plus the two UCS-4 byte orders
+  Foundation cannot produce, declarations outside the allow-list and
+  non-markup bytes; two stores on one storage keeping each
+  other's edits (in memory and through `FileSearchStorage` in a temporary
+  directory), a hand edit of the file picked up, unusable foreign bytes kept aside,
+  edits refused while the storage cannot be re-read or nothing can be kept,
+  one `load()` per edit and none per keystroke; a storage without a preserve
+  step; restoring a default shadowed by a user engine; 10 valid and 24
+  malformed IPv6 literals, underscore hosts, localhost spellings, scheme
+  case; validator/detector agreement; invisible keyword characters; the
+  garbage test now reaches the explicit-scheme branch.
+
+`ReviewRegressionTests.swift` and `SecondAdversarialReviewTests.swift` hold the
+cases from two adversarial reviews (public API only); `HardeningTests.swift`
+and `SecondReviewFixTests.swift` cover the fixes. Three older tests were
+changed because the second review asked for the opposite behaviour:
+`https://exa_mple.com` is now accepted (the bare form is still rejected), an
+uppercase scheme is now lowercased, and the "unreadable storage" test double
+becomes readable once it has been overwritten (a storage that can never be
+read is, by design, never written).
 
 ## NOT verified
 
@@ -247,7 +320,17 @@ first version (public API only); `HardeningTests.swift` covers the fixes.
   is a judgement call.
 - International hosts rely on Foundation's IDNA conversion (one case tested).
 - `FileSearchStorage` against the app's real support directory (exercised only
-  in temporary directories), and behaviour when two processes write the file.
+  in temporary directories).
+- Two processes saving at the same instant. The re-read before each edit is
+  check-then-write with no file lock, so one of two simultaneous saves can
+  still be lost. Two stores in one process taking turns is tested; a true
+  race is not.
+- What `XMLParser` does with a DOCTYPE that carries an external identifier.
+  No test feeds it one (it could trigger a load). The kit relies on refusing
+  every DOCTYPE before parsing, in the encodings it accepts, and on
+  `shouldResolveExternalEntities = false`.
+- That the encoding allow-list covers every real OpenSearch document; a site
+  serving, say, Shift_JIS with non-ASCII text is refused.
 - The timings above under real typing, alongside the rest of the pipeline.
 - Integration with the app: the adapter that turns `SearchResult` into rows
   and performs the open is not part of this kit.

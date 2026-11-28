@@ -39,7 +39,8 @@ public struct SearchTable: Sendable {
     /// Engine ids offered as "Search X for …" for any input, in order.
     public let fallbackIDs: [String]
     /// Engines that cannot be reached by keyword: invalid template, empty
-    /// keyword, or a keyword already taken by an earlier engine.
+    /// keyword, a keyword containing whitespace (it can never equal the
+    /// first typed token), or a keyword already taken by an earlier engine.
     public let inactiveEngineIDs: Set<String>
 
     private let templates: [SearchTemplate?]
@@ -78,7 +79,8 @@ public struct SearchTable: Sendable {
         for pass in 0..<2 {
             for (index, engine) in kept.enumerated() where keywordPriority.contains(engine.id) == (pass == 0) {
                 let keyword = engine.keyword.lowercased()
-                if templates[index] == nil || keyword.isEmpty || byKeyword[keyword] != nil {
+                if templates[index] == nil || keyword.isEmpty || byKeyword[keyword] != nil
+                    || keyword.contains(where: { $0.isWhitespace }) {
                     inactive.insert(engine.id)
                 } else {
                     byKeyword[keyword] = index

@@ -35,8 +35,13 @@ public enum ClipboardSkipReason: String, Sendable, Equatable {
     /// Only types the kit does not handle.
     case unsupported
     /// The item could not be written to disk, or the store is read-only
-    /// (index written by a newer version).
+    /// (index written by a newer version, or unreadable).
     case storageUnavailable
+    /// The pasteboard kept changing while it was being read, so nothing
+    /// consistent could be recorded. Only returned by
+    /// `ClipboardHistory.capture(from:sourceApp:)`; the poller retries on
+    /// its next tick instead.
+    case pasteboardChanged
 }
 
 /// Content extracted from a pasteboard, ready to be added to the history.
@@ -101,6 +106,11 @@ public enum ClipboardCapture {
     /// Order matters for privacy: marker types and the source app are checked
     /// from `types()` alone, before any `data`/`string` read, so concealed or
     /// excluded content is never pulled into this process's memory by the kit.
+    ///
+    /// This function takes one `types()` snapshot and cannot tell whether the
+    /// pasteboard was rewritten before the data reads that follow. Callers
+    /// that store the result must compare `changeCount` before and after, as
+    /// `ClipboardHistory.capture` and `ClipboardPoller` do.
     public static func evaluate(
         _ pasteboard: some ClipboardPasteboard,
         sourceApp: SourceApp?,
@@ -122,6 +132,13 @@ public enum ClipboardCapture {
             let paths = filePaths(pasteboard, typeSet: typeSet)
             if !paths.isEmpty {
                 guard configuration.captureFiles else { return .skipped(.kindDisabled) }
+                // Oversize lists are skipped, never shortened: a shortened
+                // list would restore a different selection than was copied.
+                var bytes = 0
+                for p in paths {
+                    bytes += p.utf8.count
+                    if bytes > configuration.maxFileListBytes { return .skipped(.oversize) }
+                }
                 return .capture(.files(paths))
             }
         }
@@ -130,7 +147,9 @@ public enum ClipboardCapture {
         var sawEmptyText = false
         if typeSet.contains(PasteboardType.plainText), let text = pasteboard.string(forType: PasteboardType.plainText) {
             if text.utf8.count > configuration.maxTextBytes { return .skipped(.oversize) }
-            if text.contains(where: { !$0.isWhitespace && !$0.isNewline }) {
+            // Blank means "nothing a title could show": whitespace, control
+            // and invisible format characters (zero-width space, BOM).
+            if !ClipboardTitle.isBlank(text) {
                 var rtf: Data?
                 var html: Data?
                 if configuration.captureRichText {
@@ -190,27 +209,24 @@ public enum ClipboardCapture {
         return d
     }
 
-    private static let maxFileCount = 10_000
-
-    /// Absolute, NUL-free, and not a file-reference URL path ("/.file/id=..."),
-    /// which is not a path a person can read or that stays meaningful.
-    private static func isUsablePath(_ path: String) -> Bool {
-        path.hasPrefix("/") && !path.hasPrefix("/.file/") && !path.utf8.contains(0)
-    }
+    /// Upper bound on the legacy file-list property list that is parsed at
+    /// all. The configurable limit is `maxFileListBytes`, applied to the
+    /// decoded paths; this only stops a pathological payload being parsed.
+    private static let maxFileListPlistBytes = 16_000_000
 
     private static func filePaths(_ pb: some ClipboardPasteboard, typeSet: Set<String>) -> [String] {
         if typeSet.contains(PasteboardType.legacyFilenames),
-           let data = pb.data(forType: PasteboardType.legacyFilenames), data.count <= 16_000_000,
+           let data = pb.data(forType: PasteboardType.legacyFilenames), data.count <= maxFileListPlistBytes,
            let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
            let list = plist as? [String] {
-            let paths = list.filter(isUsablePath)
-            if !paths.isEmpty { return Array(paths.prefix(maxFileCount)) }
+            let paths = list.filter(ClipboardItem.isUsablePath)
+            if !paths.isEmpty { return paths }
         }
         if typeSet.contains(PasteboardType.fileURL),
            let s = pb.string(forType: PasteboardType.fileURL)?.trimmingCharacters(in: .whitespacesAndNewlines),
            s.utf8.count <= 8192, let url = URL(string: s), url.isFileURL {
             let path = url.path
-            if isUsablePath(path) { return [path] }
+            if ClipboardItem.isUsablePath(path) { return [path] }
         }
         return []
     }

@@ -116,7 +116,10 @@ final class PersistenceTests: KitTestCase {
 
     // MARK: corruption
 
-    func testGarbageIndexIsQuarantinedAndBlobsRemoved() throws {
+    // Formerly testGarbageIndexIsQuarantinedAndBlobsRemoved. The review showed
+    // that the quarantine copy kept clipboard text outside retention, so an
+    // unparseable index is now deleted outright, together with its blobs.
+    func testGarbageIndexIsDeletedWithItsBlobsAndNoCopyIsKept() throws {
         let h = makeHistory()
         seed(h)
         XCTAssertFalse(files(in: blobDir).isEmpty)
@@ -128,14 +131,13 @@ final class PersistenceTests: KitTestCase {
             XCTAssertEqual(r.loadReport.status, .recovered, String(decoding: junk, as: UTF8.self))
             XCTAssertEqual(r.items, [])
             XCTAssertEqual(files(in: blobDir), [], "unreachable clipboard data is not left on disk")
-            XCTAssertEqual(files(in: dir), ["blobs", "index.corrupt.json"])
-            XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("index.corrupt.json")), junk)
-            XCTAssertEqual(try mode(dir.appendingPathComponent("index.corrupt.json")), 0o600)
+            XCTAssertEqual(files(in: dir), ["blobs"], "no copy of the unusable index is kept")
             // The history works normally afterwards.
             XCTAssertNotNil(r.add(.text("after recovery"), sourceApp: nil).item)
             XCTAssertEqual(makeHistory().items.map(\.searchText), ["after recovery"])
-            r.clearAll()
-            XCTAssertEqual(files(in: dir), ["blobs"], "clear-all removes the quarantined index too")
+            XCTAssertTrue(r.clearAll())
+            XCTAssertEqual(files(in: dir), ["blobs"])
+            seed(r)
         }
     }
 
@@ -147,7 +149,7 @@ final class PersistenceTests: KitTestCase {
             let r = makeHistory()
             XCTAssertEqual(r.loadReport.status, .recovered)
             XCTAssertEqual(r.items, [])
-            try? FileManager.default.removeItem(at: dir.appendingPathComponent("index.corrupt.json"))
+            XCTAssertEqual(files(in: dir), ["blobs"])
         }
     }
 
@@ -304,10 +306,26 @@ final class PersistenceTests: KitTestCase {
     func testIndexPathIsADirectory() throws {
         try FileManager.default.createDirectory(at: indexURL, withIntermediateDirectories: true)
         let h = makeHistory()
-        XCTAssertEqual(h.loadReport.status, .recovered)
+        // An empty directory holds nothing: it is removed and the history starts fresh.
+        XCTAssertEqual(h.loadReport.status, .fresh)
         XCTAssertNotNil(h.add(.text("x"), sourceApp: nil).item)
         XCTAssertNil(h.lastPersistenceError)
         XCTAssertEqual(makeHistory().items.map(\.searchText), ["x"])
+    }
+
+    func testIndexPathIsANonEmptyDirectoryIsLeftAloneAndReadOnly() throws {
+        try FileManager.default.createDirectory(at: indexURL, withIntermediateDirectories: true)
+        let inner = indexURL.appendingPathComponent("someone-elses-file")
+        try Data("keep".utf8).write(to: inner)
+        let h = makeHistory()
+        XCTAssertEqual(h.loadReport.status, .indexUnreadable)
+        XCTAssertNotNil(h.lastPersistenceError)
+        XCTAssertEqual(h.add(.text("x"), sourceApp: nil), .skipped(.storageUnavailable))
+        XCTAssertEqual(h.prune(), 0)
+        XCTAssertFalse(h.clearAll(), "the directory cannot be cleared away, and that is reported")
+        XCTAssertNotNil(h.lastPersistenceError)
+        XCTAssertEqual(h.add(.text("x"), sourceApp: nil), .skipped(.storageUnavailable), "still read-only")
+        XCTAssertEqual(try Data(contentsOf: inner), Data("keep".utf8))
     }
 
     func testStorageDirectoryCannotBeCreated() throws {

@@ -18,7 +18,7 @@ is compiled and run by `Tests/MonocleCoreTests/ArchitectureSnippetsTests.swift`.
 | `MonocleCore` | Model, engine, pipeline, actions, ranker hook, settings, storage, timing, the pure navigation model. No AppKit. | nothing |
 | `MonocleUI` | Themes, the list, the content view, the panel, hotkey, icon cache, status menu. | Core |
 | `MonocleApps` | The applications provider (synchronous path) and its Open / Show in Finder actions. | Core |
-| `MonocleFiles`, `MonocleLearning`, `MonocleActions`, `MonocleCalc`, `MonocleWebSearch`, `MonocleAI`, `MonocleCurrency`, `MonocleClipboard` | **Stubs.** Each has an entry point that registers nothing yet. | Core |
+| `MonocleFiles`, `MonocleLearning`, `MonocleActions`, `MonocleCalc`, `MonocleWebSearch`, `MonocleAI`, `MonocleCurrency`, `MonocleClipboard`, `MonocleSystemCommands`, `MonocleSettingsPanes`, `MonocleRunningApps`, `MonocleEmoji` | **Stubs.** Each has an entry point that registers nothing yet. | Core, and the module's kit from `../kits` (table in `MODULE_GUIDE.md`) |
 | `MonocleSettingsUI` | **Stub.** Settings and index management window. | Core, UI |
 | `MonocleTestSupport` | Doubles and fixtures for tests: `FixedClock`, `TemporaryStorage`, `RecordingProviderHost`, `FixtureProvider`. Linked by test targets only. | Core |
 | `Monocle` | Executable: the composition root only (`main.swift`, `AppDelegate.swift`, `Modules.swift`). | everything except TestSupport |

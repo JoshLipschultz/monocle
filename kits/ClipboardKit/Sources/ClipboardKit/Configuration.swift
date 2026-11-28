@@ -17,6 +17,11 @@ public struct ClipboardConfiguration: Sendable, Equatable {
     public var captureRichText: Bool
     /// Record file copies (as paths only; file contents are never read).
     public var captureFiles: Bool
+    /// A file copy whose paths total more than this many UTF-8 bytes is
+    /// skipped entirely (never shortened: restoring must put back the same
+    /// selection). The whole list is kept in memory and in the index, so
+    /// this bounds what one "select all, copy" can add to both.
+    public var maxFileListBytes: Int
     /// Record image copies at all.
     public var captureImages: Bool
     /// Store the image bytes so the image can be restored. When false only
@@ -34,8 +39,9 @@ public struct ClipboardConfiguration: Sendable, Equatable {
 
     /// Maximum title length in characters (grapheme clusters), including the ellipsis.
     public var titleLength: Int
-    /// UTF-8 bytes of plain text kept in memory and in the index for search.
-    /// Longer text lives in a blob and is searchable by this prefix only.
+    /// UTF-8 bytes of plain text (or of the joined file paths) kept as
+    /// `searchText` in memory and in the index. Longer text lives in a blob
+    /// and is searchable by this prefix only.
     public var inlineTextBytes: Int
 
     public init(
@@ -45,6 +51,7 @@ public struct ClipboardConfiguration: Sendable, Equatable {
         maxRichTextBytes: Int = 2_000_000,
         captureRichText: Bool = true,
         captureFiles: Bool = true,
+        maxFileListBytes: Int = 65_536,
         captureImages: Bool = true,
         storeImageBlobs: Bool = true,
         maxImageBlobBytes: Int = 8_000_000,
@@ -60,6 +67,7 @@ public struct ClipboardConfiguration: Sendable, Equatable {
         self.maxRichTextBytes = maxRichTextBytes
         self.captureRichText = captureRichText
         self.captureFiles = captureFiles
+        self.maxFileListBytes = maxFileListBytes
         self.captureImages = captureImages
         self.storeImageBlobs = storeImageBlobs
         self.maxImageBlobBytes = maxImageBlobBytes

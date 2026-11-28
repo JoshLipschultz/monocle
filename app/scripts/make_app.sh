@@ -82,6 +82,8 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <false/>
     <key>NSSupportsSuddenTermination</key>
     <false/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Monocle asks Finder and System Events to carry out the commands you choose, such as Get Info, Empty Trash, Restart or Log Out.</string>
     <key>NSDesktopFolderUsageDescription</key>
     <string>Monocle indexes the names of files on your Desktop so you can find and open them from the launcher.</string>
     <key>NSDocumentsFolderUsageDescription</key>

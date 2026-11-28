@@ -122,6 +122,8 @@ public struct RowLayout: Equatable {
     public var titleBaseline: CGFloat
     public var subtitleBaseline: CGFloat
     public var hintBaseline: CGFloat
+    /// The title's baseline in a row that has no second line: the title alone, centred in the row.
+    public var soloTitleBaseline: CGFloat
 
     public init(style: ThemeStyle, width: CGFloat, scale: CGFloat) {
         let r = style.theme.row
@@ -145,6 +147,7 @@ public struct RowLayout: Equatable {
         titleBaseline = px(title.minY + style.title.baselineFromTop)
         subtitleBaseline = px(subtitle.minY + style.subtitle.baselineFromTop)
         hintBaseline = px(hint.minY + style.shortcut.baselineFromTop)
+        soloTitleBaseline = px((r.height - style.title.lineHeight) / 2 + style.title.baselineFromTop)
     }
 }
 

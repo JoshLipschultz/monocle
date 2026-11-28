@@ -14,3 +14,4 @@ bench/verify/swift-build-*/
 archive/
 proto/review-*/
 proto/results/
+dist/

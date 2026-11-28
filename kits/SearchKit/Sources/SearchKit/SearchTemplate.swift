@@ -16,6 +16,14 @@ public enum SearchTemplateError: Error, Equatable, Sendable {
     case placeholderInHost
     /// Whitespace/control characters, or the expanded template is not a URL.
     case invalidURL
+    /// Longer than `SearchTemplate.maxTemplateBytes`.
+    case tooLong
+    /// More than `SearchTemplate.maxPlaceholders` occurrences of `{searchTerms}`.
+    case tooManyPlaceholders
+    /// The host or port can never work (`example..com`, `:99999`,
+    /// `999.999.999.999`, `[zz]`): the same rules `URLDetector` applies to a
+    /// typed `http(s)://` address.
+    case invalidHost
 }
 
 /// A compiled URL template with one or more `{searchTerms}` placeholders.
@@ -40,6 +48,14 @@ public enum SearchTemplateError: Error, Equatable, Sendable {
 public struct SearchTemplate: Sendable, Equatable {
     public static let placeholder = "{searchTerms}"
 
+    /// Longest template accepted, in UTF-8 bytes (after trimming).
+    public static let maxTemplateBytes = 2048
+    /// Most `{searchTerms}` occurrences accepted. Each one repeats the query,
+    /// so together with `maxTemplateBytes` and `SearchTable.maxInputBytes`
+    /// this bounds an expansion at about 55 KB (8 x 2048 x 3 for the query
+    /// copies plus up to 2048 x 3 for literal text that needed encoding).
+    public static let maxPlaceholders = 8
+
     public enum Context: Sendable, Equatable {
         case path, query, fragment
     }
@@ -63,6 +79,9 @@ public struct SearchTemplate: Sendable, Equatable {
     public init(_ template: String) throws(SearchTemplateError) {
         let raw = template.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { throw .empty }
+        // Checked before any other work: templates can come from a web
+        // site's OpenSearch document.
+        guard raw.utf8.count <= Self.maxTemplateBytes else { throw .tooLong }
         var bytes = Array(raw.utf8)
         for b in bytes where b <= 0x20 || b == 0x7F { throw .invalidURL }
 
@@ -119,6 +138,7 @@ public struct SearchTemplate: Sendable, Equatable {
                 if !literal.isEmpty { literalCount += literal.count; segments.append(.literal(literal)); literal = [] }
                 segments.append(.terms(context))
                 termCount += 1
+                if termCount > Self.maxPlaceholders { throw .tooManyPlaceholders }
                 i = close + 1
                 continue
             }
@@ -169,6 +189,15 @@ public struct SearchTemplate: Sendable, Equatable {
         if !literal.isEmpty { literalCount += literal.count; segments.append(.literal(literal)) }
         guard authorityLength > 0 else { throw .missingHost }
         guard termCount > 0 else { throw .missingPlaceholder }
+
+        // The authority must pass the detector's explicit-scheme checks, so
+        // validation and URL detection agree about what a host is.
+        let hostEnd = bytes[schemeLength...].firstIndex(where: {
+            $0 == UInt8(ascii: "/") || $0 == UInt8(ascii: "?") || $0 == UInt8(ascii: "#")
+        }) ?? bytes.count
+        guard URLDetector.detect(String(decoding: bytes[..<hostEnd], as: UTF8.self)) != nil else {
+            throw .invalidHost
+        }
 
         self.raw = raw
         self.segments = segments

@@ -6,8 +6,8 @@ let tombstoneKind: UInt8 = 0xFF
 /// only through the parent column.
 ///
 /// Memory per entry: 27 bytes of persisted columns (offset 4, length 2, parent 4, kind 1,
-/// mtime 8, size 8) + the name bytes, plus 16 bytes of derived sibling/hash links and one
-/// dictionary slot for the (parent, name) lookup. About 5 MB for 60k entries.
+/// mtime 8, size 8) + the name bytes, plus 24 bytes of derived columns (sibling/hash links and
+/// the inode) and one dictionary slot for the (parent, name) lookup. About 5.5 MB for 60k entries.
 struct EntryTable: Sendable {
     // Persisted columns.
     var names: [UInt8] = []
@@ -23,8 +23,16 @@ struct EntryTable: Sendable {
     private(set) var nextSibling: [UInt32] = []
     private(set) var prevSibling: [UInt32] = []
     private var hashNext: [UInt32] = []
+    /// Inode of the item the entry stands for, when a listing has told us; 0 = unknown.
+    /// Not persisted (unknown for every entry after a snapshot load, learned again from the
+    /// first listing of the parent). It is what tells "the same folder" from "another folder
+    /// that took its name", and what pairs the two halves of a move.
+    var fileIDs: [UInt64] = []
     private var buckets: [UInt64: UInt32] = [:]
     private(set) var freeList: [UInt32] = []
+    /// Ids freed during the current reconcile pass. They are not reused until the pass ends,
+    /// so an id remembered earlier in the pass can never silently refer to a different entry.
+    private(set) var parkedIDs: [UInt32] = []
     private(set) var liveCount = 0
     private(set) var wastedNameBytes = 0
     private(set) var rootIDs: [UInt32] = []
@@ -72,13 +80,13 @@ struct EntryTable: Sendable {
         nameOffsets.reserveCapacity(n); nameLengths.reserveCapacity(n); parents.reserveCapacity(n)
         kinds.reserveCapacity(n); mtimes.reserveCapacity(n); sizes.reserveCapacity(n)
         firstChild.reserveCapacity(n); nextSibling.reserveCapacity(n); prevSibling.reserveCapacity(n)
-        hashNext.reserveCapacity(n)
+        hashNext.reserveCapacity(n); fileIDs.reserveCapacity(n)
         buckets.reserveCapacity(liveCount + additional)
     }
 
     /// Inserts an entry and returns its id. `parent == noEntry` makes it a root.
     @discardableResult
-    mutating func insert(name: UnsafeBufferPointer<UInt8>, parent: UInt32, kind: UInt8, mtime: Int64, size: UInt64) -> UInt32 {
+    mutating func insert(name: UnsafeBufferPointer<UInt8>, parent: UInt32, kind: UInt8, mtime: Int64, size: UInt64, fileID: UInt64 = 0) -> UInt32 {
         let offset = UInt32(names.count)
         names.append(contentsOf: name)
         let length = UInt16(truncatingIfNeeded: name.count)
@@ -89,12 +97,14 @@ struct EntryTable: Sendable {
             nameOffsets[i] = offset; nameLengths[i] = length; parents[i] = parent
             kinds[i] = kind; mtimes[i] = mtime; sizes[i] = size
             firstChild[i] = noEntry
+            fileIDs[i] = fileID
         } else {
             id = UInt32(slotCount)
             nameOffsets.append(offset); nameLengths.append(length); parents.append(parent)
             kinds.append(kind); mtimes.append(mtime); sizes.append(size)
             firstChild.append(noEntry); nextSibling.append(noEntry); prevSibling.append(noEntry)
             hashNext.append(noEntry)
+            fileIDs.append(fileID)
         }
         link(id)
         liveCount += 1
@@ -169,10 +179,18 @@ struct EntryTable: Sendable {
             firstChild[i] = noEntry; nextSibling[i] = noEntry; prevSibling[i] = noEntry
             nameLengths[i] = 0
             nameOffsets[i] = 0
+            fileIDs[i] = 0
             liveCount -= 1
             removed.append(cur)
         }
-        freeList.append(contentsOf: order)
+        parkedIDs.append(contentsOf: order)
+    }
+
+    /// Makes the ids freed since the last call available for reuse. Called between passes.
+    mutating func releaseParkedIDs() {
+        guard !parkedIDs.isEmpty else { return }
+        freeList.append(contentsOf: parkedIDs)
+        parkedIDs.removeAll(keepingCapacity: true)
     }
 
     private mutating func removeFromBucket(_ id: UInt32, key k: UInt64) {
@@ -260,9 +278,11 @@ struct EntryTable: Sendable {
         nextSibling = [UInt32](repeating: noEntry, count: n)
         prevSibling = [UInt32](repeating: noEntry, count: n)
         hashNext = [UInt32](repeating: noEntry, count: n)
+        fileIDs = [UInt64](repeating: 0, count: n)
         buckets = [:]
         buckets.reserveCapacity(n)
         freeList = []
+        parkedIDs = []
         rootIDs = []
         liveCount = 0
         wastedNameBytes = 0

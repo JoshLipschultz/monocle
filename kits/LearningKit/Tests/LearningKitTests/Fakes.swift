@@ -53,6 +53,9 @@ final class MemoryStorage: LearningStorage {
             s.data = nil
         }
     }
+    func discardQuarantined() throws {
+        state.withLock { $0.quarantined.removeAll() }
+    }
 }
 
 /// Holds scheduled work until the test runs it.

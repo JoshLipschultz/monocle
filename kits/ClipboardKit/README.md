@@ -45,7 +45,9 @@ poller.ignoreCurrentContents()                 // do not record our own write as
 poller.pause(); poller.resume()                // copies made while paused are never recorded
 history.setPinned(true, id: row.id)
 history.delete(id: row.id)
-history.clearAll()
+if !history.clearAll() {                       // false: something could not be deleted from disk
+    show(history.lastPersistenceError)
+}
 ```
 
 ## API
@@ -72,10 +74,29 @@ The capture rules as a pure function, returning `.capture(CapturedContent)` or
    filenames plist for several files) come first, then non-blank plain text
    (keeping RTF/HTML when present and under the cap), then an image.
 
-A concealed or excluded item therefore causes zero data reads (tested).
+A concealed or excluded item therefore causes zero data reads (tested)
+whenever its marker is visible at the type check; if it lands in the middle
+of a read of the previous copy, that read is discarded and never stored.
 Blank and oversize content is skipped; oversize RTF/HTML is dropped but the
 plain text is kept; an image over the blob cap, or with blobs disabled, is
-kept as metadata only (format, bytes, pixel size).
+kept as metadata only (format, bytes, pixel size). "Blank" means nothing a
+title could show: whitespace, control characters and invisible format
+characters (zero-width space, BOM).
+
+Size caps, all configurable: `maxTextBytes` (1 MB), `maxRichTextBytes`
+(2 MB), `maxFileListBytes` (64 KB of path bytes in one file copy; a longer
+list is skipped whole, never shortened), `maxImageBytes` (64 MB),
+`maxImageBlobBytes` (8 MB).
+
+`evaluate` judges one `types()` snapshot. `ClipboardHistory.capture` and the
+poller wrap it in a consistency check: the content is stored only if
+`changeCount` is the same before the type check and after the last data read.
+Otherwise the read is thrown away and the new contents are judged from
+scratch, so the rules are never applied to one copy and the data taken from
+the next. The poller goes further: it judges only the copy its `sourceApp`
+closure was asked about, and leaves a newer one to the next tick (with a
+fresh `sourceApp` answer), so a copy is never stored under the app that made
+the previous one.
 
 **`ClipboardHistory`** (thread-safe class)
 
@@ -83,8 +104,10 @@ kept as metadata only (format, bytes, pixel size).
 |---|---|
 | `init(directory:configuration:clock:)` | Never throws; see `loadReport` |
 | `items`, `itemsPinnedFirst()`, `item(id:)`, `count`, `generation` | Reads; `generation` changes whenever the list does |
-| `capture(from:sourceApp:)`, `add(_:sourceApp:)` | Return `.added`, `.movedToTop` or `.skipped(reason)` |
-| `setPinned(_:id:)`, `delete(id:)`, `clearAll(keepPinned:)`, `prune()` | |
+| `capture(from:sourceApp:)` | Rules + consistency check + store. Returns `.added`, `.movedToTop` or `.skipped(reason)` |
+| `add(_:sourceApp:)` | Stores content the host extracted itself. Honours the exclusion list but not the marker types or size caps; refuses blank text (`.empty`) and anything that could not be loaded back, such as relative paths (`.unsupported`) |
+| `setPinned(_:id:)`, `delete(id:)`, `prune()` | |
+| `clearAll(keepPinned:) -> Bool` | False, with `lastPersistenceError` set, when something could not be deleted from disk |
 | `pasteboardRepresentations(for:)`, `fullText(for:)` | Read blobs; for a picked item only |
 | `configuration`, `updateConfiguration(_:)` | New retention limits apply at once |
 | `loadReport`, `lastPersistenceError` | Diagnostics |
@@ -95,17 +118,37 @@ kept as metadata only (format, bytes, pixel size).
 `sourceApp`, `isPinned`, `byteCount`, `searchText`, `isTextTruncated`,
 `filePaths`, `image`, `isRestorable`.
 
+- `title` is never empty (records with an empty one are dropped on load) and is bounded in bytes as well as characters: a
+  single grapheme cluster over 64 bytes (stacked combining marks) is cut to
+  its leading scalars, so a title is at most `titleLength * 64` bytes.
+  Any `titleLength` is safe, including `Int.max`.
+- `searchText` is the plain text, or the file paths one per line, cut to
+  `inlineTextBytes` (4096); `isTextTruncated` says it is only a prefix. It is
+  empty for images, and can be empty for a text item whose first character
+  alone exceeds `inlineTextBytes`. The full path list is always in `filePaths`.
+
 **`ClipboardPoller`**: `start()`, `stop()`, `pause()`, `resume()`,
 `pollNow()`, `ignoreCurrentContents()`, `isRunning`, `isPaused`, `isCapturing`, `currentInterval`.
+The `sourceApp` and `onOutcome` closures are called outside every lock, so
+they may call back into the poller (`pollNow()`, `ignoreCurrentContents()`,
+`pause()`) or the history. `sourceApp` is asked once per detected change,
+before the pasteboard is read; `onOutcome` is not called for a read that was
+discarded (paused meanwhile, or the pasteboard would not settle).
 
 **`ClipboardConfiguration`** and **`ClipboardPollerConfiguration`**: plain
 structs; every cap, switch, limit and interval is a field with a default.
+The poller normalises its configuration (`normalized()`): intervals are at
+least 10 ms and finite whatever the fields were set to.
 
 ## Behaviour worth knowing
 
 - **Baseline.** `start()` and `resume()` take the current change count as the
   baseline. What was on the clipboard before enabling, or copied while paused,
-  is never recorded or even read.
+  is never recorded or even read. Once `pause()` has returned nothing more is
+  stored: a capture in flight on another thread is discarded.
+- **Order.** `items` is in copy order, most recent first, and that order is
+  what is persisted. It is not re-derived from `date`, so a wall clock that
+  steps back does not reorder the list after a relaunch.
 - **De-duplication.** Re-copying content already in the history moves that
   item to the top with the same id, pin state and `firstCopied`, and bumps
   `copyCount`. Text held inline is compared exactly; text long enough to
@@ -141,7 +184,6 @@ structs; every cap, switch, limit and interval is a field with a default.
 ```
 <directory>/                 mode 0700
   index.json                 mode 0600, {"schemaVersion": 1, "items": [...]}
-  index.corrupt.json         only after a corruption; mode 0600
   blobs/                     mode 0700
     <id>.txt|rtf|html|img    mode 0600
 ```
@@ -152,13 +194,30 @@ structs; every cap, switch, limit and interval is a field with a default.
   refers to them.
 - Text up to `inlineTextBytes` (4096) lives in the index and in memory; longer
   text goes to a blob and only its prefix is searchable.
-- **Corruption recovery on load:** an unreadable index is moved to
-  `index.corrupt.json` and the history starts empty; invalid records in a
-  readable index are dropped one by one (bad kind, missing fields, duplicate
-  or unsafe id); a text item whose blob is gone is dropped, rich text degrades
-  to plain and an image to metadata only. Blobs nothing refers to and leftover
-  temporary files are deleted, so unreachable clipboard data does not linger.
-  `clearAll()` deletes the quarantined index too.
+- **Corruption recovery on load** (`loadReport.status == .recovered`):
+  invalid records in a parseable index are dropped one by one (bad kind,
+  missing fields, duplicate or unsafe id); a text item whose blob is gone is
+  dropped, rich text degrades to plain and an image to metadata only. An
+  index that cannot be parsed at all is deleted, with the blobs only it could
+  reach, and the history starts empty. No copy of it is kept: a quarantined
+  index would hold clipboard text outside retention and per-item delete.
+  Blobs nothing refers to and leftover temporary files are deleted, so
+  unreachable clipboard data does not linger. (An `index.corrupt.json` left
+  by an earlier build of this kit is deleted on open.)
+- **An index that exists but cannot be read** (permissions, I/O error, a
+  non-empty directory in its place) is not treated as corrupt, because
+  nothing is known about its contents: no file is modified or deleted, the
+  history is empty and read-only (`.indexUnreadable`), and the next launch
+  loads it normally if it has become readable. `clearAll()` deletes it and
+  makes the history writable again.
+- **A record `add` accepts is a record the loader accepts.** `add` validates
+  the finished record with the same predicate the loader uses, before writing
+  anything.
+- **`clearAll()` failures are reported.** If the index cannot be deleted
+  (directory turned read-only), the kit overwrites it in place with an empty
+  index when the file itself is still writable, returns false and sets
+  `lastPersistenceError`. If even that fails, the cleared items will be back
+  after a relaunch; the host must tell the user.
 - **Schema versions:** when the index has a newer `schemaVersion`, no file
   is modified or deleted (the directory modes are still tightened); the
   history is empty and read-only
@@ -191,12 +250,19 @@ Measured by `BenchmarkTests` on this machine (Apple Silicon, release build,
 | Worst `items` read while 8 MB blobs are being added | per keystroke | 11 µs (42 µs), single run |
 | Open a 200-item history | at launch | 1.3 ms (1.7 ms) |
 
+The table predates the review fixes and was not re-tabulated; the debug
+figures printed by the current run are within noise of it. The whole index is re-encoded and fsynced on every
+copy, so its size sets the cost of each copy: that is why file lists are
+capped (`maxFileListBytes`) and why `searchText` holds only a prefix of a
+file list. A 10,000-file item forced in through `add` (which has no caps)
+makes the index 1.1 MB and a later small `add` about 3 ms (0.2 ms before).
+
 Readers never wait for the disk: mutations are serialised by a writer lock,
 and the state lock that `items` takes is held only for in-memory assignments.
 Nothing on the keystroke
 path touches the disk or the pasteboard.
 
-## Verified by tests (108 tests, fake pasteboard, fake clock, manual scheduler, temp directories)
+## Verified by tests (153 tests, fake pasteboard, fake clock, manual scheduler, temp directories)
 
 - Every skip rule and its reason, including that marker types and excluded
   apps cause no data reads; default exclusions; blank, undecodable,
@@ -225,6 +291,18 @@ path touches the disk or the pasteboard.
   fires ignored, `pollNow`, ignoring the host's own write, deallocation; plus the real Dispatch scheduler on
   a private queue against the fake pasteboard.
 - Concurrent use from eight threads.
+- The adversarial review (`AdversarialReviewTests`, `ReviewRegressionTests`):
+  poller callbacks re-entering the poller; every record shape `add` produces
+  surviving a reopen (wide first character, one huge grapheme cluster, files,
+  metadata-only image, pinned); unreadable index left untouched and loaded
+  later; unparseable index leaving no copy behind; `clearAll` failure
+  reporting and in-place erase; concealed content or a pause arriving in the
+  middle of a read; pause + copy + resume in the middle of a read; a copy
+  by an excluded app right after the source app was sampled; a
+  pasteboard that never settles; the file-list cap and its boundary; title
+  byte bound; invisible-only text; order after the clock steps back; poller
+  configuration with zero, NaN and infinite values; `titleLength == Int.max`
+  and a damaged `copyCount == Int.max` (both used to trap).
 
 ## NOT verified
 
@@ -251,6 +329,13 @@ path touches the disk or the pasteboard.
   apps (a browser's "Copy Image" that also offers the URL as text would be
   recorded as text).
 - HEIC and other formats get no pixel size (no ImageIO); image content is never decoded.
+- **The mid-read race window on the real pasteboard.** The consistency check
+  is tested with fakes that change between `types()` and the data read. With
+  `NSPasteboard` one residual window remains that no reader can close: an app
+  that writes its data first and adds the concealed marker in a later call
+  with no change-count bump in between. Not observed, not testable here.
+- **The 64 KB default for `maxFileListBytes`** is a judgement (about 600
+  typical paths); larger Finder selections are skipped, not recorded.
 - Durability across power loss (`fsync` is called; `F_FULLFSYNC` is not) and
   behaviour when the disk is full were not exercised.
 - Auto-paste into the front app is not part of this kit (SPEC §13 holds it

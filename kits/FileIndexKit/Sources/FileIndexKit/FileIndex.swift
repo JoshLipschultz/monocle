@@ -35,7 +35,8 @@ public struct ChangeBatch: Sendable, Equatable {
     public var changes: [EntryChange]
 }
 
-/// State of one root, for an index-management screen.
+/// State of one root, for an index-management screen. `FileIndex.statuses` has exactly one
+/// element per configured root, in configuration order, whether or not the root is usable.
 public struct RootStatus: Sendable, Equatable {
     public enum State: Sendable, Equatable {
         /// Configured, nothing known yet.
@@ -45,7 +46,9 @@ public struct RootStatus: Sendable, Equatable {
         case scanning(entriesSeen: Int, fraction: Double?)
         /// Indexed and up to date as far as events have been delivered.
         case idle
-        /// The last scan was cancelled before it finished; entries may be missing or stale.
+        /// A scan that the root needed (its first one, one demanded by a rule change or by
+        /// the event stream) was cancelled before it finished or before it started; entries
+        /// may be missing or stale until a rescan.
         case incomplete
         /// macOS refused to list the folder (EPERM from privacy protection, or EACCES).
         /// Not an error: the other roots keep working and a rescan retries.
@@ -54,6 +57,13 @@ public struct RootStatus: Sendable, Equatable {
         case missing
         /// The folder could not be read for another reason (`errno`).
         case failed(errno: Int32)
+        /// The configured path cannot be used: it is not absolute (the kit never expands `~`
+        /// and has no notion of a current directory). Nothing is indexed for this row.
+        case invalidPath
+        /// The path leads to the same folder as an earlier root in the configuration (another
+        /// spelling of it, through a symlink for instance). The folder is indexed once, under
+        /// the root whose canonical path is given here.
+        case duplicate(of: String)
     }
     /// The path as configured.
     public var path: String
@@ -110,6 +120,11 @@ public final class FileIndex: @unchecked Sendable {
         var state: RootStatus.State = .pending
         var lastScan: Date?
         var scanComplete = false
+        /// A rescan the root needs (rules changed, or the event stream demanded one) has been
+        /// requested and has not run yet.
+        var owesScan = false
+        /// Index of this root's row in `statuses`.
+        var statusRow = 0
         var restoredFromSnapshot = false
         var lastEventID: UInt64?
         var historyUUID: String?
@@ -130,12 +145,18 @@ public final class FileIndex: @unchecked Sendable {
     private let core = IndexCore()
     private var configuration: IndexConfiguration
     private var roots: [Root] = []
+    /// One slot per configured root, in configuration order.
+    private var layout: [StatusSlot] = []
     private var started = false
     private var running = false
     private var sequence: UInt64 = 0
     private var tokenCounter = 0
     private var pendingJobs = 0
     private var saveScheduled = false
+    /// Depth of scan/event jobs currently on the stack (non-zero when a consumer callback
+    /// re-enters `stop()` from inside one).
+    private var jobDepth = 0
+    private var saveOnUnwind = false
     private var dirtySinceSave = false
 
     // Shared state.
@@ -198,8 +219,14 @@ public final class FileIndex: @unchecked Sendable {
             guard self.running else { self.started = true; return }
             self.running = false
             for i in self.roots.indices { self.stopStream(i) }
-            if self.storage != nil, self.dirtySinceSave { self.saveSnapshotOnQueue() }
-            self.publishStatus(notify: false)
+            if self.jobDepth > 0 {
+                // Called from a consumer callback in the middle of a scan or an event batch:
+                // that job's state is not written back yet, so the save waits for it to unwind.
+                self.saveOnUnwind = true
+            } else {
+                if self.storage != nil, self.dirtySinceSave { self.saveSnapshotOnQueue() }
+                self.publishStatus(notify: false)
+            }
         }
     }
 
@@ -226,8 +253,11 @@ public final class FileIndex: @unchecked Sendable {
     }
 
     /// Cancels the running scan and every queued one. Safe from any thread; the scan stops at
-    /// the next directory boundary, the table stays consistent, and the affected roots are
-    /// marked `.incomplete` (never persisted as fully scanned).
+    /// the next directory boundary and the table stays consistent. A root whose scan was cut
+    /// short, or that needed a scan which now did not start (its first one, one owed after a
+    /// rule change or demanded by the event stream), is marked `.incomplete` and is never
+    /// persisted as fully scanned. A root that was up to date and whose on-demand rescan had
+    /// not started stays `.idle`; `.accessDenied` / `.missing` / `.failed` are kept as they are.
     public func cancelScans() {
         activeFlags.withLock { flags in for f in flags { f.cancel() } }
     }
@@ -255,7 +285,13 @@ public final class FileIndex: @unchecked Sendable {
     }
 
     /// Blocks until every queued scan has finished (does not wait for future events).
+    ///
+    /// Meant for tests and tools. Called from a consumer callback (that is, on the index
+    /// queue, from inside the very job it would wait for) it returns immediately instead of
+    /// deadlocking.
     public func waitUntilIdle() {
+        if DispatchQueue.getSpecific(key: queueKey) == ObjectIdentifier(self) { return }
+        // Each round blocks in `queue.sync` behind the running job; this is a wait, not a spin.
         while true {
             let idle = onQueueSync { self.pendingJobs == 0 }
             if idle { return }
@@ -292,15 +328,51 @@ public final class FileIndex: @unchecked Sendable {
         var fingerprint: UInt64
     }
 
+    private enum StatusSlot {
+        /// A usable root, identified by its configured path (unique among usable roots).
+        case root(String)
+        /// A configured root the index cannot use; the status is final.
+        case rejected(RootStatus)
+    }
+
+    /// `realpath`, falling back for a path that does not exist (yet) to the canonical form of
+    /// its longest existing ancestor plus the remaining components. Without the fallback a
+    /// missing root spelled through a symlink (`/var/...`, `/tmp/...`) would not be recognised
+    /// as nested in, or equal to, another root.
+    static func canonicalPathAllowingMissing(_ path: String) -> String {
+        if let resolved = Crawler.canonicalPath(path) { return resolved }
+        var components = path.split(separator: "/", omittingEmptySubsequences: true)
+        var tail: [Substring] = []
+        while !components.isEmpty {
+            tail.append(components.removeLast())
+            if let resolved = Crawler.canonicalPath("/" + components.joined(separator: "/")) {
+                return (resolved == "/" ? "" : resolved) + "/" + tail.reversed().joined(separator: "/")
+            }
+        }
+        return path
+    }
+
+    /// Resolves the configuration into usable roots and records the status layout.
     private func resolveConfiguration() -> [ResolvedRoot] {
         var seen = Set<String>()
         var canonical: [(RootConfiguration, String)] = []
-        for root in configuration.roots {
-            var path = Crawler.canonicalPath(root.path) ?? root.path
-            while path.count > 1, path.hasSuffix("/") { path.removeLast() }
-            guard path.hasPrefix("/"), seen.insert(path).inserted else { continue }
-            canonical.append((root, path))
+        var slots: [StatusSlot] = []
+        func rejected(_ root: RootConfiguration, _ canonicalPath: String, _ state: RootStatus.State) -> StatusSlot {
+            .rejected(RootStatus(
+                path: root.path, canonicalPath: canonicalPath, state: state, entryCount: 0, lastScan: nil,
+                unreadableDirectoryCount: 0, isWatching: false, lastEventID: nil))
         }
+        for root in configuration.roots {
+            // Checked before any resolution: `realpath` would resolve a relative path (or an
+            // unexpanded "~") against the process's working directory.
+            guard root.path.hasPrefix("/") else { slots.append(rejected(root, root.path, .invalidPath)); continue }
+            var path = Self.canonicalPathAllowingMissing(root.path)
+            while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+            guard seen.insert(path).inserted else { slots.append(rejected(root, path, .duplicate(of: path))); continue }
+            canonical.append((root, path))
+            slots.append(.root(root.path))
+        }
+        layout = slots
         return canonical.map { root, path in
             let prefix = path.hasSuffix("/") ? path : path + "/"
             let nested = canonical.map(\.1).filter { $0 != path && $0.hasPrefix(prefix) }.sorted()
@@ -331,6 +403,7 @@ public final class FileIndex: @unchecked Sendable {
                         if wanted.contains(root.canonicalPath) { restored[root.canonicalPath] = root }
                         else { core.table.removeSubtree(root.entryID, removed: &discarded) }
                     }
+                    core.table.releaseParkedIDs()
                 }
             } catch {
                 core.table = EntryTable()
@@ -409,21 +482,44 @@ public final class FileIndex: @unchecked Sendable {
 
     // MARK: Scanning
 
+    private func enterJob() { jobDepth += 1 }
+
+    private func leaveJob() {
+        jobDepth -= 1
+        guard jobDepth == 0, saveOnUnwind else { return }
+        saveOnUnwind = false
+        if storage != nil, dirtySinceSave { saveSnapshotOnQueue() }
+        publishStatus(notify: false)
+    }
+
     private func scan(_ i: Int, flag: CancellationFlag) {
+        guard running else { return }
         if flag.isCancelled {
             // Cancelled before it began: nothing was touched. A root that never got its first
-            // scan (or replay) is shown as incomplete; what is persisted stays truthful because
-            // neither `scanComplete` nor the stored event id moved.
-            if roots[i].state == .pending { roots[i].state = .incomplete; publishStatus(notify: true) }
+            // scan (or replay), or that looked up to date but owes a rescan (rules changed,
+            // the event stream demanded one), is shown as incomplete. What is persisted stays
+            // truthful: whoever requested an owed scan already cleared `scanComplete`.
+            if roots[i].state == .pending || (roots[i].owesScan && roots[i].state == .idle) {
+                roots[i].state = .incomplete
+                publishStatus(notify: true)
+            }
             return
         }
+        enterJob()
+        defer { leaveJob() }
         // Captured before the walk: everything up to this id is covered by the scan, and
         // anything later is replayed by the stream (applying an event twice is harmless).
         let sinceID = eventSource?.currentEventID()
         let previousCount = roots[i].entryCount
+        let previousState = roots[i].state
         roots[i].state = .scanning(entriesSeen: 0, fraction: previousCount > 0 ? 0 : nil)
         roots[i].lastProgressNotified = 0
         publishStatus(notify: true)
+        guard running else {
+            // The consumer stopped the index from that callback; nothing was scanned.
+            roots[i].state = previousState == .pending || (roots[i].owesScan && previousState == .idle) ? .incomplete : previousState
+            return
+        }
 
         // A root that did not exist at configuration time may resolve differently now.
         if !core.table.isLive(roots[i].core.entryID), let resolved = Crawler.canonicalPath(roots[i].core.configuredPath),
@@ -431,6 +527,13 @@ public final class FileIndex: @unchecked Sendable {
             stopStream(i)
             roots[i].core.canonicalPath = resolved
             roots[i].core.pathBytes = Array(resolved.utf8)
+            // Which roots are nested in which was worked out from the old path: redo it
+            // (roots whose exclusions change as a result are rescanned).
+            pendingJobs += 1
+            queue.async {
+                defer { self.pendingJobs -= 1 }
+                if self.running { self.applyConfiguration() }
+            }
         }
         let canonicalPath = roots[i].core.canonicalPath
 
@@ -438,10 +541,12 @@ public final class FileIndex: @unchecked Sendable {
         let (changes, outcome) = core.scanRoot(&coreRoot, cancellation: flag) { seen in
             self.reportProgress(i, seen: seen, previousCount: previousCount)
         }
+        // Write everything back before any callback, so that a `stop()` issued from one
+        // (which saves the snapshot when this job unwinds) sees a consistent root.
         roots[i].core = coreRoot
-        emit(changes, cause: .scan, root: canonicalPath)
         roots[i].entryCount = core.table.isLive(coreRoot.entryID) ? core.table.descendantCount(of: coreRoot.entryID) : 0
         roots[i].scanComplete = outcome == .complete
+        if outcome != .cancelled { roots[i].owesScan = false }
         switch outcome {
         case .complete:
             roots[i].state = .idle
@@ -454,9 +559,11 @@ public final class FileIndex: @unchecked Sendable {
         if outcome != .cancelled, let source = eventSource {
             roots[i].lastEventID = sinceID
             roots[i].historyUUID = source.historyUUID(forPath: canonicalPath)
-            if roots[i].stream == nil { _ = startStream(i, since: sinceID) }
         }
         dirtySinceSave = true
+        emit(changes, cause: .scan, root: canonicalPath)
+        guard running else { return }
+        if outcome != .cancelled, eventSource != nil, roots[i].stream == nil { _ = startStream(i, since: sinceID) }
         scheduleSave()
         publishStatus(notify: true)
     }
@@ -471,7 +578,8 @@ public final class FileIndex: @unchecked Sendable {
         } else {
             // ...but keep the polled status exact at every directory.
             let state = roots[i].state
-            statusBox.withLock { box in if i < box.count { box[i].state = state } }
+            let row = roots[i].statusRow
+            statusBox.withLock { box in if row < box.count { box[row].state = state } }
         }
     }
 
@@ -503,28 +611,40 @@ public final class FileIndex: @unchecked Sendable {
     private func handle(_ events: [FileEvent], canonicalPath: String, token: Int) {
         guard running, let i = rootIndex(canonicalPath), roots[i].streamToken == token else { return }
         let flag = registerFlag()
-        defer { unregisterFlag(flag) }
+        enterJob()
+        defer { leaveJob(); unregisterFlag(flag) }
 
         var coreRoot = roots[i].core
         let (changes, needsFullRescan, cancelled) = core.applyEvents(events, root: &coreRoot, cancellation: flag)
         roots[i].core = coreRoot
         let hadChanges = !changes.isEmpty
-        emit(changes, cause: .events, root: canonicalPath)
         roots[i].entryCount += changes.added.count - changes.removed.count
-
-        if let newest = events.last(where: { !$0.flags.contains(.historyDone) })?.id {
+        if needsFullRescan {
+            // The batch was not applied: the root owes a rescan. Recorded before any callback
+            // and before the rescan is attempted, and the stored event id stays where it was,
+            // so that if the rescan does not run (cancelled, or the index is stopped during
+            // this batch) the snapshot does not claim a complete index up to these events and
+            // the next launch scans.
+            roots[i].scanComplete = false
+            roots[i].owesScan = true
+        } else if let newest = events.last(where: { !$0.flags.contains(.historyDone) })?.id {
             roots[i].lastEventID = max(roots[i].lastEventID ?? 0, newest)
         }
         if cancelled {
             roots[i].scanComplete = false
             roots[i].state = .incomplete
         }
+        // The stored event id moved, so the snapshot is stale; but a batch that changed nothing
+        // (churn in an excluded folder, say) is not worth a rewrite of its own. It is saved with
+        // the next real change or on stop; until then a relaunch just replays a little more.
+        dirtySinceSave = true
+        emit(changes, cause: .events, root: canonicalPath)
+        guard running else { return }
         if needsFullRescan {
             scan(i, flag: flag) // also resets lastEventID (covers an event-id wrap)
         } else {
-            dirtySinceSave = true
-            scheduleSave()
-            if hadChanges || cancelled { publishStatus(notify: true) } else { publishStatus(notify: false) }
+            if hadChanges { scheduleSave() }
+            publishStatus(notify: hadChanges || cancelled)
         }
     }
 
@@ -550,6 +670,7 @@ public final class FileIndex: @unchecked Sendable {
                     root.core.rules = r.rules
                     root.core.fingerprint = r.fingerprint
                     root.scanComplete = false
+                    root.owesScan = true
                     toScan.append(r.canonicalPath)
                 }
                 reordered.append(root)
@@ -584,7 +705,7 @@ public final class FileIndex: @unchecked Sendable {
         let view = IndexView(core.table)
         let limit = max(1, options.maximumBatchSize)
         var start = 0
-        while start < list.count {
+        while start < list.count, running {
             let end = min(list.count, start + limit)
             sequence += 1
             let slice = start == 0 && end == list.count ? list : Array(list[start..<end])
@@ -594,12 +715,22 @@ public final class FileIndex: @unchecked Sendable {
     }
 
     private func publishStatus(notify: Bool) {
-        let snapshot = roots.map { root in
-            RootStatus(
-                path: root.core.configuredPath, canonicalPath: root.core.canonicalPath, state: root.state,
-                entryCount: root.entryCount, lastScan: root.lastScan,
-                unreadableDirectoryCount: root.core.unreadableDirectoryCount,
-                isWatching: root.stream != nil, lastEventID: root.lastEventID)
+        var snapshot: [RootStatus] = []
+        snapshot.reserveCapacity(layout.count)
+        for slot in layout {
+            switch slot {
+            case .rejected(let status):
+                snapshot.append(status)
+            case .root(let configuredPath):
+                guard let i = roots.firstIndex(where: { $0.core.configuredPath == configuredPath }) else { continue }
+                let root = roots[i]
+                roots[i].statusRow = snapshot.count
+                snapshot.append(RootStatus(
+                    path: root.core.configuredPath, canonicalPath: root.core.canonicalPath, state: root.state,
+                    entryCount: root.entryCount, lastScan: root.lastScan,
+                    unreadableDirectoryCount: root.core.unreadableDirectoryCount,
+                    isWatching: root.stream != nil, lastEventID: root.lastEventID))
+            }
         }
         let changed = statusBox.withLock { box -> Bool in
             if box == snapshot { return false }

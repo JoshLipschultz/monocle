@@ -3,7 +3,8 @@ import MonocleCore
 
 /// CGImage is immutable; the box lets finished bitmaps cross from the render queue to the main actor.
 private struct RenderedBatch: @unchecked Sendable {
-    var results: [(ItemIcon, Int, CGImage?)]
+    /// Icon, pixel size, bitmap, and whether the bitmap is a one-colour shape (a glyph that is not a colour emoji).
+    var results: [(ItemIcon, Int, CGImage?, Bool)]
 }
 
 /// Icon bitmaps, pre-rendered off the main thread and cached by icon (which
@@ -25,6 +26,9 @@ public final class IconCache {
     private let queue: DispatchQueue
     private var cache: [Key: CGImage] = [:]
     private var failed = Set<Key>()
+    /// Glyph icons whose bitmap came out as a one-colour shape ("⌘", "→"): drawn as a mask in
+    /// the row's text colour, like a symbol. Colour emoji are not in here.
+    private var monochromeGlyphs = Set<ItemIcon>()
     private var inFlight = Set<Key>()
     private var insertionOrder: [Key] = []
     /// Misses of this turn of the main queue, sent to the render queue together.
@@ -53,6 +57,7 @@ public final class IconCache {
         let known = Array(Set(cache.keys.map(\.icon)))
         pixelSize = px
         cache.removeAll()
+        monochromeGlyphs.removeAll()
         failed.removeAll()
         insertionOrder.removeAll()
         prewarm(known)
@@ -73,6 +78,18 @@ public final class IconCache {
             }
         }
         return nil
+    }
+
+    /// Whether the icon's bitmap is a mask to be filled with the row's text colour: every
+    /// SF Symbol, and a glyph that is a plain character. A colour emoji and a Finder icon are
+    /// drawn as they are. For a glyph the answer is known once its bitmap is cached, which is
+    /// also when there is first something to draw.
+    public func isTemplate(_ icon: ItemIcon) -> Bool {
+        switch icon {
+        case .symbol: return true
+        case .glyph: return monochromeGlyphs.contains(icon)
+        case .none, .fileIcon: return false
+        }
     }
 
     private func flushMisses() {
@@ -106,7 +123,12 @@ public final class IconCache {
             var start = 0
             while start < fresh.count {
                 let end = min(start + batchSize, fresh.count)
-                let batch = RenderedBatch(results: fresh[start..<end].map { ($0.icon, $0.px, renderer($0.icon, $0.px)) })
+                let batch = RenderedBatch(results: fresh[start..<end].map { key in
+                    let image = renderer(key.icon, key.px)
+                    var monochrome = false
+                    if case .glyph = key.icon, let image { monochrome = IconCache.isOneColour(image) }
+                    return (key.icon, key.px, image, monochrome)
+                })
                 DispatchQueue.main.async { MainActor.assumeIsolated { self.store(batch) } }
                 start = end
             }
@@ -115,12 +137,13 @@ public final class IconCache {
 
     private func store(_ batch: RenderedBatch) {
         var changed = false
-        for (icon, px, image) in batch.results {
+        for (icon, px, image, monochrome) in batch.results {
             let key = Key(icon: icon, px: px)
             inFlight.remove(key)
             guard px == pixelSize else { continue }  // rendered for a size that is no longer shown
             if let image {
                 cache[key] = image
+                if monochrome { monochromeGlyphs.insert(icon) }
                 insertionOrder.append(key)
                 changed = true
             } else {
@@ -142,7 +165,57 @@ public final class IconCache {
         }
     }
 
-    /// Finder icons and SF Symbols. Symbols come back as an alpha mask (drawn in the row's text colour).
+    /// True when every visible pixel of the bitmap is black or grey: a plain character drawn in
+    /// black, as opposed to a colour emoji. Such a bitmap is used as a mask.
+    nonisolated static func isOneColour(_ image: CGImage) -> Bool {
+        let w = image.width, h = image.height
+        guard w > 0, h > 0 else { return false }
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let drawn: Bool = pixels.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return false }
+        var inked = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) where pixels[i + 3] > 24 {
+            inked += 1
+            // Premultiplied black is 0 in every channel; allow a little for rounding.
+            if max(pixels[i], pixels[i + 1], pixels[i + 2]) > 40 { return false }
+        }
+        return inked > 0
+    }
+
+    /// The bitmap of a glyph icon: one line of text centred in a square, in black; a colour
+    /// emoji keeps its colours. Drawn with Core Text, so it is safe on any queue.
+    nonisolated public static func glyphImage(_ text: String, pixels px: Int) -> CGImage? {
+        guard !text.isEmpty, px > 0,
+              let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                      | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        let side = CGFloat(px)
+        var fontSize = side * 0.78
+        var line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: NSColor.black]))
+        var bounds = CTLineGetImageBounds(line, ctx)
+        // A wide glyph or a short sequence of them is scaled down to fit.
+        let limit = side * 0.94
+        if bounds.width > limit || bounds.height > limit, bounds.width > 0, bounds.height > 0 {
+            fontSize *= min(limit / bounds.width, limit / bounds.height)
+            line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+                .font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: NSColor.black]))
+            bounds = CTLineGetImageBounds(line, ctx)
+        }
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        ctx.textPosition = CGPoint(x: (side - bounds.width) / 2 - bounds.minX, y: (side - bounds.height) / 2 - bounds.minY)
+        CTLineDraw(line, ctx)
+        return ctx.makeImage()
+    }
+
+    /// Finder icons, SF Symbols and glyphs. Symbols come back as an alpha mask (drawn in the row's text colour).
     public static let systemRenderer: Renderer = { icon, px in
         guard let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -155,6 +228,8 @@ public final class IconCache {
         switch icon {
         case .none:
             return nil
+        case .glyph(let text):
+            return IconCache.glyphImage(text, pixels: px)
         case .fileIcon(let path):
             // Some system apps are symlinks; the link itself would get an alias badge. The link is
             // only followed into system or application folders, never into a user folder.
@@ -181,6 +256,8 @@ public final class IconCache {
 }
 
 public extension ItemIcon {
-    /// Symbols are drawn as a mask in the row's text colour.
+    /// Symbols are drawn as a mask in the row's text colour. A glyph may be one too (a plain
+    /// character) or not (a colour emoji): that is known only once it is drawn, so ask
+    /// `IconCache.isTemplate(_:)` for an icon that may be a glyph.
     var isTemplate: Bool { if case .symbol = self { return true } else { return false } }
 }

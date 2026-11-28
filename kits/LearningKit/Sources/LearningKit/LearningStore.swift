@@ -106,7 +106,8 @@ public final class LearningStore: Sendable {
     /// on `kind`, then on the incoming order.
     ///
     /// Cost (K = 50, ASCII query): one key normalisation into a stack buffer,
-    /// one trie walk, one id hash lookup per candidate, integer compares
+    /// one trie walk (at most 256 nodes by default), one byte-wise id hash
+    /// lookup per candidate (same cost for NFD ids), integer compares
     /// against at most (1 + maxNeighbourQueries) x maxPicksPerQuery picks, and
     /// an in-place insertion sort. No heap allocation once the store is warm
     /// and `candidates` is uniquely referenced (else one copy-on-write).
@@ -189,22 +190,31 @@ public final class LearningStore: Sendable {
         if !gone.isEmpty { forget(itemIDs: gone) }
     }
 
-    /// Forgets everything.
-    public func resetAll() {
+    /// Forgets everything, including any moved-aside (quarantined) copies of
+    /// old files, since they hold the user's typed queries. The empty store is
+    /// saved through the normal debounce. Returns the error from removing the
+    /// quarantined copies, if any (the in-memory reset happens regardless).
+    @discardableResult
+    public func resetAll() -> (any Error)? {
         model.withLock { $0.reset() }
         markDirty()
+        do { try storage.discardQuarantined() } catch { return error }
+        return nil
     }
 
     // MARK: Listing
 
     /// Every learned (query, item) pair, by query then count (highest first).
+    /// Dates are never later than now (a timestamp stored by a launch whose
+    /// clock was ahead is shown as now).
     public func learnedPicks() -> [LearnedPick] {
-        model.withLock { m in
+        let now = clock.now().timeIntervalSince1970
+        return model.withLock { m in
             var out: [LearnedPick] = []
             for q in m.queries {
                 for p in q.picks {
                     out.append(LearnedPick(query: q.key, itemID: m.items[Int(p.item)].id, count: Int(p.count),
-                                           lastUsed: Date(timeIntervalSince1970: p.lastUsed),
+                                           lastUsed: Date(timeIntervalSince1970: min(p.lastUsed, now)),
                                            isOverride: p.item == q.owner))
                 }
             }
@@ -221,7 +231,7 @@ public final class LearningStore: Sendable {
         let now = clock.now().timeIntervalSince1970
         return model.withLock { m in
             m.items.map { ItemUsage(itemID: $0.id, score: m.decayedUsage($0, now: now),
-                                    lastUsed: Date(timeIntervalSince1970: $0.usageAt)) }
+                                    lastUsed: Date(timeIntervalSince1970: min($0.usageAt, now))) }
                 .sorted { $0.score != $1.score ? $0.score > $1.score : $0.itemID < $1.itemID }
         }
     }
@@ -253,7 +263,8 @@ public final class LearningStore: Sendable {
             }
             guard let snapshot else { return }
             do {
-                try storage.write(Codec.encode(snapshot))
+                try storage.write(Codec.encode(fitting: snapshot, maxBytes: tuning.maxFileBytes,
+                                               now: clock.now().timeIntervalSince1970))
                 model.withLock { $0.lastSaveError = nil }
             } catch {
                 model.withLock { m in

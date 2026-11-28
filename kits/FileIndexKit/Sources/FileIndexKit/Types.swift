@@ -3,7 +3,9 @@ import Foundation
 /// Stable identifier of an indexed entry.
 ///
 /// An id stays attached to its entry for the entry's whole life: across renames, moves
-/// inside the indexed roots, metadata changes and relaunches (ids are stored in the snapshot).
+/// inside a root (including into a folder created at the same moment), metadata changes and
+/// relaunches (ids are stored in the snapshot). The exceptions are listed in the README
+/// under "Known limits".
 /// After an entry's removal has been delivered to the consumer its id may be reused for a
 /// later entry; the `removed` change always precedes the reusing `added` change.
 public struct EntryID: Hashable, Sendable, Comparable, CustomStringConvertible {
@@ -33,7 +35,8 @@ public struct EntryRecord: Sendable, Equatable {
     public var name: String
     public var kind: EntryKind
     public var modificationDate: Date
-    /// Logical size in bytes of the data fork; 0 for folders and packages.
+    /// Logical size in bytes of the data fork; 0 for folders, packages, symbolic links and
+    /// other non-regular files.
     public var size: UInt64
 }
 

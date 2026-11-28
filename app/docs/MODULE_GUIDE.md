@@ -22,8 +22,48 @@ ask its owner; do not copy it or work around it.
 
 | Your code | Can import |
 |---|---|
-| `Sources/<YourTarget>/` | `MonocleCore` (and `MonocleUI` for `MonocleSettingsUI` only) |
-| `Tests/<YourTarget>Tests/` | your target, `MonocleCore`, `MonocleTestSupport` (and `MonocleUI` for `MonocleSettingsUITests` only) |
+| `Sources/<YourTarget>/` | `MonocleCore`, your module's kit products from the table below (and `MonocleUI` for `MonocleSettingsUI` only) |
+| `Tests/<YourTarget>Tests/` | your target, `MonocleCore`, `MonocleTestSupport`, the same kit products (and `MonocleUI` for `MonocleSettingsUITests` only) |
+
+## Kits: the logic is already written
+
+Most modules are an adapter around a finished, tested logic package in
+`../kits/<Name>/`. The kit has the parsing, matching, catalogue or model; your
+module turns its values into `Item`s and `Action`s and registers them. Read the
+kit's `README.md` first (API, cost, and what its tests do and do not verify).
+Kits are read-only from here: if one is wrong or missing something, report it
+to its owner instead of editing or copying it.
+
+| Module target | Entry point | Kit package | Products you can import |
+|---|---|---|---|
+| `MonocleCalc` | `CalcModule` | `CalcKit` | `CalcKit` |
+| `MonocleCurrency` | `CurrencyModule` | `CurrencyKit` | `CurrencyKit` |
+| `MonocleActions` | `ActionsModule` | `ActionsKit` | `ActionsKit`, `ActionsKitAppKit` (real) |
+| `MonocleAI` | `AIModule` | `HandoffKit` | `HandoffKit` |
+| `MonocleWebSearch` | `WebSearchModule` | `SearchKit` | `SearchKit` |
+| `MonocleLearning` | `LearningModule` | `LearningKit` | `LearningKit` |
+| `MonocleFiles` | `FilesModule` | `FileIndexKit` | `FileIndexKit` |
+| `MonocleSystemCommands` | `SystemCommandsModule` | `SystemCommandsKit` | `SystemCommandsKit`, `SystemCommandsKitSystem` (real) |
+| `MonocleSettingsPanes` | `SettingsPanesModule` | `SettingsPanesKit` | `SettingsPanesKit` |
+| `MonocleRunningApps` | `RunningAppsModule` | `RunningAppsKit` | `RunningAppsKit`, `RunningAppsKitAppKit` (real) |
+| `MonocleEmoji` | `EmojiModule` | `EmojiKit` | `EmojiKit` |
+| `MonocleClipboard` | `ClipboardModule` | `ClipboardKit` | `ClipboardKit`, `ClipboardKitAppKit` (real) |
+| `MonocleApps`, `MonocleSettingsUI` | | none | |
+
+- A product marked **(real)** holds the implementations that touch the system
+  (NSWorkspace, NSPasteboard, osascript, IOKit and so on). Construct them in
+  your module's `register(in:)` and nowhere else. A test never constructs or
+  calls them: tests inject the kit's protocols with fakes. Where the app
+  already has a seam for the effect (`ActionContext.host`: open, copy, reveal,
+  trash), go through the host, so `RecordingActionHost` sees it.
+- `MonocleSettingsPanes` lists System Settings panes as results. Monocle's own
+  settings window is `MonocleSettingsUI`.
+- Kit module names all end in `Kit`, `KitAppKit` or `KitSystem`; app modules
+  all start with `Monocle`. Keep it that way. Some kit types share a short
+  name with a MonocleCore type: `Action`, `ActionID`, `ActionOutcome`,
+  `ActionRegistry` and `ItemKind` in ActionsKit; `Candidate`, `ItemKind` and
+  `SystemClock` in LearningKit; `ExclusionRules` in FileIndexKit. In a file
+  that imports both, qualify them (`ActionsKit.Action`, `MonocleCore.Action`).
 
 A target cannot use resources (no `resources:` in the manifest). Ship data as
 Swift, or read it from `registrar.storage` at run time.
@@ -66,24 +106,45 @@ Swift, or read it from `registrar.storage` at run time.
 ## Build and test only your target
 
 Use your own scratch path so you never wait on, or break, someone else's build
-in the same checkout:
+in the same checkout. Pick the label from the table and use it everywhere
+below in place of `calc`:
+
+| Module target | Test target | Scratch path |
+|---|---|---|
+| `MonocleCalc` | `MonocleCalcTests` | `.build-calc` |
+| `MonocleCurrency` | `MonocleCurrencyTests` | `.build-currency` |
+| `MonocleActions` | `MonocleActionsTests` | `.build-actions` |
+| `MonocleAI` | `MonocleAITests` | `.build-ai` |
+| `MonocleWebSearch` | `MonocleWebSearchTests` | `.build-websearch` |
+| `MonocleLearning` | `MonocleLearningTests` | `.build-learning` |
+| `MonocleFiles` | `MonocleFilesTests` | `.build-files` |
+| `MonocleClipboard` | `MonocleClipboardTests` | `.build-clipboard` |
+| `MonocleSystemCommands` | `MonocleSystemCommandsTests` | `.build-systemcommands` |
+| `MonocleSettingsPanes` | `MonocleSettingsPanesTests` | `.build-settingspanes` |
+| `MonocleRunningApps` | `MonocleRunningAppsTests` | `.build-runningapps` |
+| `MonocleEmoji` | `MonocleEmojiTests` | `.build-emoji` |
+| `MonocleApps` | `MonocleAppsTests` | `.build-apps` |
+| `MonocleSettingsUI` | `MonocleSettingsUITests` | `.build-settingsui` |
 
 ```sh
 cd app
+
+# build your module alone (it, MonocleCore and its kits)
+swift build --target MonocleCalc --scratch-path .build-calc
 
 # build your module and its tests (and only what they depend on)
 swift build --target MonocleCalcTests --scratch-path .build-calc
 
 # run just your tests
-xcrun xctest .build-calc/out/Products/Debug/MonocleCalcTests.xctest
+swift test --scratch-path .build-calc --filter MonocleCalcTests
 ```
 
-The second command runs the test bundle directly, so a neighbour's module that
-does not compile right now cannot stop you. When the whole package builds, the
-usual form works too:
+`swift test --filter` builds every test target first, so it fails while a
+neighbour's module does not compile. In that case build your test target as
+above and run its bundle directly:
 
 ```sh
-swift test --scratch-path .build-calc --filter MonocleCalcTests
+xcrun xctest .build-calc/out/Products/Debug/MonocleCalcTests.xctest
 ```
 
 Before handing over, from a clean state of your own folder only:
@@ -92,6 +153,10 @@ Before handing over, from a clean state of your own folder only:
 swift build -c release --scratch-path .build-calc      # no warnings from your target
 swift test --scratch-path .build-calc                  # everything green
 ```
+
+The kits have their own tests; run them in the kit's folder
+(`cd ../kits/CalcKit && swift test`), not from here. `swift test` in `app/`
+runs the app's test targets only.
 
 `.build-*/` is ignored by `.gitignore`. Delete yours when you are done.
 

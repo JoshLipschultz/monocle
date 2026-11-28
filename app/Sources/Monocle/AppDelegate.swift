@@ -62,9 +62,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registrar.provide(HotkeyStatusSource.self, hotkey)
         registrar.register(modules: allModules)
 
-        let ranker = registrar.ranker ?? PassthroughRanker()
-        pipeline = QueryPipeline(providers: registrar.providers, ranker: ranker)
-        for (kind, rank) in registrar.kindRanks { pipeline.kindRank[kind] = rank }
+        // Providers in registration order, the ranker and the kind ranks the modules set.
+        pipeline = registrar.makePipeline()
+        let ranker = pipeline.ranker
         let icons = IconCache()
         let scale = NSScreen.main?.backingScaleFactor ?? 2
         launcher = LauncherController(theme: currentTheme, visibleRows: settings.settings.visibleRowCount, scale: scale,

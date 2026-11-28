@@ -52,6 +52,7 @@ private let attrCmnFileID: UInt32 = 0x0200_0000
 private let attrCmnError: UInt32 = 0x2000_0000
 private let attrCmnReturnedAttrs: UInt32 = 0x8000_0000
 private let attrFileDataLength: UInt32 = 0x0000_0200
+private let vnodeRegular: UInt32 = 1
 private let vnodeDirectory: UInt32 = 2
 
 /// Lists single directories with `getattrlistbulk(2)`: one open, a handful of syscalls per
@@ -173,7 +174,7 @@ final class DirectoryLister {
                 }
                 listing.append(
                     name: name, kind: verdict.rawValue, mtime: mtime,
-                    size: isDirectory ? 0 : size, fileID: fileID)
+                    size: objectType == vnodeRegular ? size : 0, fileID: fileID)
             }
         }
         return 0
@@ -207,5 +208,5 @@ func statPath(_ path: inout [UInt8]) -> (StatResult?, Int32) {
     let isDir = (st.st_mode & S_IFMT) == S_IFDIR
     return (StatResult(
         kindIsDirectory: isDir, mtime: nanoseconds(st.st_mtimespec),
-        size: isDir ? 0 : UInt64(max(0, st.st_size)), bsdFlags: st.st_flags, fileID: UInt64(st.st_ino)), 0)
+        size: (st.st_mode & S_IFMT) == S_IFREG ? UInt64(max(0, st.st_size)) : 0, bsdFlags: st.st_flags, fileID: UInt64(st.st_ino)), 0)
 }

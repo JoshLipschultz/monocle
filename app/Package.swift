@@ -7,11 +7,41 @@ import PackageDescription
 // under Sources/<Target> and Tests/<Target>Tests and never need to edit this
 // file (see docs/MODULE_GUIDE.md).
 
-/// Feature modules that start as stubs. Each depends on MonocleCore only, apart
-/// from the ones listed in `modulesNeedingUI`.
+/// Feature modules that start as stubs. Each depends on MonocleCore, plus the
+/// kit products listed for it in `kitProducts` (and MonocleUI for the ones in
+/// `modulesNeedingUI`).
 let featureModules = [
     "MonocleFiles", "MonocleLearning", "MonocleActions", "MonocleCalc", "MonocleWebSearch",
     "MonocleSettingsUI", "MonocleAI", "MonocleCurrency", "MonocleClipboard",
+    "MonocleSystemCommands", "MonocleSettingsPanes", "MonocleRunningApps", "MonocleEmoji",
+]
+
+/// The finished logic packages in ../kits that the app links, by package name.
+/// A package is listed here only once it builds on its own (`swift build` in
+/// its folder).
+let kitPackages = [
+    "CalcKit", "CurrencyKit", "ActionsKit", "HandoffKit", "SearchKit", "LearningKit",
+    "FileIndexKit", "ClipboardKit", "SystemCommandsKit", "SettingsPanesKit", "RunningAppsKit", "EmojiKit",
+]
+
+/// Which kit products each module links: (product, package). The first product
+/// of a kit is its pure logic (Foundation only). A second one, where the kit
+/// has it, holds the real AppKit or system implementations: the module's
+/// adapter constructs those in `register(in:)`; tests use the kit's protocols
+/// with fakes and never run them.
+let kitProducts: [String: [(product: String, package: String)]] = [
+    "MonocleCalc": [("CalcKit", "CalcKit")],
+    "MonocleCurrency": [("CurrencyKit", "CurrencyKit")],
+    "MonocleActions": [("ActionsKit", "ActionsKit"), ("ActionsKitAppKit", "ActionsKit")],
+    "MonocleAI": [("HandoffKit", "HandoffKit")],
+    "MonocleWebSearch": [("SearchKit", "SearchKit")],
+    "MonocleLearning": [("LearningKit", "LearningKit")],
+    "MonocleFiles": [("FileIndexKit", "FileIndexKit")],
+    "MonocleClipboard": [("ClipboardKit", "ClipboardKit"), ("ClipboardKitAppKit", "ClipboardKit")],
+    "MonocleSystemCommands": [("SystemCommandsKit", "SystemCommandsKit"), ("SystemCommandsKitSystem", "SystemCommandsKit")],
+    "MonocleSettingsPanes": [("SettingsPanesKit", "SettingsPanesKit")],
+    "MonocleRunningApps": [("RunningAppsKit", "RunningAppsKit"), ("RunningAppsKitAppKit", "RunningAppsKit")],
+    "MonocleEmoji": [("EmojiKit", "EmojiKit")],
 ]
 /// Modules that draw their own windows and reuse MonocleUI's themes and icon cache.
 /// (There is no hotkey recorder control in MonocleUI: the settings module builds
@@ -35,6 +65,7 @@ var targets: [Target] = [
 for name in featureModules {
     var deps: [Target.Dependency] = ["MonocleCore"]
     if modulesNeedingUI.contains(name) { deps.append("MonocleUI") }
+    for kit in kitProducts[name] ?? [] { deps.append(.product(name: kit.product, package: kit.package)) }
     targets.append(.target(name: name, dependencies: deps, path: "Sources/\(name)", swiftSettings: swift6))
     targets.append(.testTarget(name: "\(name)Tests", dependencies: [.target(name: name), "MonocleTestSupport"] + deps,
                                path: "Tests/\(name)Tests", swiftSettings: swift6))
@@ -45,9 +76,23 @@ targets.append(.executableTarget(
     dependencies: ["MonocleCore", "MonocleUI", "MonocleApps"] + featureModules.map { Target.Dependency.target(name: $0) },
     path: "Sources/Monocle", swiftSettings: swift6))
 
+// Every module registered together, over fakes: ordering between providers, keyword routing,
+// action ids, the cost of one keystroke with everything present, and pictures of mixed results.
+// It links every app module, MonocleUI (for off-screen rendering) and the kits' pure-logic
+// products (for the kits' protocols, which the fakes implement). See docs/ARCHITECTURE.md section 11.
+var integrationDeps: [Target.Dependency] = ["MonocleCore", "MonocleUI", "MonocleApps", "MonocleTestSupport"]
+for name in featureModules {
+    integrationDeps.append(.target(name: name))
+    // The first product of a kit is its pure logic: the protocols the fakes implement.
+    if let kit = kitProducts[name]?.first { integrationDeps.append(.product(name: kit.product, package: kit.package)) }
+}
+targets.append(.testTarget(name: "MonocleIntegrationTests", dependencies: integrationDeps,
+                           path: "Tests/MonocleIntegrationTests", swiftSettings: swift6))
+
 let package = Package(
     name: "Monocle",
     platforms: [.macOS(.v26)],
     products: [.executable(name: "Monocle", targets: ["Monocle"])],
+    dependencies: kitPackages.map { .package(path: "../kits/\($0)") },
     targets: targets
 )

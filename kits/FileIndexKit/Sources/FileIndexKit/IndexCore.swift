@@ -37,12 +37,34 @@ enum ScanOutcome: Equatable {
 /// case-only rename. So every structural change is decided by listing the affected parent
 /// directory and diffing the listing against the table; flags only select *which* directories
 /// to list, and the inode on rename events only pairs a vanished entry with an appeared one.
+///
+/// A name is not an identity either: a folder can be replaced by another folder of the same
+/// name between two listings. The table records the inode of every folder whose contents it
+/// has reconciled (`EntryTable.fileIDs`); see `diffDirectory` for how that is used.
 final class IndexCore {
     var table = EntryTable()
     private let lister = DirectoryLister()
     private var listing = DirectoryListing()
     private var pathBuffer: [UInt8] = []
     private var scratch: [UInt8] = []
+
+    // State of the event pass in progress (all empty during scans).
+    /// Folders found replaced by another folder of the same name (known inode differs).
+    private var replacedFolders: [UInt32] = []
+    /// Folders named by events whose identity a single-level diff confirmed (known inode matches).
+    private var verifiedFolders = Set<UInt32>()
+    /// Entries about to be removed; their names may be taken by additions in the meantime.
+    private var doomed = Set<UInt32>()
+    /// Every entry this pass's directory diffs found gone from its name.
+    private var vanished = Set<UInt32>()
+    /// Inode -> entry that a rename event says has left its name and that was not found among
+    /// the direct additions: it may turn up inside a folder created in the same batch.
+    private var orphans: [UInt64: UInt32] = [:]
+    /// Orphans found again by `crawlNewFolder` and moved there (they keep their ids).
+    private var rescued = Set<UInt32>()
+    private var rescuedFolders: [UInt32] = []
+    /// When non-nil, `syncRecursive` skips directories it has already reconciled in this pass.
+    private var syncVisited: Set<UInt32>?
 
     struct PendingAdd {
         var parent: UInt32
@@ -72,6 +94,7 @@ final class IndexCore {
         let (st, err) = statPath(&pathBuffer)
         guard let st, st.kindIsDirectory else {
             removeRootEntry(&root, &changes)
+            table.releaseParkedIDs()
             if st != nil { return (changes, .failed(ENOTDIR)) }
             if err == EACCES || err == EPERM { return (changes, .accessDenied) }
             if err == ENOENT || err == ENOTDIR { return (changes, .missing) }
@@ -91,6 +114,7 @@ final class IndexCore {
         let outcome = syncRecursive(
             from: root.entryID, root: &root, changes: &changes, seen: &seen,
             cancellation: cancellation, progress: progress)
+        table.releaseParkedIDs()
         return (changes, outcome)
     }
 
@@ -103,6 +127,7 @@ final class IndexCore {
     func dropRoot(_ root: inout CoreRoot) -> ChangeSet {
         var changes = ChangeSet()
         removeRootEntry(&root, &changes)
+        table.releaseParkedIDs()
         return changes
     }
 
@@ -119,12 +144,16 @@ final class IndexCore {
         var removes: [UInt32] = []
         var folders: [UInt32] = []
         while let dir = stack.popLast() {
-            if let cancellation, cancellation.isCancelled { return .cancelled }
+            if let cancellation, cancellation.isCancelled {
+                forgetIdentity(of: stack + [dir])
+                return .cancelled
+            }
             guard table.isLive(dir), table.kinds[Int(dir)] == EntryKind.folder.rawValue else { continue }
+            if syncVisited != nil, syncVisited?.insert(dir).inserted == false { continue }
             adds.removeAll(keepingCapacity: true)
             removes.removeAll(keepingCapacity: true)
             folders.removeAll(keepingCapacity: true)
-            let err = diffDirectory(dir, root: root, adds: &adds, removes: &removes, existingFolders: &folders, changes: &changes)
+            let err = diffDirectory(dir, root: root, recursing: true, adds: &adds, removes: &removes, existingFolders: &folders, changes: &changes)
             if err != 0 {
                 applyRemoves(removes, &changes)
                 let denied = err == EACCES || err == EPERM
@@ -140,6 +169,7 @@ final class IndexCore {
             progress?(seen)
             applyRemoves(removes, &changes)
             if applyAdds(adds, skipping: [], root: &root, changes: &changes, seen: &seen, cancellation: cancellation, progress: progress) {
+                forgetIdentity(of: stack + folders)
                 return .cancelled
             }
             stack.append(contentsOf: folders)
@@ -147,13 +177,29 @@ final class IndexCore {
         return .complete
     }
 
+    /// A recorded inode means "the contents below were reconciled against this folder". For
+    /// folders a cancelled walk did not reach that is not true, so the record is dropped and a
+    /// later event naming them reconciles them in full.
+    private func forgetIdentity(of folders: [UInt32]) {
+        for id in folders where table.isLive(id) { table.fileIDs[Int(id)] = 0 }
+    }
+
     /// Lists one directory and compares it with the table. Metadata changes are applied
     /// immediately; structural differences are returned for the caller to pair and apply.
+    ///
+    /// Folder identity: the table remembers the inode of every folder whose *contents* it has
+    /// reconciled. With `recursing` (the caller is about to list every subfolder returned in
+    /// `existingFolders`) a subfolder's inode is simply recorded. Without it (a single-level
+    /// diff after events) a subfolder whose recorded inode differs from the listing is another
+    /// folder that took the name: the old entry goes to `removes`, the new one to `adds`, so
+    /// rename pairing can keep both ids. A subfolder with no recorded inode is left alone and
+    /// not recorded; if events name it, the caller reconciles it recursively.
     /// - Returns: 0 or the errno of the failed listing. For errors that mean the contents are
     ///   gone or unreachable, the current children are returned in `removes`.
     private func diffDirectory(
         _ dir: UInt32,
         root: CoreRoot,
+        recursing: Bool,
         adds: inout [PendingAdd],
         removes: inout [UInt32],
         existingFolders: inout [UInt32],
@@ -173,8 +219,24 @@ final class IndexCore {
         for i in 0..<listing.count {
             let existing: UInt32? = hadChildren ? listing.withName(i) { table.lookup(parent: dir, name: $0) } : nil
             if let id = existing, table.kinds[Int(id)] == listing.kinds[i] {
-                seenIDs.insert(id)
                 let index = Int(id)
+                let fileID = listing.fileIDs[i]
+                if listing.kinds[i] == EntryKind.folder.rawValue, !recursing {
+                    let known = table.fileIDs[index]
+                    if known != 0, fileID != 0 {
+                        if known != fileID {
+                            replacedFolders.append(id)
+                            adds.append(PendingAdd(
+                                parent: dir, name: listing.withName(i) { Array($0) }, kind: listing.kinds[i],
+                                mtime: listing.mtimes[i], size: listing.sizes[i], fileID: fileID))
+                            continue // stays unseen, so it is returned in `removes`
+                        }
+                        verifiedFolders.insert(id)
+                    }
+                } else if fileID != 0 {
+                    table.fileIDs[index] = fileID
+                }
+                seenIDs.insert(id)
                 if table.mtimes[index] != listing.mtimes[i] || table.sizes[index] != listing.sizes[i] {
                     table.mtimes[index] = listing.mtimes[i]
                     table.sizes[index] = listing.sizes[i]
@@ -214,9 +276,10 @@ final class IndexCore {
     ) -> Bool {
         for (index, add) in adds.enumerated() where !skipped.contains(index) {
             guard table.isLive(add.parent) else { continue }
-            if table.lookup(parent: add.parent, name: add.name) != nil { continue }
+            // A name still held by an entry that is about to be removed is free.
+            if let holder = table.lookup(parent: add.parent, name: add.name), !doomed.contains(holder) { continue }
             let id = add.name.withUnsafeBufferPointer {
-                table.insert(name: $0, parent: add.parent, kind: add.kind, mtime: add.mtime, size: add.size)
+                table.insert(name: $0, parent: add.parent, kind: add.kind, mtime: add.mtime, size: add.size, fileID: add.fileID)
             }
             changes.added.append(id)
             guard add.kind == EntryKind.folder.rawValue else { continue }
@@ -251,9 +314,22 @@ final class IndexCore {
             result.names.withUnsafeBufferPointer { arena in
                 for i in 0..<n {
                     let parent = result.parents[i] < 0 ? id : ids[Int(result.parents[i])]
+                    // `noEntry`: inside a folder that was moved here together with its entries.
+                    if parent == noEntry { continue }
                     let start = Int(result.nameOffsets[i])
                     let name = UnsafeBufferPointer(rebasing: arena[start..<start + Int(result.nameLengths[i])])
-                    let new = table.insert(name: name, parent: parent, kind: result.kinds[i], mtime: result.mtimes[i], size: result.sizes[i])
+                    let fileID = result.fileIDs[i]
+                    if !orphans.isEmpty, fileID != 0, let old = orphans[fileID],
+                       rescue(old, toParent: parent, name: name, kind: result.kinds[i], mtime: result.mtimes[i],
+                              size: result.sizes[i], fileID: fileID, changes: &changes) {
+                        if result.kinds[i] != EntryKind.folder.rawValue { ids[i] = old }
+                        continue
+                    }
+                    // After a cancelled crawl some folders were listed and some were not: none
+                    // of them gets an identity on record (see `forgetIdentity`).
+                    let new = table.insert(
+                        name: name, parent: parent, kind: result.kinds[i], mtime: result.mtimes[i], size: result.sizes[i],
+                        fileID: result.wasCancelled && result.kinds[i] == EntryKind.folder.rawValue ? 0 : fileID)
                     ids[i] = new
                     changes.added.append(new)
                 }
@@ -261,6 +337,49 @@ final class IndexCore {
         }
         seen += n
         return result.wasCancelled
+    }
+
+    /// An entry that a rename event reported as gone from its name has been found, by inode,
+    /// inside a folder that is being added: move it there instead of adding a new entry, so it
+    /// keeps its id (and, for a folder, everything inside it does).
+    private func rescue(
+        _ id: UInt32, toParent parent: UInt32, name: UnsafeBufferPointer<UInt8>, kind: UInt8,
+        mtime: Int64, size: UInt64, fileID: UInt64, changes: inout ChangeSet
+    ) -> Bool {
+        guard table.isLive(id), table.kinds[Int(id)] == kind, !rescued.contains(id), table.parents[Int(id)] != noEntry else { return false }
+        // Never move a folder into its own subtree.
+        var ancestor = parent
+        var steps = 0
+        while ancestor != noEntry, steps < 4096 {
+            if ancestor == id { return false }
+            ancestor = table.parents[Int(ancestor)]
+            steps += 1
+        }
+        // Only an entry that is really gone from its name is moved: a directory diff of this
+        // pass found it gone, or nothing exists at its path any more. Otherwise the name is
+        // still in use (by a hard link to the same inode, or by another item that took the
+        // name and that the table cannot tell from the old one), and moving the entry away
+        // would leave that name out of the index.
+        if !vanished.contains(id) {
+            scratch.removeAll(keepingCapacity: true)
+            table.appendPath(of: id, to: &scratch)
+            if statPath(&scratch).0 != nil { return false }
+        }
+        let index = Int(id)
+        let oldParent = table.parents[index]
+        let oldName = table.withName(id) { String(decoding: $0, as: UTF8.self) }
+        table.move(id, toParent: parent, name: name)
+        changes.renamed.append((id, oldParent, oldName))
+        if kind == EntryKind.file.rawValue, table.mtimes[index] != mtime || table.sizes[index] != size {
+            changes.modified.append(id)
+        }
+        table.mtimes[index] = mtime
+        table.sizes[index] = size
+        table.fileIDs[index] = fileID
+        orphans[fileID] = nil
+        rescued.insert(id)
+        if kind == EntryKind.folder.rawValue { rescuedFolders.append(id) }
+        return true
     }
 
     // MARK: Events
@@ -274,6 +393,38 @@ final class IndexCore {
         root: inout CoreRoot,
         cancellation: CancellationFlag?
     ) -> (ChangeSet, needsFullRescan: Bool, cancelled: Bool) {
+        defer {
+            table.releaseParkedIDs()
+            replacedFolders.removeAll(keepingCapacity: true)
+            verifiedFolders.removeAll(keepingCapacity: true)
+            doomed.removeAll(keepingCapacity: true)
+            vanished.removeAll(keepingCapacity: true)
+            orphans.removeAll(keepingCapacity: true)
+            rescued.removeAll(keepingCapacity: true)
+            rescuedFolders.removeAll(keepingCapacity: true)
+            syncVisited = nil
+        }
+        var result = applyEventsPass(events, root: &root, cancellation: cancellation)
+        // An entry that was added and then removed within the pass (a listing that raced with
+        // a rename, say) never existed as far as the consumer is concerned.
+        if !result.0.removed.isEmpty {
+            if !result.0.added.isEmpty {
+                let transient = Set(result.0.removed).intersection(result.0.added)
+                if !transient.isEmpty {
+                    result.0.added.removeAll { transient.contains($0) }
+                    result.0.removed.removeAll { transient.contains($0) }
+                }
+            }
+            result.0.renamed.removeAll { !table.isLive($0.id) }
+        }
+        return result
+    }
+
+    private func applyEventsPass(
+        _ events: [FileEvent],
+        root: inout CoreRoot,
+        cancellation: CancellationFlag?
+    ) -> (ChangeSet, needsFullRescan: Bool, cancelled: Bool) {
         var changes = ChangeSet()
         var needsFull = false
         var dirty: [UInt32] = []
@@ -282,6 +433,8 @@ final class IndexCore {
         var statIDs: [UInt32] = []
         var statSet = Set<UInt32>()
         var hints: [(parent: UInt32, name: [UInt8], fileID: UInt64)] = []
+        var suspects: [UInt32] = []
+        let nameChanging: FileEventFlags = [.itemCreated, .itemRemoved, .itemRenamed]
         let rules = root.rules
         let rootLength = root.pathBytes.count
         let slash = UInt8(ascii: "/")
@@ -357,6 +510,11 @@ final class IndexCore {
                         if flags.contains(.itemRenamed) {
                             hints.append((current, Array(bytes[range]), event.fileID))
                         }
+                        // Something was created, removed or renamed at the name of a folder we
+                        // know: it may now be a different folder with the same name.
+                        if let e = existing, table.kinds[Int(e)] == EntryKind.folder.rawValue, !flags.isDisjoint(with: nameChanging) {
+                            suspects.append(e)
+                        }
                     }
                     break
                 }
@@ -411,44 +569,87 @@ final class IndexCore {
             }
         }
 
-        // 3. Single-level diffs of directories with structural events.
+        // 3. Single-level diffs of directories with structural events, parents before their
+        //    subdirectories. A directory whose listing fails is not emptied yet: it may be
+        //    reachable under a new name once the renames of this batch are applied (a folder
+        //    renamed while files inside it changed). A directory inside a folder that turned
+        //    out to be replaced is skipped: the table's path for it no longer leads to it.
         var adds: [PendingAdd] = []
         var removes: [UInt32] = []
         var ignoredFolders: [UInt32] = []
+        var unlistable: [UInt32] = []
+        var replacedSet = Set<UInt32>()
+        if dirty.count > 1 {
+            func depth(_ id: UInt32) -> Int {
+                var d = 0
+                var cur = id
+                while table.isLive(cur), table.parents[Int(cur)] != noEntry, d < 4096 { cur = table.parents[Int(cur)]; d += 1 }
+                return d
+            }
+            let ordered = dirty.enumerated().map { (depth($0.element), $0.offset, $0.element) }
+                .sorted { ($0.0, $0.1) < ($1.0, $1.1) }
+            dirty = ordered.map(\.2)
+        }
         for dir in dirty {
             guard table.isLive(dir), table.kinds[Int(dir)] == EntryKind.folder.rawValue else { continue }
-            let err = diffDirectory(dir, root: root, adds: &adds, removes: &removes, existingFolders: &ignoredFolders, changes: &changes)
-            if err != 0, dir == root.entryID { needsFull = true }
+            if !replacedSet.isEmpty {
+                var cur = dir
+                var inside = false
+                var steps = 0
+                while cur != noEntry, steps < 4096 {
+                    if replacedSet.contains(cur) { inside = true; break }
+                    cur = table.parents[Int(cur)]
+                    steps += 1
+                }
+                if inside { continue }
+            }
+            let removesBefore = removes.count
+            let replacedBefore = replacedFolders.count
+            let err = diffDirectory(dir, root: root, recursing: false, adds: &adds, removes: &removes, existingFolders: &ignoredFolders, changes: &changes)
+            if err != 0 {
+                removes.removeSubrange(removesBefore...)
+                if dir == root.entryID { needsFull = true } else { unlistable.append(dir) }
+            }
+            for id in replacedFolders[replacedBefore...] { replacedSet.insert(id) }
             ignoredFolders.removeAll(keepingCapacity: true)
         }
 
         // 4. Rename pairing: a vanished entry and an appeared one are the same item when the
         //    rename event for the old name carries the inode the new name has on disk
-        //    (or, without inodes, when the two rename events are adjacent).
+        //    (or, without inodes, when the two rename events are adjacent). The entries the
+        //    hints refer to are resolved before anything moves, so a swap pairs correctly.
         var pairedAdds = Set<Int>()
         var pairedRemoves = Set<UInt32>()
-        var foldersToRecheck: [UInt32] = []
-        if !hints.isEmpty, !adds.isEmpty, !removes.isEmpty {
-            let removedSet = Set(removes)
+        var movedFolders: [UInt32] = []
+        let removedSet = Set(removes)
+        vanished = removedSet
+        if !hints.isEmpty, !adds.isEmpty {
+            let hintIDs: [UInt32?] = hints.map { hint in
+                table.isLive(hint.parent) ? table.lookup(parent: hint.parent, name: hint.name) : nil
+            }
             var addByFileID: [UInt64: Int] = [:]
             var addByKey: [PendingKey: Int] = [:]
+            var addsFolder = false
             for (index, add) in adds.enumerated() {
                 if add.fileID != 0 { addByFileID[add.fileID] = index }
                 addByKey[PendingKey(parent: add.parent, name: add.name)] = index
+                if add.kind == EntryKind.folder.rawValue { addsFolder = true }
             }
-            for (h, hint) in hints.enumerated() {
-                guard let id = table.lookup(parent: hint.parent, name: hint.name),
-                      removedSet.contains(id), !pairedRemoves.contains(id) else { continue }
+            for (h, hint) in hints.enumerated() where !removes.isEmpty {
+                guard let id = hintIDs[h], removedSet.contains(id), !pairedRemoves.contains(id) else { continue }
+                let index = Int(id)
+                // A hint with another inode is about a different item that held this name.
+                let known = table.fileIDs[index]
+                if hint.fileID != 0, known != 0, known != hint.fileID { continue }
                 var candidate: Int?
                 if hint.fileID != 0 {
                     candidate = addByFileID[hint.fileID]
                 } else if h + 1 < hints.count, hints[h + 1].fileID == 0 {
                     candidate = addByKey[PendingKey(parent: hints[h + 1].parent, name: hints[h + 1].name)]
                 }
-                guard let a = candidate, !pairedAdds.contains(a), adds[a].kind == table.kinds[Int(id)],
+                guard let a = candidate, !pairedAdds.contains(a), adds[a].kind == table.kinds[index],
                       table.isLive(adds[a].parent) else { continue }
                 let add = adds[a]
-                let index = Int(id)
                 let oldParent = table.parents[index]
                 let oldName = table.withName(id) { String(decoding: $0, as: UTF8.self) }
                 add.name.withUnsafeBufferPointer { table.move(id, toParent: add.parent, name: $0) }
@@ -458,20 +659,61 @@ final class IndexCore {
                 }
                 table.mtimes[index] = add.mtime
                 table.sizes[index] = add.size
+                if add.fileID != 0 { table.fileIDs[index] = add.fileID }
                 pairedAdds.insert(a)
                 pairedRemoves.insert(id)
-                // The subtree moved with its ids. Path globs depend on the location, so with
-                // them the subtree is re-checked against the rules.
-                if add.kind == EntryKind.folder.rawValue, rules.hasPathGlobs { foldersToRecheck.append(id) }
+                if add.kind == EntryKind.folder.rawValue { movedFolders.append(id) }
+            }
+            // Renamed-away entries that found no partner among the direct additions may have
+            // gone into a folder that is itself new in this batch (`mkdir new && mv a new/`):
+            // `crawlNewFolder` looks for them by inode.
+            if addsFolder {
+                for (h, hint) in hints.enumerated() {
+                    guard let id = hintIDs[h], table.isLive(id), !pairedRemoves.contains(id), table.parents[Int(id)] != noEntry else { continue }
+                    let known = table.fileIDs[Int(id)]
+                    if hint.fileID != 0, known != 0, known != hint.fileID { continue }
+                    let fileID = hint.fileID != 0 ? hint.fileID : known
+                    if fileID != 0 { orphans[fileID] = id }
+                }
             }
         }
-        applyRemoves(removes.filter { !pairedRemoves.contains($0) }, &changes)
-        if applyAdds(adds, skipping: pairedAdds, root: &root, changes: &changes, seen: &seen, cancellation: cancellation, progress: nil) {
-            return (changes, needsFull, true)
-        }
-        for dir in foldersToRecheck {
+        // Additions first (a rescued orphan must still exist when its new folder is crawled),
+        // then the removals; names held by entries about to be removed count as free.
+        doomed = removedSet.subtracting(pairedRemoves)
+        let addsCancelled = applyAdds(adds, skipping: pairedAdds, root: &root, changes: &changes, seen: &seen, cancellation: cancellation, progress: nil)
+        doomed.removeAll(keepingCapacity: true)
+        applyRemoves(removes.filter { !pairedRemoves.contains($0) && !rescued.contains($0) }, &changes)
+        if addsCancelled { return (changes, needsFull, true) }
+
+        // 5. Recursive reconciles, each directory at most once:
+        //    - a moved folder took its subtree and ids along; other events of this batch may
+        //      refer to it by either name, and path globs depend on where it now lives;
+        //    - directories that could not be listed and still exist in the table (their
+        //      contents are removed only if they are still unreachable now);
+        //    - folders named by a create / remove / rename event whose identity could not be
+        //      confirmed (no inode on record, e.g. after a snapshot load): they may be other
+        //      folders that took the name, so nothing below them can be trusted.
+        syncVisited = []
+        var pending = movedFolders + rescuedFolders + unlistable
+        pending.append(contentsOf: suspects.filter { !verifiedFolders.contains($0) })
+        var next = 0
+        while next < pending.count {
+            let dir = pending[next]
+            next += 1
+            guard table.isLive(dir), table.kinds[Int(dir)] == EntryKind.folder.rawValue else { continue }
+            let rescuedBefore = rescuedFolders.count
+            // The folder's own inode, read before its contents are: once the reconcile is
+            // complete it goes on record, so later events naming this folder are checked
+            // against it instead of costing another walk of the subtree.
+            pathBuffer.removeAll(keepingCapacity: true)
+            table.appendPath(of: dir, to: &pathBuffer)
+            let identity = statPath(&pathBuffer).0
             let outcome = syncRecursive(from: dir, root: &root, changes: &changes, seen: &seen, cancellation: cancellation, progress: nil)
             if outcome == .cancelled { return (changes, needsFull, true) }
+            if outcome == .complete, table.isLive(dir), let identity, identity.kindIsDirectory {
+                table.fileIDs[Int(dir)] = identity.fileID
+            }
+            pending.append(contentsOf: rescuedFolders[rescuedBefore...])
         }
         return (changes, needsFull, false)
     }

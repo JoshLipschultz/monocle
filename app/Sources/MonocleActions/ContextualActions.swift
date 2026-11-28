@@ -1,0 +1,241 @@
+import Foundation
+import MonocleCore
+import ActionsKit
+
+/// The Tab list for apps, files and folders (SPEC 4): ActionsKit's catalogue, availability,
+/// order and confirmation text, turned into MonocleCore actions that act through `ActionHost`.
+///
+/// - **What is listed and in which order** is the kit's answer for the item as it is on disk
+///   now (`ItemContext.probe`, once per list): the default first, then registration order,
+///   destructive actions (Quit, Force Quit, Move to Trash) last. They carry Core's
+///   `isDestructive`, so the launcher keeps them last among every module's actions too.
+/// - **Confirmation.** Move to Trash and Force Quit ask first, with the kit's question, its
+///   second line (what will be lost) and its button name.
+/// - **Ids.** The kit's ids are kept, except `open` and `reveal`, which become Core's
+///   `ActionID.open` and `.showInFinder`: the ids MonocleApps uses, so for an app the registry
+///   keeps MonocleApps' two rows and drops these.
+/// - **Default.** Open is marked default for files and folders (this module owns those kinds),
+///   never for apps.
+/// - **Running the action** looks at the disk again, so an item that went away or an app that
+///   quit in the meantime gives a one-line notice, not a silent nothing.
+@MainActor
+public final class ContextualActions: ActionProvider {
+    /// The kit actions this adapter can run. Anything else in the catalogue (now or after a
+    /// kit update) is not listed, so a row can never be shown and then do nothing.
+    /// `claudeCodeSession` is left to MonocleAI.
+    static let supported: Set<ActionsKit.ActionID> = [
+        StandardActions.openID, StandardActions.revealID, StandardActions.openWithID, StandardActions.quickLookID,
+        StandardActions.copyPathID, StandardActions.copyFileID, StandardActions.copyNameID, StandardActions.getInfoID,
+        StandardActions.trashID, StandardActions.browseIntoID, StandardActions.openInTerminalID,
+        StandardActions.quitID, StandardActions.forceQuitID, StandardActions.hideID,
+        StandardActions.copyBundleIdentifierID,
+    ]
+
+    private let catalogue: ActionsKit.ActionRegistry
+    private let terminalApplication: @MainActor () -> URL?
+    private let home: String
+
+    /// - Parameters:
+    ///   - terminalApplication: the application Open in Terminal hands the folder to, asked each
+    ///     time a folder's list is built; nil hides the action.
+    ///   - home: the home folder, for "~" in subtitles and in the Browse Into text.
+    public init(catalogue: ActionsKit.ActionRegistry = .standard(),
+                terminalApplication: @escaping @MainActor () -> URL? = { nil },
+                home: String = NSHomeDirectory()) {
+        self.catalogue = catalogue
+        self.terminalApplication = terminalApplication
+        self.home = home
+    }
+
+    // MARK: Listing
+
+    public func actions(for context: ActionContext) -> [MonocleCore.Action] {
+        guard let url = context.item.payload.fileURL, url.isFileURL, let kind = Self.kitKind(context.item.kind) else { return [] }
+        let state = probe(url, kind: kind, host: context.host)
+        let terminal = kind == .folder ? terminalApplication() : nil
+        // Quick Look and Open With are always there: the host does them. Claude Code is not ours.
+        var capabilities: ActionCapabilities = [.quickLook, .openWith]
+        if terminal != nil { capabilities.insert(.terminal) }
+
+        let ownsKind = kind != .app
+        let defaultID = ownsKind ? catalogue.defaultAction(for: state, capabilities: capabilities)?.id : nil
+        var list: [MonocleCore.Action] = []
+        for action in catalogue.actions(for: state, capabilities: capabilities, usage: nil) where Self.supported.contains(action.id) {
+            list.append(adapt(action, state: state, isDefault: action.id == defaultID, terminal: terminal))
+        }
+        // The item has gone: the kit has no default then, and the registry would let the first
+        // row (Copy Path) stand in for Return. Keep Open as the default; it says what is wrong.
+        if ownsKind, defaultID == nil, let open = catalogue.action(StandardActions.openID, for: kind) {
+            list.insert(adapt(open, state: state, isDefault: true, terminal: terminal), at: 0)
+        }
+        return list
+    }
+
+    private func adapt(_ action: ActionsKit.Action, state: ItemContext, isDefault: Bool, terminal: URL?) -> MonocleCore.Action {
+        let confirmation = action.confirmationRequest(for: state)
+        let kind = state.kind, url = state.url
+        return MonocleCore.Action(
+            id: Self.coreID(action.id),
+            title: action.title,
+            subtitle: action.subtitle ?? subtitle(for: action.id, state: state, terminal: terminal),
+            icon: .symbol(action.symbolName),
+            isDefault: isDefault,
+            needsConfirmation: confirmation != nil,
+            confirmationMessage: confirmation?.title,
+            confirmationDetail: confirmation?.message,
+            confirmationButton: confirmation?.confirmTitle,
+            isDestructive: action.isDestructive,
+            // Browsing is navigation, not a choice of this folder over the others.
+            countsAsPick: action.id != StandardActions.browseIntoID
+        ) { [self] context in
+            run(action, kind: kind, url: url, context: context)
+        }
+    }
+
+    /// What the row acts on, in a few words: the thing that will be copied, the place that will
+    /// be shown, the application that will be used.
+    private func subtitle(for id: ActionsKit.ActionID, state: ItemContext, terminal: URL?) -> String {
+        switch id {
+        case StandardActions.revealID: return abbreviated(state.url.deletingLastPathComponent().path)
+        case StandardActions.copyPathID: return state.url.path
+        case StandardActions.copyBundleIdentifierID: return state.bundleIdentifier ?? ""
+        case StandardActions.browseIntoID: return BrowseQuery.text(forFolder: state.url.path, home: home)
+        case StandardActions.openInTerminalID: return terminal.map(Self.applicationName) ?? ""
+        default: return state.displayName
+        }
+    }
+
+    // MARK: Running
+
+    private func run(_ action: ActionsKit.Action, kind: ActionsKit.ItemKind, url: URL, context: ActionContext) -> MonocleCore.ActionOutcome {
+        let host = context.host
+        let state = probe(url, kind: kind, host: host)
+        let name = state.displayName
+        guard action.isAvailable(for: state) else { return .failed(Self.unavailableNotice(action.id, state: state)) }
+
+        switch action.id {
+        case StandardActions.openID:
+            host.open(url)
+            return .dismiss
+        case StandardActions.revealID:
+            host.reveal(url)
+            return .dismiss
+        case StandardActions.openWithID:
+            return openWith(url, name: name, host: host)
+        case StandardActions.quickLookID:
+            host.quickLook(url)
+            return .keepOpen
+        case StandardActions.copyPathID:
+            host.copyToPasteboard(url.path)
+            return .keepOpen
+        case StandardActions.copyFileID:
+            host.copyFile(url)
+            return .keepOpen
+        case StandardActions.copyNameID:
+            host.copyToPasteboard(name)
+            return .keepOpen
+        case StandardActions.copyBundleIdentifierID:
+            guard let identifier = state.bundleIdentifier, !identifier.isEmpty else {
+                return .failed(Self.unavailableNotice(action.id, state: state))
+            }
+            host.copyToPasteboard(identifier)
+            return .keepOpen
+        case StandardActions.getInfoID:
+            host.showInfo(url)
+            return .dismiss
+        case StandardActions.trashID:
+            return host.moveToTrash(url) ? .dismiss : .failed("“\(name)” could not be moved to the Trash")
+        case StandardActions.browseIntoID:
+            return .setQuery(BrowseQuery.text(forFolder: url.path, home: home))
+        case StandardActions.openInTerminalID:
+            guard let terminal = terminalApplication() else { return .failed("No terminal application is set") }
+            host.open(url, withApplicationAt: terminal)
+            return .dismiss
+        case StandardActions.quitID:
+            host.quitApplication(at: url)
+            return .dismiss
+        case StandardActions.hideID:
+            host.hideApplication(at: url)
+            return .dismiss
+        case StandardActions.forceQuitID:
+            host.forceQuitApplication(at: url)
+            return .dismiss
+        default:
+            return .failed("\(action.title) is not available")
+        }
+    }
+
+    /// Step two of Open With…: one row per application the host lists, the default handler
+    /// first, de-duplicated and ordered by the kit.
+    private func openWith(_ url: URL, name: String, host: any ActionHost) -> MonocleCore.ActionOutcome {
+        let applications = host.applications(toOpen: url)
+        guard !applications.isEmpty else { return .failed("No application can open “\(name)”") }
+        var urlByChoice: [ActionsKit.ActionID: URL] = [:]
+        let candidates = applications.enumerated().map { index, app in
+            // The key the kit builds its choice ids from.
+            let id = ActionsKit.ActionID("openWith:" + app.standardizedFileURL.path)
+            if urlByChoice[id] == nil { urlByChoice[id] = app }
+            return ApplicationCandidate(url: app, name: Self.applicationName(app), isDefault: index == 0)
+        }
+        let choices: [MonocleCore.Action] = StandardActions.openWithChoices(candidates).compactMap { choice in
+            guard let app = urlByChoice[choice.id] else { return nil }
+            return MonocleCore.Action(id: MonocleCore.ActionID(rawValue: choice.id.rawValue), title: choice.title,
+                                      subtitle: choice.subtitle ?? "", icon: .fileIcon(path: app.path)) { context in
+                context.host.open(url, withApplicationAt: app)
+                return .dismiss
+            }
+        }
+        guard !choices.isEmpty else { return .failed("No application can open “\(name)”") }
+        return .showActions(title: "Open “\(name)” with", actions: choices)
+    }
+
+    // MARK: Helpers
+
+    /// The item as it is now. Running state comes from the host; everything else from the disk.
+    private func probe(_ url: URL, kind: ActionsKit.ItemKind, host: any ActionHost) -> ItemContext {
+        ItemContext.probe(url: url, kind: kind, isRunning: kind == .app && host.isApplicationRunning(at: url))
+    }
+
+    private func abbreviated(_ path: String) -> String {
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
+        return path
+    }
+
+    static func applicationName(_ url: URL) -> String { url.deletingPathExtension().lastPathComponent }
+
+    static func kitKind(_ kind: MonocleCore.ItemKind) -> ActionsKit.ItemKind? {
+        switch kind {
+        case .app: return .app
+        case .file: return .file
+        case .folder: return .folder
+        default: return nil
+        }
+    }
+
+    /// The kit's id as a Core id. `open` and `reveal` take Core's well-known ids, which are the
+    /// ones MonocleApps registers for apps; the registry then keeps one row per id.
+    static func coreID(_ id: ActionsKit.ActionID) -> MonocleCore.ActionID {
+        switch id {
+        case StandardActions.openID: return .open
+        case StandardActions.revealID: return .showInFinder
+        default: return MonocleCore.ActionID(rawValue: id.rawValue)
+        }
+    }
+
+    /// Why an action that was listed cannot run any more.
+    static func unavailableNotice(_ id: ActionsKit.ActionID, state: ItemContext) -> String {
+        let name = state.displayName
+        switch id {
+        case StandardActions.quitID, StandardActions.hideID, StandardActions.forceQuitID:
+            return "\(name) is not running"
+        case StandardActions.copyBundleIdentifierID:
+            return "\(name) has no bundle identifier"
+        default:
+            if !state.exists { return "“\(name)” is no longer there" }
+            if id == StandardActions.trashID { return "“\(name)” is locked or cannot be removed" }
+            if id == StandardActions.browseIntoID { return "“\(name)” cannot be browsed" }
+            return "“\(name)” is not available"
+        }
+    }
+}

@@ -130,7 +130,9 @@ final class RowLayer: CALayer {
         } else if let placeholder = style.iconPlaceholder {
             ctx.draw(placeholder, in: iconRect)
         }
-        drawLine(model.title, style.title, in: layout.title, baseline: layout.titleBaseline, rightAligned: false,
+        // A row with nothing to say on the second line has its title in the middle, not above a gap.
+        drawLine(model.title, style.title, in: layout.title,
+                 baseline: model.subtitle.isEmpty ? layout.soloTitleBaseline : layout.titleBaseline, rightAligned: false,
                  truncation: .end, ctx: ctx)
         // A path subtitle keeps both ends: the folder and the name.
         drawLine(model.subtitle, style.subtitle, in: layout.subtitle, baseline: layout.subtitleBaseline,

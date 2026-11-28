@@ -48,6 +48,9 @@ public enum ItemIcon: Hashable, Codable, Sendable {
     case fileIcon(path: String)
     /// An SF Symbol name.
     case symbol(String)
+    /// A character drawn in the icon's place: an emoji ("👍", in its own colours) or a plain
+    /// symbol character ("⌘", in the row's text colour).
+    case glyph(String)
 }
 
 public enum ItemPayload: Hashable, Codable, Sendable {

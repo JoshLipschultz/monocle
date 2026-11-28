@@ -45,9 +45,12 @@ public struct LearningTuning: Sendable, Equatable {
     /// frecency tie-breaker, so it would only cost time.
     public var maxNeighbourDistance: Int = 2
 
-    /// Most neighbour queries consulted per `adjust` call (nearest first).
+    /// Most neighbour queries consulted per `adjust` call. When more are in
+    /// reach, the nearest are kept, then the strongest habit (highest pick
+    /// count), then the most recently used; the exact query is not counted.
     /// Default 16: bounds the cost of a short query like "c" in a large store
-    /// (each consulted query costs about K x picks integer compares).
+    /// (each consulted query costs about K x picks integer compares). Clamped
+    /// to 0...1,024 (so `Int.max`, "no cap", cannot overflow the walk budget).
     public var maxNeighbourQueries: Int = 16
 
     // MARK: Global usage (frecency)
@@ -78,14 +81,20 @@ public struct LearningTuning: Sendable, Equatable {
     public var maxPicksPerQuery: Int = 8
 
     /// Most items with usage data. Default 5,000: comfortably more than the
-    /// apps plus the files a person actually opens.
+    /// apps plus the files a person actually opens. When over the cap,
+    /// unreferenced items are evicted first, then items that are only picked,
+    /// and override owners last; least used first within each group.
     public var maxItems: Int = 5_000
 
     /// When over a cap, evict down to this fraction of it, so compaction (which
     /// rebuilds indexes) is amortised rather than run on every pick. Default 0.9.
     public var evictionTarget: Double = 0.9
 
-    /// A query not picked for this long is forgotten at the next compaction.
+    /// A query, or one pick inside a query, this much older than the user's
+    /// latest activity is forgotten at the next compaction (load, forget, or a
+    /// cap crossed). Never a query's override owner or current run holder.
+    /// Age is measured against `min(now, newest stored timestamp)`, so a long
+    /// absence or one launch with a wrong clock never wipes learning.
     /// Default 365 days: a taught abbreviation survives a long holiday.
     public var maxQueryAge: TimeInterval = 365 * 86_400
 
@@ -97,8 +106,10 @@ public struct LearningTuning: Sendable, Equatable {
     /// launcher queries are short; longer text is not an abbreviation.
     public var maxQueryBytes: Int = 64
 
-    /// Longest item id (UTF-8 bytes) that is stored. Default 4,096: PATH_MAX.
-    public var maxItemIDBytes: Int = 4_096
+    /// Longest item id (UTF-8 bytes) that is stored. Default 1,024: PATH_MAX
+    /// on macOS. Also bounds the file: 5,000 items x 1 KB + 2,000 queries is
+    /// about 6 MB, under ``maxFileBytes`` (and writes are trimmed to fit anyway).
+    public var maxItemIDBytes: Int = 1_024
 
     // MARK: Persistence
 
@@ -107,8 +118,10 @@ public struct LearningTuning: Sendable, Equatable {
     /// lost if the process is killed (call `flush()` on normal quit).
     public var saveDebounce: TimeInterval = 2
 
-    /// A stored file larger than this is treated as corrupt. Default 8 MB:
-    /// about 20x the largest file the caps above can produce.
+    /// A stored file larger than this is treated as corrupt, and the store
+    /// never writes a larger one (it trims its least valuable entries from the
+    /// saved snapshot first). Default 8 MB: about 13x the file the caps produce
+    /// with realistic ~100-byte paths, above the ~6 MB worst case of 1 KB ids.
     public var maxFileBytes: Int = 8 * 1_024 * 1_024
 
     public init() {}
@@ -119,7 +132,7 @@ public struct LearningTuning: Sendable, Equatable {
     var run: Int { max(1, overrideRun) }
     var carry: Double { carryPerStep.isFinite ? min(max(carryPerStep, 0), 1) : 0.5 }
     var distance: Int { min(max(maxNeighbourDistance, 0), 8) }
-    var neighbourCap: Int { max(0, maxNeighbourQueries) }
+    var neighbourCap: Int { min(max(0, maxNeighbourQueries), 1_024) }
     var halfLife: Double { frecencyHalfLife.isFinite && frecencyHalfLife > 0 ? frecencyHalfLife : 30 * 86_400 }
     var usageMax: Double {
         guard frecencyBonusMax.isFinite, frecencyBonusMax > 0 else { return 0 }

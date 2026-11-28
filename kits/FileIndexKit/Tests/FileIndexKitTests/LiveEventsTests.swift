@@ -130,6 +130,24 @@ final class LiveEventsTests: XCTestCase {
         XCTAssertEqual(recorder.problems, [])
     }
 
+    func testLiveFolderRenameInterleavedWithChangesInside() {
+        let t = TempDir("live")
+        t.file("F/a.txt"); t.file("F/sub/deep.txt")
+        let (index, recorder) = makeIndex(t)
+        usleep(300_000)
+        let a = index.id(t.p("F/a.txt"))!, deep = index.id(t.p("F/sub/deep.txt"))!
+        // No pauses: a change inside, the rename, and a change under the new name.
+        t.file("F/x.txt")
+        t.move("F", "G")
+        t.file("G/y.txt")
+        let expected: Set<String> = ["G", "G/a.txt", "G/x.txt", "G/y.txt", "G/sub", "G/sub/deep.txt"]
+        waitFor("interleaved rename converges") { index.relativePaths(under: t.path) == expected }
+        XCTAssertEqual(index.id(t.p("G/a.txt")), a, "contents keep their ids across the folder rename")
+        XCTAssertEqual(index.id(t.p("G/sub/deep.txt")), deep)
+        index.stop()
+        XCTAssertEqual(recorder.problems, [])
+    }
+
     func testLiveBurstConverges() {
         let t = TempDir("live")
         let (index, recorder) = makeIndex(t)

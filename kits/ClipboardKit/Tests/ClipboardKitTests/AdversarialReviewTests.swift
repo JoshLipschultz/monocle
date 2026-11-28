@@ -3,15 +3,17 @@ import XCTest
 @testable import ClipboardKit
 
 // Adversarial review tests. Each test asserts the behaviour the brief (or the
-// kit's own README) promises and FAILS against the kit as reviewed. Nothing in
-// here touches anything but fakes and the per-test temporary directory.
+// kit's own README) promises and FAILED against the kit as first reviewed; all
+// pass now and are kept as regression tests. Nothing in here touches anything
+// but fakes and the per-test temporary directory.
 //
-// The two tests in `AdversarialReviewTrapTests` crash the whole xctest process
-// (Swift runtime traps), so they are skipped unless the environment variable
-// CLIPBOARDKIT_REVIEW_RUN_TRAPS=1 is set:
+// The two tests in `AdversarialReviewTrapTests` used to crash the whole xctest
+// process (Swift runtime traps) and were gated behind an environment variable.
+// The traps are fixed, so the gate is gone and they run with everything else.
 //
-//   CLIPBOARDKIT_REVIEW_RUN_TRAPS=1 swift test --filter AdversarialReviewTrapTests/testTitleLimitIntMaxDoesNotTrap
-//   CLIPBOARDKIT_REVIEW_RUN_TRAPS=1 swift test --filter AdversarialReviewTrapTests/testRecopyOfRecordWithHugeCopyCountDoesNotTrap
+// Changes made to this file after the review: the gate above was removed, and
+// testOversizeFileListIsSkippedUnderTheConfiguredCaps sets the new
+// `maxFileListBytes` cap (as its own comment asked).
 
 // MARK: - Local helpers and fakes
 
@@ -311,7 +313,8 @@ final class AdversarialReviewTests: KitTestCase {
     /// dedicated cap for file lists instead of reusing `maxTextBytes`, set that
     /// new field here too.
     func testOversizeFileListIsSkippedUnderTheConfiguredCaps() throws {
-        let config = ClipboardConfiguration(maxTextBytes: 64, maxRichTextBytes: 64,
+        // maxFileListBytes is the dedicated cap added in response to this finding.
+        let config = ClipboardConfiguration(maxTextBytes: 64, maxRichTextBytes: 64, maxFileListBytes: 64,
                                             maxImageBlobBytes: 64, maxImageBytes: 64)
         let paths = (0..<2000).map { "/Volumes/Photos/2026/holiday/IMG_\($0)_" + String(repeating: "x", count: 60) + ".jpeg" }
         let plist = try PropertyListSerialization.data(fromPropertyList: paths, format: .binary, options: 0)
@@ -448,19 +451,13 @@ final class AdversarialReviewTests: KitTestCase {
     }
 }
 
-// MARK: - Runtime traps (gated; see the header comment)
+// MARK: - Former runtime traps (see the header comment)
 
 final class AdversarialReviewTrapTests: KitTestCase {
-    private func requireTrapRun() throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["CLIPBOARDKIT_REVIEW_RUN_TRAPS"] == "1",
-                          "crashes the test process; set CLIPBOARDKIT_REVIEW_RUN_TRAPS=1 to run")
-    }
-
     /// `ClipboardTitle.make` computes `limit * 2` with checked arithmetic, so
     /// "no limit" expressed as `Int.max` (a public parameter, and reachable
     /// through `ClipboardConfiguration.titleLength`) traps on every capture.
     func testTitleLimitIntMaxDoesNotTrap() throws {
-        try requireTrapRun()
         XCTAssertEqual(ClipboardTitle.make(from: "hello  world", limit: .max), "hello world")
         let h = makeHistory(ClipboardConfiguration(titleLength: .max))
         XCTAssertNotNil(h.add(.text("hello"), sourceApp: nil).item)
@@ -470,7 +467,6 @@ final class AdversarialReviewTrapTests: KitTestCase {
     /// next re-copy of that content does `copyCount += 1` and traps. A damaged
     /// index must not be able to crash the launcher.
     func testRecopyOfRecordWithHugeCopyCountDoesNotTrap() throws {
-        try requireTrapRun()
         var h: ClipboardHistory? = makeHistory()
         _ = h!.add(.text("hello"), sourceApp: nil)
         h = nil

@@ -186,11 +186,11 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             case .results:
                 let item = results[index].item
                 out.append(RowModel(key: item.id.description, title: item.title, subtitle: item.subtitle, hint: hint,
-                                    icon: icons.image(for: item.icon), iconIsTemplate: item.icon.isTemplate))
+                                    icon: icons.image(for: item.icon), iconIsTemplate: icons.isTemplate(item.icon)))
             case .actions:
                 let action = shownActions[index]
                 out.append(RowModel(key: "action:" + action.id.rawValue, title: action.title, subtitle: action.subtitle,
-                                    hint: hint, icon: icons.image(for: action.icon), iconIsTemplate: action.icon.isTemplate))
+                                    hint: hint, icon: icons.image(for: action.icon), iconIsTemplate: icons.isTemplate(action.icon)))
             }
         }
         return out
@@ -444,7 +444,13 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         }
     }
 
-    // MARK: Hide and reset
+    // MARK: Show, hide and reset
+
+    /// The panel was just put on screen. Providers that depend on the state of the machine
+    /// (running apps, mounted disks) take it as the cue to look again, in the background.
+    public func launcherDidShow() {
+        pipeline.launcherDidShow()
+    }
 
     private func requestHide() {
         if let onRequestHide { onRequestHide() } else { reset() }

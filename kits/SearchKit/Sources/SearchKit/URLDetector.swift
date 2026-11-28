@@ -5,10 +5,14 @@ import Foundation
 ///
 /// Accepted:
 /// - `http://…` / `https://…` with a well-formed host and port (a single
-///   label such as `http://intranet` is fine; any other scheme is never
-///   offered);
-/// - `localhost`, an IPv4 address or a bracketed IPv6 address, each with an
-///   optional `:port`, path, query and fragment (these get `http://`);
+///   label such as `http://intranet` is fine, and so is an underscore in a
+///   label, `http://my_service:8080`; any other scheme is never offered).
+///   The scheme is lowercased in the result; the rest is kept as typed;
+/// - `localhost` (any case), an IPv4 address or a bracketed IPv6 address,
+///   each with an optional `:port`, path, query and fragment (these get
+///   `http://`). A bracketed host must be a real IPv6 address: at most one
+///   `::`, 1-4 hex digits per group, eight groups (fewer with `::`), and
+///   optionally a dotted quad as the last two groups;
 /// - a dotted host whose last label is a known top-level domain or any
 ///   two-letter (country-code style) label, e.g. `example.com`,
 ///   `news.ycombinator.com/newest`, `bbc.co.uk` (these get `https://`;
@@ -44,12 +48,13 @@ public enum URLDetector {
         if !ascii {
             for scalar in input.unicodeScalars where scalar.properties.isWhitespace { return nil }
         }
-        if !sawDotOrColon && input != "localhost" && !input.hasPrefix("localhost/") { return nil }
+        if !sawDotOrColon && !isBareLocalhost(input.utf8) { return nil }
 
         // Explicit scheme: only when the text *starts* with scheme characters
         // followed by "://". A "://" further along ("example.com/?next=https://x")
         // belongs to the path or query of a scheme-less address.
         var explicitScheme = false
+        var prefix = ""
         var rest = Substring(input)
         if let r = input.range(of: "://") {
             let scheme = input[..<r.lowerBound]
@@ -61,6 +66,7 @@ public enum URLDetector {
                 let lower = scheme.lowercased()
                 guard lower == "http" || lower == "https" else { return nil }
                 explicitScheme = true
+                prefix = lower == "http" ? "http://" : "https://"
                 rest = input[r.upperBound...]
             }
         }
@@ -79,17 +85,14 @@ public enum URLDetector {
         if authority.hasPrefix("[") {
             guard let close = authority.firstIndex(of: "]") else { return nil }
             let inner = authority[authority.index(after: authority.startIndex)..<close]
-            guard inner.contains(":"), inner.count >= 2, inner.utf8.allSatisfy({
-                ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) || ($0 >= 0x41 && $0 <= 0x46)
-                    || $0 == UInt8(ascii: ":") || $0 == UInt8(ascii: ".")
-            }) else { return nil }
+            guard isIPv6(inner) else { return nil }
             let after = authority[authority.index(after: close)...]
             if !after.isEmpty {
                 guard after.hasPrefix(":") else { return nil }
                 port = after.dropFirst()
             }
             guard port.map(isPort) ?? true else { return nil }
-            return explicitScheme ? make("", input) : make("http://", input)
+            return explicitScheme ? make(prefix, rest) : make("http://", rest)
         } else if let colon = authority.lastIndex(of: ":") {
             host = authority[..<colon]
             port = authority[authority.index(after: colon)...]
@@ -102,10 +105,14 @@ public enum URLDetector {
         var hostText = host.lowercased()
         if hostText.hasSuffix(".") { hostText.removeLast() }
         if hostText.isEmpty { return nil }
-        if !explicitScheme, hostText == "localhost" { return make("http://", input) }
+        if !explicitScheme, hostText == "localhost" { return make("http://", rest) }
 
+        // An underscore is not legal in a registered domain name, but real
+        // hosts have one (old S3 buckets, Compose service names, intranet
+        // machines). With a scheme the intent is settled, so it is allowed;
+        // bare text such as `my_file.py` stays a non-address.
         let labels = hostText.split(separator: ".", omittingEmptySubsequences: false)
-        for label in labels where !isLabel(label) { return nil }
+        for label in labels where !isLabel(label, allowingUnderscore: explicitScheme) { return nil }
         let lastIsNumeric = labels[labels.count - 1].utf8.allSatisfy { $0 >= 0x30 && $0 <= 0x39 }
         let isIPv4 = labels.count == 4 && labels.allSatisfy({ isOctet($0) })
 
@@ -113,31 +120,90 @@ public enum URLDetector {
             // The scheme settles intent, so a single label ("http://intranet")
             // and any ending are fine; the host and port must still be sane.
             if lastIsNumeric && !isIPv4 { return nil }
-            return make("", input)
+            return make(prefix, rest)
         }
 
         guard labels.count >= 2 else { return nil }
-        if isIPv4 { return make("http://", input) }
+        if isIPv4 { return make("http://", rest) }
 
         let tld = String(labels[labels.count - 1])
         guard tld.utf8.allSatisfy({ $0 >= 0x61 && $0 <= 0x7A }) || tld.hasPrefix("xn--") else { return nil }
-        if localTLDs.contains(tld) { return make("http://", input) }
+        if localTLDs.contains(tld) { return make("http://", rest) }
 
         if ambiguousTLDs.contains(tld) {
             // File names have several dots too ("archive.tar.gz"), so extra
             // labels are not evidence; `www.`, a port or a path is.
             let strongSignal = hasRest || port != nil || labels[0] == "www"
-            return strongSignal ? make("https://", input) : nil
+            return strongSignal ? make("https://", rest) : nil
         }
         if tld.utf8.count == 2 || knownTLDs.contains(tld) || tld.hasPrefix("xn--") {
-            return make("https://", input)
+            return make("https://", rest)
         }
         return nil
     }
 
-    private static func make(_ scheme: String, _ input: String) -> URL? {
-        guard let url = URL(string: scheme + input), let host = url.host, !host.isEmpty else { return nil }
+    private static func make(_ scheme: String, _ rest: Substring) -> URL? {
+        guard let url = URL(string: scheme + rest), let host = url.host, !host.isEmpty else { return nil }
         return url
+    }
+
+    /// "localhost" in any case, alone or followed by a path, query or
+    /// fragment. Byte-wise, so the usual non-match costs no allocation.
+    private static func isBareLocalhost(_ utf8: String.UTF8View) -> Bool {
+        var expected = "localhost".utf8.makeIterator()
+        for b in utf8 {
+            guard let e = expected.next() else {
+                return b == UInt8(ascii: "/") || b == UInt8(ascii: "?") || b == UInt8(ascii: "#")
+            }
+            if b | 0x20 != e { return false }
+        }
+        return expected.next() == nil
+    }
+
+    /// The text between the brackets of an IPv6 literal (no zone id).
+    static func isIPv6(_ text: Substring) -> Bool {
+        let b = Array(text.utf8)
+        let n = b.count
+        let colon = UInt8(ascii: ":")
+        guard n >= 2 else { return false }
+        var groups = 0
+        var elided = false
+        var i = 0
+        if b[0] == colon {
+            guard b[1] == colon else { return false }
+            elided = true
+            i = 2
+        }
+        while i < n {
+            var j = i
+            while j < n, isHexDigit(b[j]) { j += 1 }
+            if j < n, b[j] == UInt8(ascii: ".") {
+                // A dotted quad may only be the last 32 bits.
+                let quad = String(decoding: b[i...], as: UTF8.self).split(separator: ".", omittingEmptySubsequences: false)
+                guard quad.count == 4, quad.allSatisfy({ isOctet($0) }) else { return false }
+                groups += 2
+                i = n
+                break
+            }
+            guard j > i, j - i <= 4 else { return false }
+            groups += 1
+            i = j
+            if i == n { break }
+            guard b[i] == colon else { return false }
+            i += 1
+            if i == n { return false }          // a single trailing ":"
+            if b[i] == colon {
+                guard !elided else { return false }
+                elided = true
+                i += 1
+            }
+        }
+        return elided ? groups <= 7 : groups == 8
+    }
+
+    @inline(__always)
+    private static func isHexDigit(_ b: UInt8) -> Bool {
+        (b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x66) || (b >= 0x41 && b <= 0x46)
     }
 
     private static func isPort(_ s: Substring) -> Bool {
@@ -152,12 +218,13 @@ public enum URLDetector {
         return n <= 255
     }
 
-    private static func isLabel(_ s: Substring) -> Bool {
+    private static func isLabel(_ s: Substring, allowingUnderscore: Bool) -> Bool {
         guard !s.isEmpty, s.utf8.count <= 63, !s.hasPrefix("-"), !s.hasSuffix("-") else { return false }
         for scalar in s.unicodeScalars {
             if scalar.isASCII {
                 let v = scalar.value
                 let ok = (v >= 0x61 && v <= 0x7A) || (v >= 0x30 && v <= 0x39) || v == 0x2D
+                    || (allowingUnderscore && v == 0x5F)
                 if !ok { return false }
             } else if !(scalar.properties.isAlphabetic || scalar.properties.numericType != nil
                         || scalar.properties.generalCategory == .nonspacingMark

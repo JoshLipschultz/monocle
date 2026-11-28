@@ -41,6 +41,11 @@ public protocol ActionHost: AnyObject {
     func applications(toOpen url: URL) -> [URL]
     /// Ask the running application to quit, as its Quit menu item would.
     func quitApplication(at url: URL)
+    /// Hide the running application's windows, as Command-H does in it.
+    func hideApplication(at url: URL)
+    /// End the running application at once, without letting it save. The launcher has
+    /// already asked the user when the action says `needsConfirmation`.
+    func forceQuitApplication(at url: URL)
     /// Finder's Get Info window.
     func showInfo(_ url: URL)
     /// The ranker in use, for actions such as Forget.
@@ -61,6 +66,8 @@ public final class RecordingActionHost: ActionHost {
         case quickLook(URL)
         case trash(URL)
         case quit(URL)
+        case hide(URL)
+        case forceQuit(URL)
         case showInfo(URL)
     }
     public var effects: [Effect] = []
@@ -85,6 +92,8 @@ public final class RecordingActionHost: ActionHost {
     public func isApplicationRunning(at url: URL) -> Bool { runningApplications.contains(url) }
     public func applications(toOpen url: URL) -> [URL] { applicationsToOpen }
     public func quitApplication(at url: URL) { effects.append(.quit(url)) }
+    public func hideApplication(at url: URL) { effects.append(.hide(url)) }
+    public func forceQuitApplication(at url: URL) { effects.append(.forceQuit(url)) }
     public func showInfo(_ url: URL) { effects.append(.showInfo(url)) }
 }
 
@@ -147,14 +156,25 @@ public struct Action: Identifiable, Sendable {
     public var isDefault: Bool
     /// The launcher asks before running it (Move to Trash).
     public var needsConfirmation: Bool
-    /// The question the confirmation asks. nil: "<title>?" with the item's title underneath.
+    /// The question the confirmation asks. nil: "<title>?".
     public var confirmationMessage: String?
+    /// The line under the question: what will be lost or changed ("You can put it back
+    /// from the Trash in Finder."). nil: the item's title.
+    public var confirmationDetail: String?
+    /// The label of the button that goes ahead ("Move to Trash", "Restart"). nil: the action's title.
+    public var confirmationButton: String?
+    /// The action removes, ends or loses something (Move to Trash, Force Quit, Restart).
+    /// The Tab list shows destructive actions last, whichever module added them, and the
+    /// confirmation draws its button in the destructive style. It does not by itself make
+    /// the launcher ask: set `needsConfirmation` for that.
+    public var isDestructive: Bool
     /// false for housekeeping actions that should not teach the ranker (Forget, Browse Into).
     public var countsAsPick: Bool
     public var perform: @MainActor @Sendable (ActionContext) -> ActionOutcome
 
     public init(id: ActionID, title: String, subtitle: String = "", icon: ItemIcon = .none,
                 isDefault: Bool = false, needsConfirmation: Bool = false, confirmationMessage: String? = nil,
+                confirmationDetail: String? = nil, confirmationButton: String? = nil, isDestructive: Bool = false,
                 countsAsPick: Bool = true,
                 perform: @escaping @MainActor @Sendable (ActionContext) -> ActionOutcome) {
         self.id = id
@@ -164,6 +184,9 @@ public struct Action: Identifiable, Sendable {
         self.isDefault = isDefault
         self.needsConfirmation = needsConfirmation
         self.confirmationMessage = confirmationMessage
+        self.confirmationDetail = confirmationDetail
+        self.confirmationButton = confirmationButton
+        self.isDestructive = isDestructive
         self.countsAsPick = countsAsPick
         self.perform = perform
     }
@@ -187,10 +210,12 @@ public protocol ActionProvider: AnyObject {
 ///
 /// **Order of the Tab list:** the default action first, then providers by
 /// priority (higher first), equal priorities in registration order, each
-/// provider's actions in the order it returned them. The agreed priorities:
-/// 0 for everything registered for specific kinds (the default), -100 for
-/// actions registered for all kinds (Forget, Ask Claude about this). A module
-/// has no reason to pass another number.
+/// provider's actions in the order it returned them; then the actions marked
+/// `isDestructive` (Move to Trash, Force Quit), in that same order, after
+/// everything else, so a module registered later cannot put a harmless row
+/// under a destructive one. The agreed priorities: 0 for everything registered
+/// for specific kinds (the default), -100 for actions registered for all kinds
+/// (Forget, Ask Claude about this). A module has no reason to pass another number.
 ///
 /// If two providers offer the same action id for an item, the earlier one in
 /// that order wins and the other is dropped; if the dropped one was the
@@ -241,6 +266,11 @@ public final class ActionRegistry {
         if let i = out.firstIndex(where: \.isDefault), i > 0 {
             let d = out.remove(at: i)
             out.insert(d, at: 0)
+        }
+        // Destructive actions go last, keeping their order. The default stays first whatever it is.
+        if out.dropFirst().contains(where: \.isDestructive) {
+            let rest = out.dropFirst()
+            out = [out[0]] + rest.filter { !$0.isDestructive } + rest.filter(\.isDestructive)
         }
         return out
     }

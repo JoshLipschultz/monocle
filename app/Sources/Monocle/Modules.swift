@@ -1,5 +1,6 @@
 import MonocleCore
 import MonocleApps
+import MonocleRunningApps
 import MonocleFiles
 import MonocleLearning
 import MonocleActions
@@ -7,6 +8,9 @@ import MonocleCalc
 import MonocleWebSearch
 import MonocleCurrency
 import MonocleClipboard
+import MonocleEmoji
+import MonocleSystemCommands
+import MonocleSettingsPanes
 import MonocleAI
 import MonocleSettingsUI
 
@@ -16,11 +20,15 @@ import MonocleSettingsUI
 /// A module that is still a stub registers nothing.
 @MainActor let allModules: [any MonocleModule.Type] = [
     AppsModule.self,
+    RunningAppsModule.self,
     FilesModule.self,
     CalcModule.self,
     CurrencyModule.self,
     WebSearchModule.self,
     ClipboardModule.self,
+    EmojiModule.self,
+    SystemCommandsModule.self,
+    SettingsPanesModule.self,
     ActionsModule.self,
     AIModule.self,
     LearningModule.self,

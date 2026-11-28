@@ -42,7 +42,7 @@ final class IndexKeywordsSnapshotTests: XCTestCase {
         let model = foldersModel()
         XCTAssertEqual(model.rows.count, 5)
         for dark in [false, true] {
-            let image = try renderPage(FoldersPageView(model: model), size: CGSize(width: 680, height: 980), dark: dark)
+            let image = try renderPage(FoldersPageView(model: model), size: CGSize(width: 680, height: 1_160), dark: dark)
             try writeSnapshot(image, "index-folders-\(dark ? "dark" : "light").png")
         }
         // As the window opens: the default size, scrolled to the top.

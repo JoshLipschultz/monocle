@@ -84,10 +84,25 @@ public struct ExclusionRules: Codable, Equatable, Sendable {
     public var folderNames = ["node_modules", ".git", ".build", "build", "DerivedData", "Pods", "target", "__pycache__", ".venv"]
     /// Extra glob patterns on the path, user-editable.
     public var patterns: [String] = []
+    /// Folders left out of the index with everything inside them (SPEC 22), written as the
+    /// indexed folders are ("~/Documents/Old Projects"). Exclusion beats inclusion: an indexed
+    /// folder that is listed here, or lies inside one listed here, is not read at all. A folder
+    /// outside every indexed folder is kept (it may become relevant when a folder is added).
+    /// Written to the file only once there is one.
+    public var excludedFolders: [String] = []
+    /// Keys of the "exclusions" object this build does not know. Written back as they were.
+    public private(set) var unknownKeys: [String: JSONValue] = [:]
 
     public init() {}
 
-    private enum CodingKeys: String, CodingKey { case hiddenFiles, packageContents, folderNames, patterns }
+    private enum CodingKeys: String, CodingKey, CaseIterable { case hiddenFiles, packageContents, folderNames, patterns, excludedFolders }
+    private struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
     public init(from decoder: Decoder) throws {
         let d = ExclusionRules()
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -95,6 +110,45 @@ public struct ExclusionRules: Codable, Equatable, Sendable {
         packageContents = (try? c.decodeIfPresent(Bool.self, forKey: .packageContents)) ?? d.packageContents
         folderNames = (try? c.decodeIfPresent([String].self, forKey: .folderNames)) ?? d.folderNames
         patterns = (try? c.decodeIfPresent([String].self, forKey: .patterns)) ?? d.patterns
+        // One entry at a time: a number or a blank in a hand-edited list drops that entry only.
+        if let list = try? c.decodeIfPresent([JSONValue].self, forKey: .excludedFolders) {
+            var seen = Set<String>()
+            for entry in list {
+                guard let raw = entry.stringValue else { continue }
+                let path = ExclusionRules.normalizedFolder(raw)
+                if !path.isEmpty, seen.insert(path).inserted { excludedFolders.append(path) }
+            }
+        }
+        let known = Set(CodingKeys.allCases.map(\.rawValue))
+        if let all = try? decoder.container(keyedBy: AnyKey.self) {
+            for key in all.allKeys where !known.contains(key.stringValue) {
+                if let v = try? all.decode(JSONValue.self, forKey: key) { unknownKeys[key.stringValue] = v }
+            }
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: AnyKey.self)
+        for (k, v) in unknownKeys { try c.encode(v, forKey: AnyKey(stringValue: k)) }
+        try c.encode(hiddenFiles, forKey: AnyKey(stringValue: CodingKeys.hiddenFiles.rawValue))
+        try c.encode(packageContents, forKey: AnyKey(stringValue: CodingKeys.packageContents.rawValue))
+        try c.encode(folderNames, forKey: AnyKey(stringValue: CodingKeys.folderNames.rawValue))
+        try c.encode(patterns, forKey: AnyKey(stringValue: CodingKeys.patterns.rawValue))
+        if !excludedFolders.isEmpty {
+            try c.encode(excludedFolders, forKey: AnyKey(stringValue: CodingKeys.excludedFolders.rawValue))
+        }
+    }
+
+    /// A folder as it is stored: trimmed, without a trailing "/" (except the root of the disk).
+    public static func normalizedFolder(_ path: String) -> String {
+        var p = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        while p.count > 1, p.hasSuffix("/") { p.removeLast() }
+        return p
+    }
+
+    /// `excludedFolders` with "~" expanded against `home`.
+    public func expandedExcludedFolders(home: String = NSHomeDirectory()) -> [String] {
+        excludedFolders.map { $0 == "~" ? home : $0.hasPrefix("~/") ? home + $0.dropFirst(1) : $0 }
     }
 }
 

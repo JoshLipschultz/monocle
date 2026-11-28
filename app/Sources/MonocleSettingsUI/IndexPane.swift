@@ -8,6 +8,10 @@ import MonocleCore
 protocol FolderChooser: AnyObject {
     /// Calls `completion` with the chosen folders, or with an empty list when the user cancels.
     func chooseFolders(attachedTo window: NSWindow?, completion: @escaping @MainActor ([URL]) -> Void)
+    /// The same for a folder to leave out of the index (SPEC 22): the panel opens in
+    /// `directory` (the first indexed folder) and says what the choice is for.
+    func chooseFoldersToExclude(attachedTo window: NSWindow?, startingIn directory: URL?,
+                                completion: @escaping @MainActor ([URL]) -> Void)
 }
 
 @MainActor
@@ -20,6 +24,23 @@ final class OpenPanelFolderChooser: FolderChooser {
         panel.canCreateDirectories = false
         panel.prompt = "Add"
         panel.message = "Choose folders for Monocle to index."
+        let done: (NSApplication.ModalResponse) -> Void = { response in
+            let urls = response == .OK ? panel.urls : []
+            MainActor.assumeIsolated { completion(urls) }
+        }
+        if let window { panel.beginSheetModal(for: window, completionHandler: done) } else { panel.begin(completionHandler: done) }
+    }
+
+    func chooseFoldersToExclude(attachedTo window: NSWindow?, startingIn directory: URL?,
+                                completion: @escaping @MainActor ([URL]) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.canCreateDirectories = false
+        panel.directoryURL = directory
+        panel.prompt = "Exclude"
+        panel.message = "Choose folders for Monocle to leave out of search, with everything in them."
         let done: (NSApplication.ModalResponse) -> Void = { response in
             let urls = response == .OK ? panel.urls : []
             MainActor.assumeIsolated { completion(urls) }
@@ -90,6 +111,8 @@ enum IndexPaneModel {
         return "on " + f.string(from: date)
     }
 
+    static let excludedBadge = "Excluded"
+    static let excludedRootToolTip = "This folder is also under Excluded Folders, so Monocle does not read it. Exclusion wins: remove it there to search it again."
     static let deniedToolTip = "macOS did not let Monocle read this folder. Allow it under System Settings > Privacy & Security > Files & Folders, then click Rescan Now."
 
     /// The Files & Folders list of Privacy & Security, as SettingsPanesKit's catalogue spells it
@@ -127,7 +150,11 @@ enum IndexPaneModel {
                 row.detail = "Waiting to be scanned"
                 return row
             }
-            if s.accessDenied {
+            if s.isExcluded {
+                // The user's own choice (SPEC 22), not something wrong: a quiet badge.
+                row.badge = ListBadge(text: excludedBadge, style: .neutral)
+                row.toolTip = excludedRootToolTip
+            } else if s.accessDenied {
                 row.badge = ListBadge(text: "No Access", style: .warning)
                 row.toolTip = deniedToolTip
             } else if let problem = s.problem {
@@ -157,12 +184,15 @@ enum IndexPaneModel {
         guard enabled else { return offMessage }
         let known = status.filter { folders.contains($0.path) }
         let denied = known.filter(\.accessDenied).count
-        let total = known.filter { !$0.accessDenied }.reduce(0) { $0 + $1.entryCount }
+        let total = known.filter { !$0.accessDenied && !$0.isExcluded }.reduce(0) { $0 + $1.entryCount }
+        // An excluded folder (SPEC 22) is not read, so it is not one of the folders searched.
+        let excluded = Set(known.filter(\.isExcluded).map(\.path))
+        let read = folders.filter { !excluded.contains($0) }.count
         var parts: [String] = []
         if folders.isEmpty {
             parts.append("No folders are listed, so no files are found. Applications are always found.")
         } else {
-            parts.append("\(count(total, locale: locale)) in \(folders.count) folder\(folders.count == 1 ? "" : "s").")
+            parts.append("\(count(total, locale: locale)) in \(read) folder\(read == 1 ? "" : "s").")
         }
         if denied > 0 {
             parts.append("macOS has not allowed access to \(denied) folder\(denied == 1 ? "" : "s").")

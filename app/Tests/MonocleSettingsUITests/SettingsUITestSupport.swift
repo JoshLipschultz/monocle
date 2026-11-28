@@ -24,8 +24,9 @@ final class FakeHotkey: HotkeyStatusSource {
 
 /// An index that reads nothing: it only keeps what it was told and how often it was switched.
 @MainActor
-final class FakeIndex: IndexStatusSource {
+final class FakeIndex: IndexStatusSource, ExcludedFolderSource {
     var indexFolders: [IndexFolderStatus]
+    var excludedFolders: [ExcludedFolderStatus] = []
     var rescans = 0
     var onChange: (@MainActor () -> Void)?
     var isEnabled: Bool
@@ -98,6 +99,13 @@ final class FakeChooser: FolderChooser {
     var asked = 0
     func chooseFolders(attachedTo window: NSWindow?, completion: @escaping @MainActor ([URL]) -> Void) {
         asked += 1
+        completion(answer)
+    }
+    /// Where each "choose folders to exclude" panel would have opened.
+    var excludeAskedIn: [URL?] = []
+    func chooseFoldersToExclude(attachedTo window: NSWindow?, startingIn directory: URL?,
+                                completion: @escaping @MainActor ([URL]) -> Void) {
+        excludeAskedIn.append(directory)
         completion(answer)
     }
 }

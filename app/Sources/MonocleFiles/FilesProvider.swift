@@ -14,7 +14,7 @@ import MonocleCore
 /// short time-boxed slices with a pause between them, so a key press never waits behind more
 /// than one slice.
 @MainActor
-public final class FilesProvider: Provider, IndexStatusSource {
+public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSource {
     public static let providerID: ProviderID = "files"
     public let id = FilesProvider.providerID
 
@@ -46,6 +46,8 @@ public final class FilesProvider: Provider, IndexStatusSource {
     private var bridge: IndexBridge?
     private var generation = 0
     private var configuration: IndexConfiguration?
+    /// How the excluded folders map onto the folders the kit reads (SPEC 22).
+    private(set) var plan = ExclusionPlan()
     /// Starts and stops of indexes run here one after another, off the main thread.
     private let lifecycle = DispatchQueue(label: "app.monocle.personal.files-lifecycle", qos: .utility)
 
@@ -53,6 +55,12 @@ public final class FilesProvider: Provider, IndexStatusSource {
     private var hits: [Hit] = []
     private var rootStatuses: [RootStatus] = []
     private(set) var folderStates: [FolderState] = []
+
+    /// What each excluded folder took out of the index when it took effect, by its settings
+    /// spelling (SPEC 22). Counted in the catalogue, never by reading the folder; kept next to
+    /// the snapshot so it survives a relaunch.
+    private var hiddenCounts: [String: Int] = [:]
+    static let hiddenCountsFileName = "excluded-folder-counts.json"
 
     // Changes waiting to be applied.
     private var pending: [FileOpBatch] = []
@@ -136,7 +144,10 @@ public final class FilesProvider: Provider, IndexStatusSource {
 
     /// Status menu > Rescan Now, and the Index tab's button: every folder is checked against
     /// the disk again (a folder macOS denied before is tried again). Entries keep their ids.
-    public func reindex() { backend?.rescan(root: nil) }
+    public func reindex() {
+        guard let backend else { return }
+        backend.rescan(root: nil)
+    }
     public func rescan() { reindex() }
 
     /// Events FSEvents is still holding back are asked for now, so what the panel shows is current.
@@ -151,15 +162,23 @@ public final class FilesProvider: Provider, IndexStatusSource {
             if backend != nil { tearDown() }
             return
         }
-        let wanted = FilesRules.configuration(for: current, home: environment.home)
+        let newPlan = FolderExclusions.plan(for: current, home: environment.home)
+        let wanted = FilesRules.configuration(for: current, home: environment.home, plan: newPlan)
         if let backend {
+            let planChanged = newPlan != plan
+            // Before the kit is told: the catalogue still holds what is about to leave.
+            if planChanged { noteHiddenCounts(newPlan) }
+            plan = newPlan
             if wanted != configuration {
                 configuration = wanted
                 backend.setConfiguration(wanted)
             }
-            refreshFolderStates()
+            refreshFolderStates(force: planChanged)
             return
         }
+        plan = newPlan
+        hiddenCounts = loadHiddenCounts()
+        pruneHiddenCounts()
         generation += 1
         let gen = generation
         let bridge = IndexBridge(
@@ -195,10 +214,14 @@ public final class FilesProvider: Provider, IndexStatusSource {
         let discarded = Discarded(catalog)
         catalog = FileCatalog()
         rootStatuses = []
+        plan = ExclusionPlan()
+        hiddenCounts = [:]
         let directory = snapshotDirectory, remove = environment.removeSnapshot
+        let countsFile = hiddenCountsFile
         lifecycle.async {
             old.stop()
             remove(directory)
+            try? FileManager.default.removeItem(at: countsFile)
             // Sixty thousand names are let go here, not on the main thread.
             discarded.release()
         }
@@ -295,6 +318,10 @@ public final class FilesProvider: Provider, IndexStatusSource {
         let expanded = folders.map { FilesRules.expand($0, home: environment.home) }
         let aligned = rootStatuses.count == folders.count && zip(rootStatuses, expanded).allSatisfy { $0.path == $1 }
         return folders.indices.map { i in
+            // Excluded (SPEC 22): the kit was not given it, so it has no status of its own.
+            if plan.excludedRoots.contains(i) {
+                return FolderState(status: IndexFolderStatus(path: folders[i], entryCount: 0, problem: FilesText.excluded, isExcluded: true))
+            }
             let found = aligned ? rootStatuses[i] : rootStatuses.first { $0.path == expanded[i] }
             guard let root = found else {
                 return FolderState(status: IndexFolderStatus(path: folders[i], entryCount: 0, isScanning: true))
@@ -311,6 +338,112 @@ public final class FilesProvider: Provider, IndexStatusSource {
             case .duplicate: status.problem = FilesText.duplicate
             }
             return FolderState(status: status)
+        }
+    }
+
+    // MARK: Excluded folders (SPEC 22)
+
+    /// One entry per excluded folder of the settings, in that order. Empty while file search is off.
+    public var excludedFolders: [ExcludedFolderStatus] {
+        guard isActive else { return [] }
+        return plan.exclusions.map { e in
+            if e.isOutside { return ExcludedFolderStatus(path: e.path, isOutsideIndexedFolders: true) }
+            if !e.isInEffect {
+                return ExcludedFolderStatus(path: e.path, problem: FilesText.insideExcludedFolder, isInsideExcludedFolder: true)
+            }
+            return ExcludedFolderStatus(path: e.path, hiddenCount: hiddenCounts[e.path])
+        }
+    }
+
+    /// The folder `path` would be written as in `Settings.exclusions.excludedFolders`, when the
+    /// Tab list may offer to exclude it: file search is on, the folder is inside a folder the
+    /// index reads (or is one), and no exclusion covers it already. nil otherwise.
+    ///
+    /// `path` is a row's path, which the index spells as the disk does; it is compared with the
+    /// spellings the plan resolved when the settings changed, so nothing here asks the disk.
+    func exclusionCandidate(forFolder path: String) -> String? {
+        guard isActive else { return nil }
+        let current = settings.settings
+        let home = environment.home
+        for e in plan.exclusions where FolderExclusions.relation(of: path, path, to: e.expanded, e.canonical) != .unrelated {
+            return nil
+        }
+        guard plan.roots.count == current.indexedFolders.count else { return nil }
+        for (i, folder) in current.indexedFolders.enumerated() where !plan.excludedRoots.contains(i) {
+            let root = plan.roots[i]
+            // The spelling of the settings' folder, so "~" survives the index's resolved paths.
+            switch FolderExclusions.relation(of: path, path, to: root, plan.rootsCanonical[i]) {
+            case .same: return folder
+            case .inside(let relative): return FolderExclusions.abbreviate(root + "/" + relative, home: home)
+            case .unrelated: continue
+            }
+        }
+        return nil
+    }
+
+    /// Adds a folder to `Settings.exclusions.excludedFolders`; the index follows the store.
+    func exclude(_ folder: String) {
+        let normalized = MonocleCore.ExclusionRules.normalizedFolder(folder)
+        guard !normalized.isEmpty, !settings.settings.exclusions.excludedFolders.contains(normalized) else { return }
+        settings.update { $0.exclusions.excludedFolders.append(normalized) }
+    }
+
+    /// Counts, in the catalogue, what each exclusion that takes effect now is about to take out:
+    /// the folder and everything under it, or the indexed folders it is or contains. An
+    /// exclusion that held nothing the catalogue knows (already hidden, not scanned yet) keeps
+    /// no count. Nothing is read from the disk.
+    private func noteHiddenCounts(_ newPlan: ExclusionPlan) {
+        let wasInEffect = Set(plan.exclusions.filter(\.isInEffect).map(\.path))
+        var changed = false
+        for e in newPlan.exclusions where e.isInEffect && !wasInEffect.contains(e.path) {
+            var tops: [UInt32] = []
+            if e.isInsideIndexedFolder {
+                if let entry = catalog.entry(forPath: e.canonical) ?? catalog.entry(forPath: e.expanded) { tops.append(entry) }
+            }
+            for root in e.containsRoots {
+                guard let r = newPlan.roots.firstIndex(of: root) else { continue }
+                if let entry = catalog.entry(forPath: newPlan.rootsCanonical[r]) ?? catalog.entry(forPath: root) { tops.append(entry) }
+            }
+            guard !tops.isEmpty else { continue }
+            hiddenCounts[e.path] = subtreeCount(tops)
+            changed = true
+        }
+        let before = hiddenCounts.count
+        pruneHiddenCounts(newPlan)
+        if changed || hiddenCounts.count != before { saveHiddenCounts() }
+    }
+
+    /// The entries at and under `tops`, each once (a nested indexed folder is not counted twice).
+    private func subtreeCount(_ tops: [UInt32]) -> Int {
+        var seen = Set<UInt32>()
+        var stack = tops
+        while let entry = stack.popLast() {
+            guard seen.insert(entry).inserted else { continue }
+            catalog.forEachChild(of: entry) { stack.append($0) }
+        }
+        return seen.count
+    }
+
+    /// Only exclusions still in the settings keep a count.
+    private func pruneHiddenCounts(_ plan: ExclusionPlan? = nil) {
+        let paths = Set((plan ?? self.plan).exclusions.map(\.path))
+        hiddenCounts = hiddenCounts.filter { paths.contains($0.key) }
+    }
+
+    private var hiddenCountsFile: URL { snapshotDirectory.appendingPathComponent(Self.hiddenCountsFileName) }
+
+    private func loadHiddenCounts() -> [String: Int] {
+        guard let data = try? Data(contentsOf: hiddenCountsFile),
+              let counts = try? JSONDecoder().decode([String: Int].self, from: data) else { return [:] }
+        return counts
+    }
+
+    private func saveHiddenCounts() {
+        let counts = hiddenCounts, file = hiddenCountsFile, directory = snapshotDirectory
+        lifecycle.async {
+            guard let data = try? JSONEncoder().encode(counts) else { return }
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try? data.write(to: file, options: .atomic)
         }
     }
 

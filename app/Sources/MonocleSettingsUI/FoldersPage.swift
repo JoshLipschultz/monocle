@@ -64,6 +64,13 @@ final class FoldersPageModel {
     nonisolated static let pageTitle = "Folders"
     static let emptyListText = "No folders. Click + to add one."
     static let exclusionsFooter = "Separate entries with commas. A pattern such as *.log matches names; one with a slash, such as Archive/**, matches paths inside the folder."
+    static let excludedTitle = "Excluded Folders"
+    static let excludedEmptyText = "No excluded folders."
+    static let excludedFooter = "Monocle leaves these folders, and everything in them, out of search. This wins over a folder listed above. You can also press Tab on a folder in Monocle and choose Exclude from Index…"
+    static let outsideText = "Not inside an indexed folder"
+    static let outsideToolTip = "This folder is not inside any folder listed above, so it hides nothing now. It is kept, and takes effect if you add a folder that contains it."
+    static let countingText = "Counting"
+    static let insideExcludedText = "Inside an excluded folder"
     static let accessTitle = "Folder access"
     static let accessDetail = "macOS asks once for each folder. To change an answer, use Privacy & Security."
 
@@ -76,7 +83,10 @@ final class FoldersPageModel {
     private(set) var isEnabled = false
     private(set) var hasIndex = false
     private(set) var summary = ""
-    var selection: String?
+    var selection: String? { didSet { if selection != nil { excludedSelection = nil } } }
+    /// The excluded folders (SPEC 22), one row each, and the one selected there.
+    private(set) var excludedRows: [ListRow] = []
+    var excludedSelection: String? { didSet { if excludedSelection != nil { selection = nil } } }
     private(set) var hiddenFiles = false
     private(set) var packageContents = false
     /// The two rule fields as typed; written to the settings when the field is left or Return is pressed.
@@ -90,6 +100,7 @@ final class FoldersPageModel {
 
     var canRescan: Bool { hasIndex && isEnabled && !services.store.settings.indexedFolders.isEmpty }
     var canRemove: Bool { selection.map { id in rows.contains { $0.id == id } } ?? false }
+    var canRemoveExcluded: Bool { excludedSelection.map { id in excludedRows.contains { $0.id == id } } ?? false }
 
     // MARK: Following the index and the settings
 
@@ -124,6 +135,9 @@ final class FoldersPageModel {
         summary = IndexPaneModel.summary(folders: settings.indexedFolders, status: status, enabled: isEnabled,
                                          locale: services.locale)
         if let s = selection, !rows.contains(where: { $0.id == s }) { selection = nil }
+        let excludedStatus = isEnabled ? (live as? any ExcludedFolderSource)?.excludedFolders : nil
+        excludedRows = FoldersPageModel.excludedRows(settings.exclusions.excludedFolders, status: excludedStatus, locale: services.locale)
+        if let s = excludedSelection, !excludedRows.contains(where: { $0.id == s }) { excludedSelection = nil }
         hiddenFiles = settings.exclusions.hiddenFiles
         packageContents = settings.exclusions.packageContents
         if rules || folderNamesText.isEmpty && patternsText.isEmpty {
@@ -168,6 +182,71 @@ final class FoldersPageModel {
         selection = rest.isEmpty ? nil : rest[min(index, rest.count - 1)]
     }
 
+    // MARK: Excluded folders (SPEC 22)
+
+    /// The symbol of an excluded folder's row: not the blue folder of the indexed ones above.
+    static let excludedSymbol = "folder.badge.minus"
+
+    /// One row per excluded folder, joined with what the index says about it by the path string.
+    static func excludedRows(_ folders: [String], status: [ExcludedFolderStatus]?, locale: Locale) -> [ListRow] {
+        folders.map { path in
+            var row = ListRow(id: path, symbol: excludedSymbol, title: path)
+            // File search off, or no index: nothing is known, and nothing is read to find out.
+            guard let status else { return row }
+            guard let s = status.first(where: { $0.path == path }) else {
+                row.badge = ListBadge(text: countingText, style: .progress)
+                return row
+            }
+            if s.isOutsideIndexedFolders {
+                row.detail = outsideText
+                row.toolTip = outsideToolTip
+            } else if s.isInsideExcludedFolder {
+                row.detail = s.problem ?? insideExcludedText
+            } else if let problem = s.problem, s.hiddenCount == nil || s.hiddenCount == 0 {
+                row.badge = ListBadge(text: IndexPaneModel.badgeText(forProblem: problem), style: .warning)
+                row.toolTip = problem
+            } else if let n = s.hiddenCount {
+                row.detail = "Hides " + IndexPaneModel.count(n, locale: locale)
+            }
+            // No count known (the index did not hold the folder when it was excluded): the path
+            // alone. Nothing inside an excluded folder is read to find one.
+            return row
+        }
+    }
+
+    /// Opens the folder chooser in the first indexed folder; the folders chosen are excluded.
+    func addExcludedFolders() {
+        let first = services.store.settings.indexedFolders.first.map { IndexPaneModel.expand($0, home: services.home) }
+        let start = first.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        services.chooser.chooseFoldersToExclude(attachedTo: services.window(), startingIn: start) { [weak self] urls in
+            guard let self, !urls.isEmpty else { return }
+            self.exclude(paths: urls.map(\.path))
+        }
+    }
+
+    /// Adds folders to the excluded list, each once, written with "~" as the folders are.
+    func exclude(paths: [String]) {
+        let home = services.home
+        let before = services.store.settings.exclusions.excludedFolders
+        let after = IndexPaneModel.adding(paths.map { ExclusionRules.normalizedFolder($0) }, to: before, home: home)
+        guard after != before else { return }
+        services.store.update { $0.exclusions.excludedFolders = IndexPaneModel.adding(paths.map { ExclusionRules.normalizedFolder($0) },
+                                                                                       to: $0.exclusions.excludedFolders, home: home) }
+        refresh()
+        excludedSelection = after.last
+    }
+
+    /// Takes a folder off the excluded list: the index reads it again. Nothing on disk is touched.
+    func removeSelectedExcluded() {
+        guard let path = excludedSelection else { return }
+        let folders = services.store.settings.exclusions.excludedFolders
+        guard let index = folders.firstIndex(of: path) else { return }
+        services.store.update { $0.exclusions.excludedFolders.removeAll { $0 == path } }
+        refresh()
+        let rest = services.store.settings.exclusions.excludedFolders
+        excludedSelection = rest.isEmpty ? nil : rest[min(index, rest.count - 1)]
+    }
+
     /// The one-click folders (Pictures, Movies) not listed yet.
     var suggestions: [(index: Int, title: String)] {
         let folders = services.store.settings.indexedFolders
@@ -182,7 +261,17 @@ final class FoldersPageModel {
     }
 
     /// Up and down arrows in the list.
-    func moveSelection(by step: Int) { selection = movedSelection(selection, by: step, in: rows.map(\.id)) }
+    func moveSelection(by step: Int) {
+        if excludedSelection != nil {
+            excludedSelection = movedSelection(excludedSelection, by: step, in: excludedRows.map(\.id))
+        } else {
+            selection = movedSelection(selection, by: step, in: rows.map(\.id))
+        }
+    }
+
+    /// Delete removes the selected row of whichever list has one.
+    var canRemoveAny: Bool { canRemove || canRemoveExcluded }
+    func removeAnySelected() { if canRemoveExcluded { removeSelectedExcluded() } else { removeSelected() } }
 
     func rescan() {
         (source ?? services.indexStatus())?.rescan()
@@ -255,12 +344,26 @@ struct FoldersPageView: View {
             }
 
             Section {
-                LabeledContent {
-                    Button(IndexPaneModel.openPrivacyTitle) { model.openPrivacySettings() }
-                } label: {
-                    RowLabel(title: FoldersPageModel.accessTitle, detail: FoldersPageModel.accessDetail)
+                if model.excludedRows.isEmpty {
+                    Text(FoldersPageModel.excludedEmptyText)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 8)
                 }
-                .help(IndexPaneModel.permissionNote)
+                ForEach(model.excludedRows, id: \.id) { row in
+                    SelectableRow(isSelected: model.excludedSelection == row.id, select: { model.excludedSelection = row.id }) {
+                        FolderRowView(row: row, isSelected: model.excludedSelection == row.id)
+                    }
+                    .help(row.toolTip ?? "")
+                }
+                PlusMinusBar(addHelp: "Exclude a Folder…", removeHelp: "Stop Excluding", canRemove: model.canRemoveExcluded,
+                             add: { model.addExcludedFolders() }, remove: { model.removeSelectedExcluded() }) {
+                    EmptyView()
+                }
+            } header: {
+                Text(FoldersPageModel.excludedTitle)
+            } footer: {
+                FooterText(FoldersPageModel.excludedFooter)
             }
 
             Section {
@@ -294,6 +397,15 @@ struct FoldersPageView: View {
             } footer: {
                 FooterText(FoldersPageModel.exclusionsFooter)
             }
+
+            Section {
+                LabeledContent {
+                    Button(IndexPaneModel.openPrivacyTitle) { model.openPrivacySettings() }
+                } label: {
+                    RowLabel(title: FoldersPageModel.accessTitle, detail: FoldersPageModel.accessDetail)
+                }
+                .help(IndexPaneModel.permissionNote)
+            }
         }
         .formStyle(.grouped)
         .focusable()
@@ -301,7 +413,7 @@ struct FoldersPageView: View {
         // The list from the keyboard, while no rule field is being typed in.
         .onKeyPress(.upArrow) { focus == nil ? { model.moveSelection(by: -1); return .handled }() : .ignored }
         .onKeyPress(.downArrow) { focus == nil ? { model.moveSelection(by: 1); return .handled }() : .ignored }
-        .onKeyPress(.delete) { focus == nil && model.canRemove ? { model.removeSelected(); return .handled }() : .ignored }
+        .onKeyPress(.delete) { focus == nil && model.canRemoveAny ? { model.removeAnySelected(); return .handled }() : .ignored }
         .onChange(of: focus) { old, _ in
             // Leaving a rule field saves it, as Return does.
             if old == .names { model.commitFolderNames() }
@@ -316,9 +428,17 @@ struct FolderRowView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(nsImage: NSImage(named: NSImage.folderName) ?? NSImage())
-                .resizable()
-                .frame(width: 18, height: 18)
+            if let symbol = row.symbol, symbol != "folder" {
+                // An excluded folder: a plain symbol in the secondary colour, so the two lists
+                // do not look alike.
+                Image(systemName: symbol)
+                    .foregroundStyle(isSelected ? AnyShapeStyle(Color.white) : AnyShapeStyle(.secondary))
+                    .frame(width: 18, height: 18)
+            } else {
+                Image(nsImage: NSImage(named: NSImage.folderName) ?? NSImage())
+                    .resizable()
+                    .frame(width: 18, height: 18)
+            }
             Text(row.title)
                 .lineLimit(1)
                 .truncationMode(.middle)

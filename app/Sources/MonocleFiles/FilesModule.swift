@@ -11,6 +11,8 @@ import MonocleCore
 ///   switch (`isEnabled` / `setEnabled`), per-folder counts, scanning, denied, and what is wrong
 ///   with a folder. The module has no settings page of its own: everything about file search is
 ///   on the Index tab.
+/// - `ExcludedFolderSource` (the same object): what each excluded folder hides (SPEC 22), and
+///   "Exclude from Index…" in a folder's Tab list (`ExcludeFolderActions`, asks first).
 ///
 /// **File search is off until the user turns it on** (`modules.Files.enabled` in
 /// settings.json, written by `setEnabled`). Registering and starting the module with the
@@ -36,6 +38,9 @@ public enum FilesModule: MonocleModule {
                                      environment: environment)
         registrar.add(provider: provider)
         registrar.provide(IndexStatusSource.self, provider)
+        registrar.provide(ExcludedFolderSource.self, provider)
+        // "Exclude from Index…" on folder rows (SPEC 22); Open and the rest are MonocleActions'.
+        registrar.add(actions: ExcludeFolderActions(provider: provider), for: [.folder])
         return provider
     }
 }

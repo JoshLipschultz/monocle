@@ -28,7 +28,7 @@ struct ListRow: Equatable {
 
 /// A state shown as a capsule in a list row.
 struct ListBadge: Equatable {
-    enum Style: Equatable { case progress, warning }
+    enum Style: Equatable { case progress, warning, neutral }
     var text: String
     var style: Style
 }
@@ -124,7 +124,11 @@ struct PlusMinusBar<Trailing: View>: View {
 struct StateBadge: View {
     var badge: ListBadge
     var body: some View {
-        let tint: Color = badge.style == .warning ? .orange : .blue
+        let tint: Color = switch badge.style {
+        case .warning: .orange
+        case .progress: .blue
+        case .neutral: .secondary
+        }
         Text(badge.text)
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(tint)

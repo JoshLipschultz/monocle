@@ -1878,6 +1878,20 @@ shown last, and `showIndexManagement()` opens Folders.
   suggestions, the Files & Folders explanation, the exclusions and rules. The
   File Search tab of Settings is now the switch, a summary and "Manage
   Folders…"; both follow the index through one `IndexChangeRelay`.
+  An **Excluded Folders** section (SPEC 22) lists `Settings.exclusions.excludedFolders`
+  with what each hides, read from `ExcludedFolderSource` (MonocleCore,
+  `ExcludedFolders.swift`), which MonocleFiles' provider also conforms to; the page
+  finds it by casting the `IndexStatusSource`. + opens
+  `FolderChooser.chooseFoldersToExclude(startingIn:)` in the first indexed folder.
+  What a folder hides is counted in the provider's catalogue at the moment the
+  exclusion takes effect (just before the reconciling rescan removes it) and kept
+  next to the snapshot (`Modules/Files/excluded-folder-counts.json`); nothing
+  inside an excluded folder is read, not at launch and not on Rescan Now. The plan
+  (`FolderExclusions.swift`) resolves each folder once per settings change
+  (canonical spelling first, so case and Unicode form match the disk's bytes;
+  paths under /Volumes are left as written) and the Tab action reuses it. Code
+  branches on `IndexFolderStatus.isExcluded` and
+  `ExcludedFolderStatus.isInsideExcludedFolder`, never on their wording.
 - **Search Engines** (`SearchEnginesPage.swift`) reads a
   `SearchEngineSettingsSource` (MonocleCore) that MonocleWebSearch publishes in
   `register` (`WebSearchEngineSource`, over SearchKit's store and history;

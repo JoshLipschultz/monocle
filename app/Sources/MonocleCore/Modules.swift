@@ -177,8 +177,12 @@ public struct IndexFolderStatus: Sendable, Equatable {
     /// index window shows in the folder's row ("Folder not found", "Listed twice"). nil when
     /// there is nothing to say; a refused folder sets `accessDenied` instead.
     public var problem: String?
+    /// The folder is in `Settings.exclusions.excludedFolders`, or inside one, so it is not read
+    /// (SPEC 22). `problem` then says so in words; this is what code branches on.
+    public var isExcluded: Bool
     public init(path: String, entryCount: Int, accessDenied: Bool = false, isScanning: Bool = false, lastScan: Date? = nil,
-                problem: String? = nil) {
+                problem: String? = nil, isExcluded: Bool = false) {
+        self.isExcluded = isExcluded
         self.path = path
         self.entryCount = entryCount
         self.accessDenied = accessDenied

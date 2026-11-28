@@ -185,7 +185,7 @@ final class InstantSendControllerTests: XCTestCase {
         rig.send.notices.query(Query(raw: "", text: ""), into: &rows)
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows[0].pin, PinLevel.answer)
-        XCTAssertEqual(rows[0].item.title, "Turn on Finder for Monocle in Privacy & Security\u{2026}")
+        XCTAssertEqual(rows[0].item.title, "Allow Monocle to Control Finder in Automation Settings\u{2026}")
         var typed: [Candidate] = []
         rig.send.notices.query(Query(raw: "x", text: "x"), into: &typed)
         XCTAssertTrue(typed.isEmpty, "typing moves on: the row is for the empty field only")
@@ -217,7 +217,7 @@ final class InstantSendControllerTests: XCTestCase {
         await rig.hold()
         let notice = try XCTUnwrap(rig.send.notices.notice)
         XCTAssertTrue(notice.asksTheSystem)
-        XCTAssertEqual(notice.title, "Allow Monocle to see what\u{2019}s selected in Finder\u{2026}")
+        XCTAssertEqual(notice.title, "Allow Monocle to See Your Finder Selection\u{2026}")
         let row = try XCTUnwrap(rig.send.notices.item)
         let host = RecordingActionHost()
         let action = try XCTUnwrap(NoticeActions(notices: rig.send.notices, permissions: permissions)
@@ -303,15 +303,15 @@ final class InstantSendControllerTests: XCTestCase {
 
     // MARK: The setting
 
-    func testTheTextSettingIsOffByDefaultAndFoundWhereverItIsKept() throws {
+    func testTheTextSettingIsOffByDefaultAndReadFromTheFile() throws {
         XCTAssertFalse(InstantSendSettings.textFromOtherApps(Settings()))
         let top = try JSONDecoder().decode(Settings.self, from: Data(#"{"instantSendText": true}"#.utf8))
         XCTAssertTrue(InstantSendSettings.textFromOtherApps(top))
         let off = try JSONDecoder().decode(Settings.self, from: Data(#"{"instantSendText": false}"#.utf8))
         XCTAssertFalse(InstantSendSettings.textFromOtherApps(off))
-        var module = Settings()
-        module.modules["InstantSend"] = .object(["instantSendText": .bool(true)])
-        XCTAssertTrue(InstantSendSettings.textFromOtherApps(module))
+        var typed = Settings()
+        typed.instantSendText = true
+        XCTAssertTrue(InstantSendSettings.textFromOtherApps(typed))
     }
 }
 

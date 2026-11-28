@@ -3,18 +3,16 @@ import HandoffKit
 import MonocleCore
 
 // Where a subject can be sent (SPEC 20, "Typing searches for where to send it, among apps,
-// folders and actions"). Two routes, both plain `ActionProvider`s (ARCHITECTURE section 5), so the
-// launcher needs nothing new to ask them:
+// folders and actions"). Two routes (ARCHITECTURE section 5, "Instant Send's send hook"):
 //
-// - `SubjectActions`, for the subject itself: its action list (Tab) holds its actions, then
-//   every app that can open it, the folder destinations and Claude. Typing in that list filters
-//   it with the launcher's own matcher, and Return performs the row.
-// - `SendToActions`, for ordinary result rows while a subject is live: Return on an app opens the
-//   subject with it, Return on Claude hands it to Claude, Return on a folder moves or copies it
-//   there after a confirmation. It offers the row's `.open` id marked default and is registered
-//   ahead of the kinds' owners, so it replaces their Open (the registry's documented rule: the
-//   earlier provider of an id wins and keeps its default role). With no live subject it offers
-//   nothing and Return opens the row as always.
+// - `SubjectActions`, an `ActionProvider` for the subject itself: its action list (Tab) holds its
+//   actions, then every app that can open it, the folder destinations and Claude. Typing in that
+//   list filters it with the launcher's own matcher, and Return performs the row.
+// - `SubjectTargets`, a `SubjectTargetProvider` for ordinary result rows while a subject is live:
+//   Return (Command-digit, a click) on an app opens the subject with it, on Claude (the app or an
+//   AI row) hands it to Claude, on a folder offers Move Here and Copy Here (each asks first), and
+//   on an engine row searches the engine for selected text. The launcher asks it only while it
+//   holds a subject; a row it declines shows a notice and runs nothing.
 
 /// Building blocks shared by both routes.
 @MainActor
@@ -64,7 +62,7 @@ enum SendTargets {
         case .text(let text):
             intent = .newChat(text: text)
             title = "Ask Claude"
-            subtitle = "Opens a new chat with the text filled in. Press Return in Claude to send it."
+            subtitle = "Opens Claude with the text filled in"
         }
         return Action(id: id, title: title, subtitle: subtitle, icon: icon, isDefault: isDefault,
                       countsAsPick: countsAsPick) { ctx in
@@ -93,8 +91,9 @@ enum SendTargets {
         }
     }
 
-    /// Move Here… and Copy Here…, each asking first. Shown as a list of their own after a folder
-    /// was chosen, so Return on a folder never moves anything by itself.
+    /// Move to “Folder”… and Copy to “Folder”…, each asking first. Shown as a list of their own
+    /// after a folder was chosen, so Return on a folder never moves anything by itself. The titles
+    /// name the folder: once its row is gone, nothing else on screen says where the items go.
     static func moveOrCopy(_ files: [SubjectFile], into folder: URL, name: String,
                            transfer: any FileTransferring) -> [Action] {
         let folderName = folder.lastPathComponent
@@ -104,7 +103,7 @@ enum SendTargets {
             let verb = copy ? "Copy" : "Move"
             let detail = copy ? "The original stays where it is." : (from.map { "It will no longer be in \u{201C}\($0)\u{201D}." } ?? "")
             return Action(id: ActionID(rawValue: copy ? "instantSend.copyHere" : "instantSend.moveHere"),
-                          title: "\(verb) Here", subtitle: "\(verb) \(name) to \u{201C}\(folderName)\u{201D}",
+                          title: "\(verb) to \u{201C}\(folderName)\u{201D}", subtitle: "\(verb) \(name) to \u{201C}\(folderName)\u{201D}",
                           icon: .symbol(copy ? "plus.square.on.square" : "folder"),
                           needsConfirmation: true, confirmationMessage: "\(verb) \(name) to \u{201C}\(folderName)\u{201D}?",
                           confirmationDetail: detail, confirmationButton: verb) { _ in
@@ -136,7 +135,8 @@ enum SendTargets {
                              countsAsPick: Bool, transfer: any FileTransferring) -> Action {
         let list = moveOrCopy(files, into: folder, name: name, transfer: transfer)
         return Action(id: id, title: folder.lastPathComponent, subtitle: "Move or copy \(name) here",
-                      icon: .fileIcon(path: folder.path), isDefault: isDefault, countsAsPick: countsAsPick) { _ in
+                      icon: .fileIcon(path: folder.path), isDefault: isDefault, countsAsPick: countsAsPick,
+                      opensList: true) { _ in
             .showActions(title: "\(name) to \u{201C}\(folder.lastPathComponent)\u{201D}", actions: list)
         }
     }
@@ -163,6 +163,9 @@ final class SubjectActions: ActionProvider {
         self.environment = environment
     }
 
+    /// Above this many items, Open and Show in Finder ask first.
+    static let openWithoutAskingLimit = 10
+
     func actions(for context: ActionContext) -> [Action] {
         guard let contents = session.contents(for: context.item) else { return [] }
         switch contents {
@@ -177,16 +180,24 @@ final class SubjectActions: ActionProvider {
         let claude = environment.claudeApplication()
         if kind == InstantSendIDs.itemsKind {
             // Several items: nobody else has actions for them.
+            // Opening or revealing many items at once asks first, as Finder does.
+            let many = files.count > SubjectActions.openWithoutAskingLimit
             list.append(Action(id: .open, title: "Open", subtitle: "Opens each of the \(files.count) items",
-                               icon: .symbol("arrow.up.forward.app"), isDefault: true, countsAsPick: false) { ctx in
+                               icon: .symbol("arrow.up.forward.app"), isDefault: true, needsConfirmation: many,
+                               confirmationMessage: "Are you sure you want to open \(files.count) items?",
+                               confirmationDetail: "Each item opens in its own app or window.",
+                               countsAsPick: false) { ctx in
                 for f in files { ctx.host.open(f.url) }
                 return .dismiss
             })
-            list.append(Action(id: "instantSend.reveal", title: "Show in Finder", icon: .symbol("folder"), countsAsPick: false) { ctx in
+            list.append(Action(id: "instantSend.reveal", title: "Show in Finder", icon: .symbol("folder"), needsConfirmation: many,
+                               confirmationMessage: "Are you sure you want to show \(files.count) items in Finder?",
+                               confirmationDetail: "Finder may open a window for each folder they are in.",
+                               confirmationButton: "Show", countsAsPick: false) { ctx in
                 for f in files { ctx.host.reveal(f.url) }
                 return .dismiss
             })
-            list.append(Action(id: "instantSend.copyPaths", title: "Copy Paths", icon: .symbol("doc.on.doc"), countsAsPick: false) { ctx in
+            list.append(Action(id: "instantSend.copyPaths", title: "Copy Paths", icon: .symbol("link"), countsAsPick: false) { ctx in
                 ctx.host.copyToPasteboard(files.map(\.url.path).joined(separator: "\n"))
                 return .dismiss
             })
@@ -247,10 +258,11 @@ final class SubjectActions: ActionProvider {
     }
 }
 
-/// Return on an app or folder row while a subject is live sends the subject there (see the
-/// top of this file). Registered first of all modules, for `.app` and `.folder`.
+/// Where Return, Command-digit and a click send the live subject (`SubjectTargetProvider`, the
+/// launcher's send hook; see the top of this file). Separate from every kind's own actions, so it
+/// needs no place in the registration order and never changes what Return does without a subject.
 @MainActor
-final class SendToActions: ActionProvider {
+final class SubjectTargets: SubjectTargetProvider {
     private let session: InstantSendSession
     private let environment: InstantSendEnvironment
 
@@ -259,29 +271,102 @@ final class SendToActions: ActionProvider {
         self.environment = environment
     }
 
-    func actions(for context: ActionContext) -> [Action] {
+    /// The AI module's rows that hand something to Claude ("New Claude Chat", "Ask Claude: …").
+    static let aiProvider: ProviderID = "ai"
+    static func isClaudeRow(_ row: Item) -> Bool {
+        guard row.id.provider == aiProvider else { return false }
+        return HandoffCatalog.allActions.contains { $0.id == row.id.key && $0.app == .claude }
+    }
+
+    /// The AI module's "Ask Claude: <question>" rows; the question is the row's `.text` payload.
+    static let askKind = ItemKind("ai.prompt")
+
+    /// What a new chat is given for a question about selected text: the question, a blank line,
+    /// then the selection quoted line by line.
+    static func question(_ question: String, about text: String) -> String {
+        let quoted = text.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n")
+        return question.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + quoted
+    }
+
+    /// One line on a single-line row, so short: the files are named in the header already.
+    static func questionWithFilesNotice(_ name: String) -> String {
+        "Claude can\u{2019}t take a question with files. Type \u{201C}claude\u{201D} alone."
+    }
+
+    /// An action that runs nothing and says why (shown as the launcher's one-line notice).
+    static func notice(_ message: String, title: String) -> Action {
+        Action(id: "instantSend.cannotSend", title: title, countsAsPick: false) { _ in .failed(message) }
+    }
+
+    func sendAction(subject: Item, to context: ActionContext) -> Action? {
         let row = context.item
         // The subject's own row is not a destination (a folder subject into itself).
-        guard row.id.provider != InstantSendIDs.provider, let contents = session.liveContents,
-              let target = row.payload.fileURL, target.isFileURL else { return [] }
+        guard row.id.provider != InstantSendIDs.provider, let contents = session.contents(for: subject) else { return nil }
+        let name = contents.quotedName
         let claude = environment.claudeApplication()
+        if SubjectTargets.isClaudeRow(row) {
+            // "claude explain this" with text held: the row reads "Ask Claude: explain this", so the
+            // question goes first and the selection under it (a length cut then takes the end of
+            // the selection, never the question). Files cannot carry a question to Cowork: the row
+            // says so rather than drop what was typed.
+            if row.kind == SubjectTargets.askKind, let question = row.payload.text,
+               question.contains(where: { !$0.isWhitespace }) {
+                guard case .text(let text) = contents else {
+                    return SubjectTargets.notice(SubjectTargets.questionWithFilesNotice(name), title: row.title)
+                }
+                return SendTargets.sendToClaude(.text(SubjectTargets.question(question, about: text)),
+                                                id: "instantSend.sendTo:claude", isDefault: true, countsAsPick: true,
+                                                icon: row.icon)
+            }
+            return SendTargets.sendToClaude(contents, id: "instantSend.sendTo:claude", isDefault: true, countsAsPick: true,
+                                            icon: row.icon)
+        }
         switch (row.kind, contents) {
-        case (.app, _) where SendTargets.isSameApp(target, claude):
-            return SendTargets.sendToClaude(contents, id: .open, isDefault: true, countsAsPick: true, icon: row.icon).map { [$0] } ?? []
+        case (.webSearch, _) where row.scopeEntry.map({ !$0.text.isEmpty }) ?? true:
+            // A submit row, a fallback row ("Search Google for “cats”") or a recent search: the
+            // typed text is the point, and the title names it. Return opens the row's own search,
+            // never one for the subject (inside a scope the header is the field and the subject is
+            // not even on screen). Not remembered in the engine's history: only its own action does that.
+            guard let url = row.payload.url else { return nil }
+            // Not learned: a search run while a subject is held is not a choice of this row for the text.
+            return Action(id: "instantSend.searchTyped", title: row.title, icon: row.icon, isDefault: true,
+                          countsAsPick: false) { ctx in
+                ctx.host.openURL(url)
+                return .dismiss
+            }
+        case (.webSearch, .text(let text)):
+            // An engine's own row ("Wikipedia", reached by "wiki" ↩) with selected text: search
+            // that engine for the text. Only this row: its text is empty, so nothing else is meant.
+            guard let entry = row.scopeEntry,
+                  let engine = environment.engines().first(where: {
+                      $0.isEnabled && $0.keyword.caseInsensitiveCompare(entry.keyword) == .orderedSame }),
+                  let url = SendTargets.searchURL(template: engine.urlTemplate, text: text) else { return nil }
+            return Action(id: ActionID(rawValue: "instantSend.sendTo:search:" + engine.id),
+                          title: "Search \(engine.name) for \(name)", icon: row.icon, isDefault: true, countsAsPick: true) { ctx in
+                ctx.host.openURL(url)
+                return .dismiss
+            }
+        case (.app, _) where SendTargets.isSameApp(row.payload.fileURL ?? URL(fileURLWithPath: "/"), claude):
+            return SendTargets.sendToClaude(contents, id: "instantSend.sendTo:claude", isDefault: true, countsAsPick: true,
+                                            icon: row.icon)
         case (.app, .files(let files)):
-            var open = SendTargets.openWith(target, files: files, name: contents.quotedName, id: .open, isDefault: true,
+            guard let app = row.payload.fileURL, app.isFileURL else { return nil }
+            var open = SendTargets.openWith(app, files: files, name: name, id: "instantSend.sendTo:app", isDefault: true,
                                             countsAsPick: true)
-            open.title = "Open \(contents.quotedName) with \(SendTargets.appName(target))"
-            return [open]
+            open.title = "Open \(name) with \(SendTargets.appName(app))"
+            return open
         case (.folder, .files(let files)):
-            guard SendTargets.canReceive(target, files) else { return [] }
-            var move = SendTargets.folderTarget(target, files: files, name: contents.quotedName, id: .open, isDefault: true,
+            // Not into one of the items, nor into the folder they are all in already (the
+            // transfer would refuse after the user confirmed: the row says it cannot go there).
+            guard let folder = row.payload.fileURL, folder.isFileURL, SendTargets.canReceive(folder, files),
+                  !SendTargets.allAlreadyIn(folder, files) else { return nil }
+            var move = SendTargets.folderTarget(folder, files: files, name: name, id: "instantSend.sendTo:folder", isDefault: true,
                                                 countsAsPick: true, transfer: environment.transfer)
-            move.title = "Move or Copy \(contents.quotedName) Here"
-            return [move]
+            move.title = "Move or Copy \(name) Here"
+            return move
         default:
-            // Text has no destination among apps and folders: the row opens as always.
-            return []
+            // Text has no destination among apps and folders; nothing goes to a file, an answer or a command.
+            return nil
         }
     }
 }

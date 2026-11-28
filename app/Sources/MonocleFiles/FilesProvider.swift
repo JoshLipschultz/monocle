@@ -53,8 +53,6 @@ public final class FilesProvider: Provider, IndexStatusSource {
     private var hits: [Hit] = []
     private var rootStatuses: [RootStatus] = []
     private(set) var folderStates: [FolderState] = []
-    /// Spellings of the home folder: as given, and as the index resolved it.
-    private var homes: [String]
 
     // Changes waiting to be applied.
     private var pending: [FileOpBatch] = []
@@ -71,7 +69,6 @@ public final class FilesProvider: Provider, IndexStatusSource {
         self.storage = storage
         self.clock = clock
         self.environment = environment
-        homes = [environment.home]
         hits.reserveCapacity(MatchEngine.topK)
     }
 
@@ -198,7 +195,6 @@ public final class FilesProvider: Provider, IndexStatusSource {
         let discarded = Discarded(catalog)
         catalog = FileCatalog()
         rootStatuses = []
-        homes = [environment.home]
         let directory = snapshotDirectory, remove = environment.removeSnapshot
         lifecycle.async {
             old.stop()
@@ -286,7 +282,6 @@ public final class FilesProvider: Provider, IndexStatusSource {
 
     private func refreshFolderStates(force: Bool = false) {
         let new = computeFolderStates()
-        updateHomes()
         guard force || new != folderStates else { return }
         folderStates = new
         onChange?()
@@ -317,22 +312,6 @@ public final class FilesProvider: Provider, IndexStatusSource {
             }
             return FolderState(status: status)
         }
-    }
-
-    /// The index resolves symbolic links, so a home folder reached through one comes back
-    /// spelled differently; subtitles and "~/" must know both spellings. Worked out from what
-    /// the index reports; nothing is read here.
-    private func updateHomes() {
-        let home = environment.home
-        var out = [home]
-        for root in rootStatuses where root.canonicalPath != root.path {
-            guard root.path == home || root.path.hasPrefix(home + "/") else { continue }
-            let suffix = root.path.dropFirst(home.count)
-            guard root.canonicalPath.hasSuffix(suffix) else { continue }
-            let resolved = String(root.canonicalPath.dropLast(suffix.count))
-            if !resolved.isEmpty, !out.contains(resolved) { out.append(resolved) }
-        }
-        homes = out
     }
 
     // MARK: Rows

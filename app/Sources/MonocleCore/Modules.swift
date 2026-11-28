@@ -316,6 +316,11 @@ public final class ModuleRegistrar {
         actions.register(provider, for: kinds, priority: priority)
     }
 
+    /// Adds a source of Instant Send's send actions (SPEC 20). Shorthand for `actions.registerSubjectTargets`.
+    public func add(subjectTargets provider: any SubjectTargetProvider) {
+        actions.registerSubjectTargets(provider)
+    }
+
     /// Installs the ranker (learned abbreviations and usage). Only one module may do this.
     public func setRanker(_ ranker: any Ranker) {
         precondition(self.ranker == nil, "a ranker is already registered")

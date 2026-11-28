@@ -430,14 +430,11 @@ public final class LauncherContentView: NSView {
         keys.icon = icon.map { ObjectIdentifier($0) }
         keys.iconIsTemplate = iconIsTemplate
         keys.iconIsTile = iconIsTile
-        if keys.icon != drawnKeys?.icon || iconIsTemplate != drawnKeys?.iconIsTemplate || iconIsTile != drawnKeys?.iconIsTile,
-           !iconIsTemplate, !iconIsTile {
-            // A picture (an application's or a file's icon): the bitmap itself is the layer's contents.
-            // Arrowing through the rows swaps it with no drawing at all.
-            chrome.headerIcon.drawer = nil
-            chrome.headerIcon.contentsGravity = .resize
-            chrome.headerIcon.contents = icon
-        } else if keys.icon != drawnKeys?.icon || iconIsTemplate != drawnKeys?.iconIsTemplate || iconIsTile != drawnKeys?.iconIsTile {
+        // Every kind of picture is DRAWN into the layer, as the rows draw theirs. A bitmap set as the
+        // layer's contents came out upside down under the chrome's flipped geometry (the idle
+        // Monocle icon hung from the top); drawing goes through the context's own transform.
+        // Arrowing redraws one 40 pt bitmap, a few microseconds.
+        if keys.icon != drawnKeys?.icon || iconIsTemplate != drawnKeys?.iconIsTemplate || iconIsTile != drawnKeys?.iconIsTile {
             chrome.headerIcon.drawer = { ctx, b in
                 guard let icon else { return }
                 ctx.interpolationQuality = .high

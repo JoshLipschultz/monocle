@@ -340,9 +340,10 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             case .results:
                 let item = results[index].item
                 // A row that Tab takes into a search scope says so where its Command-digit would be;
-                // the active scope's own submit row says Return. (Drawn only when the theme shows hints.)
+                // the active scope's own submit row says Return (both drawn whatever the theme
+                // says, SPEC 16). Not with a subject: Tab then lists the subject's actions.
                 var hint = hint
-                if let entry = item.scopeEntry, let scope = pipeline.scope(for: entry) {
+                if subject == nil, let entry = item.scopeEntry, let scope = pipeline.scope(for: entry) {
                     hint = scope == state.scope ? RowLayout.returnHintText : RowLayout.scopeHintText
                 }
                 out.append(RowModel(key: item.id.description, title: shownTitle(of: item),
@@ -357,7 +358,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
                                     title: action.needsConfirmation ? LauncherController.withEllipsis(action.title) : action.title,
                                     subtitle: "", hint: isNotice ? "" : hint,
                                     icon: icons.image(for: action.icon), iconIsTemplate: icons.isTemplate(action.icon),
-                                    iconIsTile: action.icon.isTile))
+                                    iconIsTile: action.icon.isTile, browsable: action.opensList, isNotice: isNotice))
             }
         }
         if state.mode == .results { LauncherController.nameSharedTitles(&out, items: results, range: viewport.visibleRange) }
@@ -374,8 +375,17 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         if item.kind == .calculation { return item.subtitle }
         // An engine's own row ("eBay", "Search eBay"); a fallback row's title already says it all.
         if let entry = item.scopeEntry, entry.text.isEmpty { return item.subtitle }
+        // A row that explains a missing permission says what happens next ("Then hold the shortcut again").
+        if explainerKinds.contains(item.kind) { return item.subtitle }
         return ""
     }
+
+    /// Rows that explain something and whose second line is the next step (Instant Send's
+    /// permission explainer). Named here by kind: MonocleUI does not link the modules.
+    static let explainerKinds: Set<ItemKind> = [ItemKind("instantSend.permission")]
+
+    /// The header's name for an explainer row on the empty field, in place of "Monocle".
+    static let explainerHeaderTitle = "Instant Send"
 
     /// The name of the folder the item is in ("Garden Shed"), not its path.
     static func parentFolderName(of item: Item) -> String {
@@ -552,6 +562,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         }
         switch state.mode {
         case .actions:
+            // An input method's marked text must be seen, as in the results.
+            if content.hasMarkedText { return .field }
             if noResultsLineIsDue { return LauncherController.noResultsHeader(typed: typed, icons: icons) }
             guard let item = actionItem else { return .item(HeaderItem(icon: nil, name: "", typed: typed)) }
             return .item(headerItem(for: item, name: shownTitle(of: item), typed: typed))
@@ -567,7 +579,14 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
                 return .field
             }
             fieldText = nil
-            guard hasText else { return .item(HeaderItem(icon: nil, name: LauncherController.idleTitle, isPlaceholder: true)) }
+            guard hasText else {
+                // The permission explainer (after a hold that could not read): its own icon and
+                // "Instant Send", not the idle "Monocle" over a row that is about something else.
+                if let item = selectedItem, LauncherController.explainerKinds.contains(item.kind) {
+                    return .item(headerItem(for: item, name: LauncherController.explainerHeaderTitle, typed: ""))
+                }
+                return .item(HeaderItem(icon: nil, name: LauncherController.idleTitle, isPlaceholder: true))
+            }
             if let item = selectedItem { return .item(headerItem(for: item, name: shownTitle(of: item), typed: typed)) }
             if noResultsLineIsDue { return LauncherController.noResultsHeader(typed: typed, icons: icons) }
             // The answer is not known yet: the held rows' header stays, or nothing but the typing.
@@ -784,6 +803,15 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         redraw()
     }
 
+    static let cannotSendID = ActionID(rawValue: "monocle.cannotSend")
+
+    /// Return on a row the subject cannot be sent to: a notice, nothing run.
+    static func cannotSend(_ subject: LauncherSubject, to item: Item) -> Action {
+        Action(id: cannotSendID, title: "Cannot Send", countsAsPick: false) { _ in
+            .failed("\u{201C}\(subject.title)\u{201D} can\u{2019}t be sent to \u{201C}\(item.title)\u{201D}")
+        }
+    }
+
     /// Tab with a subject: its actions, right away (Open, Open With…, Quick Look, …).
     private func openSubjectActions() {
         guard let subject else { return }
@@ -804,6 +832,16 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     private func runDefault(row: Int) {
         guard results.indices.contains(row) else { return }
         let item = results[row].item
+        if let subject {
+            // Instant Send (SPEC 20): Return, Command-digit and a click SEND the subject to the
+            // row (`SubjectTargetProvider`). A row it cannot go to runs nothing and says so: with
+            // the Send badge showing, Return opening a file or running Restart would surprise.
+            let send = actions.sendAction(subject: subject.item, to: context(for: item))
+                ?? LauncherController.cannotSend(subject, to: item)
+            actionRow = row
+            run(send, on: item, position: row)
+            return
+        }
         guard let action = actions.defaultAction(for: context(for: item)) else { return }
         actionRow = row
         run(action, on: item, position: row)
@@ -904,7 +942,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             break  // nothing was done to the item yet
         case .dismiss, .keepOpen, .setQuery:
             // The pick is reported with the ITEM query, also when the action came from the Tab list.
-            if action.countsAsPick {
+            // Never for the Instant Send subject itself: its id is one hold's and nothing was
+            // typed to find it, so there is nothing to learn (and nothing of it may be stored).
+            if action.countsAsPick, item.id != subject?.item.id {
                 pipeline.recordPick(item: item, position: position, actionID: action.id, queryText: effectiveQuery,
                                     date: clock.now())
             }

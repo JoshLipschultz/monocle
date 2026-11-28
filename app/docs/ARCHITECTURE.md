@@ -48,7 +48,8 @@ is compiled and run by `Tests/MonocleCoreTests/ArchitectureSnippetsTests.swift`.
 | `MonocleUI` | Themes, the list, the content view, the panel, hotkey, icon cache, status menu. | Core |
 | `MonocleApps` | The applications provider (synchronous path) and its Open / Show in Finder actions. | Core |
 | `MonocleActions`, `MonocleCalc`, `MonocleCurrency`, `MonocleAI`, `MonocleSystemCommands`, `MonocleSettingsPanes`, `MonocleRunningApps`, `MonocleEmoji`, `MonocleFiles`, `MonocleLearning`, `MonocleWebSearch`, `MonocleClipboard` | The feature modules, each an adapter over its kit (section 14 says what each registers). None is a stub any more. | Core, and the module's kit from `../kits` (table in `MODULE_GUIDE.md`) |
-| `MonocleSettingsUI` | The settings window: General, File Search (the switch and a summary), Features (the modules' pages) and About; the Index & Keywords window (Folders, Search Engines, Keywords; section 15.3); and the two steps of the first launch. | Core, UI |
+| `MonocleSettingsUI` | The settings window (toolbar tabs General, Features, File Search, About; grouped SwiftUI forms); the Index & Keywords window (Folders, Search Engines, Keywords; section 15.3); and the three-step welcome. | Core, UI |
+| `MonocleSelection` | Instant Send (SPEC 20): hold detection on the shortcut (`InstantSendController` over SelectionKit's `HoldDetector`), reading the selection after a hold, the permission explainer row, the subject's own action list, and the send hook (`SubjectTargets`, section 5). | Core, UI, SelectionKit, HandoffKit |
 | `MonocleTestSupport` | Doubles and fixtures for tests: `FixedClock`, `TemporaryStorage`, `RecordingProviderHost`, `FixtureProvider`. Linked by test targets only. | Core |
 | `Monocle` | Executable: the composition root only (`main.swift`, `AppDelegate.swift`, `Modules.swift`). | everything except TestSupport |
 
@@ -423,6 +424,53 @@ show and holds the critical ones to those three.
 default). An action that only opened a list or failed is not a pick; the action
 chosen from that list is.
 
+**Instant Send's send hook (`SubjectTargetProvider`, SPEC 20).** While the
+launcher holds a subject (what a hold of the shortcut picked up), Return,
+Command-digit and a click on a result row do NOT run the row's default action.
+`LauncherController.runDefault` asks
+`ActionRegistry.sendAction(subject:to:)`, which asks the registered
+`SubjectTargetProvider`s in registration order
+(`registrar.add(subjectTargets:)`) for the action that sends the subject's
+item to the row, and runs the first answer through the ordinary path
+(confirmation, outcome, pick). A row nobody answers for runs nothing: the
+launcher shows a notice ("“Report.pdf” can’t be sent to “Calculator”"), and
+Escape goes back to the rows with the subject still there. The hook is kept
+apart from the kinds' actions on purpose: it never changes what Return does
+without a subject, the owners' Open and Tab lists stay as they are, and the
+module that answers needs no place in the registration order. MonocleSelection
+answers for apps (open the files with it), Claude (the app, or one of
+MonocleAI's Claude rows: hand the files to a Cowork task or the text to a new
+chat), folders (a list of Move to “Folder” and Copy to “Folder”, each asking
+first; never the folder the items are already in) and, for selected text, an
+engine's OWN row (its `scopeEntry.text` is empty: "wiki" ↩ searches Wikipedia
+for the text). A row about the typed text (a scope's submit row, a fallback
+"Search Google for “zzzq”", a recent search) searches what its title says and
+never sends the subject: inside a scope the header is the field and the
+subject is not on screen. "Ask Claude: <question>" with text held sends the
+question, a blank line, then the selection quoted (the question first, so a
+length cut takes the end of the selection); with files held it shows a notice,
+since Cowork cannot be given a question. A send to a row counts as a pick of the ROW for the typed text (typing
+"pre" and sending to Preview teaches "pre" → Preview, as opening Preview
+would); the subject itself is never recorded as a pick (its id is one hold's,
+and nothing of it may be stored), also not when an action of its own Tab list
+runs.
+
+```swift
+@MainActor
+final class SendToApps: SubjectTargetProvider {
+    func sendAction(subject: Item, to context: ActionContext) -> Action? {
+        guard context.item.kind == .app, let app = context.item.payload.fileURL,
+              let file = subject.payload.fileURL else { return nil }
+        return Action(id: "send:app", title: "Open \(subject.title) with \(context.item.title)") { ctx in
+            ctx.host.open(file, withApplicationAt: app)
+            return .dismiss
+        }
+    }
+}
+// in register(in:):
+registrar.add(subjectTargets: SendToApps())
+```
+
 ## 6. The ranker hook: learning (`Ranker.swift`)
 
 Text scoring knows nothing about usage. The `Ranker` is where "typed this,
@@ -622,8 +670,19 @@ needed, not inside `register`**. Frozen service protocols:
   overrides). `settings.json`, `Themes/`, `Logs/timing.jsonl`,
   `Modules/<Name>/` for module data.
 - `Settings` (hotkey, theme name, indexed folders, exclusion rules, visible row
-  count, **`modules`**, **`keywordOverrides`**) is JSON with tolerant decoding: a missing or bad key
+  count, **`modules`**, **`keywordOverrides`**, and wave 4's **`panelMaterial`**,
+  **`showRowShortcuts`**, **`instantSendText`**) is JSON with tolerant decoding: a missing or bad key
   takes its default and is listed in `problems` (shown in the status menu).
+  - The three wave-4 options are typed properties with defaults (`.glass`,
+    false, false) that are written to the file only once set, so a file that
+    never mentions one is not rewritten with it. `panelMaterial`
+    (`PanelMaterialSetting`, "glass" or "vibrancy", any case) is the System
+    themes' material; `showRowShortcuts` draws the Command-digit hints on the
+    rows over any theme; `instantSendText` lets Instant Send read selected text
+    through Accessibility. The app applies the first two live
+    (`PanelController.panelMaterial`, `PanelController.showsRowShortcuts`, which
+    keeps the theme untouched so a theme or appearance change keeps the hints);
+    Instant Send reads the third at each hold.
   - **Module settings** live in `modules`, one JSON value per module name:
     `settings.moduleSettings("Clipboard", as: MyOptions.self)` to read,
     `store.update { $0.setModuleSettings("Clipboard", options) }` to write.
@@ -828,15 +887,42 @@ which the six themes now carry (`Theme.header`, `Theme.List.separatorColor` and
   and shows the subject in the header with an accent "Send" badge; typing finds
   targets as usual (the header keeps the subject); Tab lists the subject's own
   actions whatever is selected; Escape leaves a scope, then drops the subject,
-  then hides; `reset()` (every hide) drops it. What Return does with a target is
-  the target row's own default action: the Instant Send module supplies rows
-  whose actions send the subject.
+  then hides; `reset()` (every hide) drops it. Return, Command-digit and a click
+  on a row send the subject there through the send hook
+  (`SubjectTargetProvider`, section 5); a row it cannot go to shows a notice and
+  runs nothing. The shortcut delivers press and release (`HotkeyCenter.Event`):
+  a press toggles the panel first, with its own timing stamps, exactly as a tap
+  always has; only then is the frontmost app noted and the press handed to the
+  hold detector. Past 0.3 s with the key down the selection of that app is read
+  off the main thread (Finder files by Apple Events; other apps' text through
+  Accessibility only with `instantSendText` on) and `present(subject:)` shows it.
+  Hiding the panel cancels a read under way and drops the subject.
 - **Material** (SPEC 18). The System themes say `"material": "glass"`;
   `PanelMaterial` (Settings key `panelMaterial`, "glass" or "vibrancy") picks
   `NSGlassEffectView` (the panel's body is its `contentView`, no tint colour) or
   an `NSVisualEffectView` (`.popover`) under the body. Brand themes stay opaque.
-  `PanelController.panelMaterial` applies it. The off-screen renders paint a flat
+  `PanelController.panelMaterial` applies it, from `Settings.panelMaterial` at launch and on every change. The off-screen renders paint a flat
   stand-in for either (`ThemeStyle.renderBackdrop`).
+
+**Wave 4 review, round 2 (integrator).**
+- The header draws every picture through its layer's drawer, as the rows do;
+  a bitmap set as layer contents came out upside down (the idle icon). A test
+  pins orientation with a red-over-blue picture in the header and a row
+  (`lb-orientation-header-and-row.png`); on screen it is a human check.
+- `continuousRoundedPath` with a radius of half the short side or more is a
+  capsule with circular ends (scope token, Send badge).
+- "Tab ⇥" and "↩" (scope hints, SPEC 16) are drawn whatever
+  `showsShortcuts` says; only the ⌘-digit hints follow it. With a subject
+  held no row says "Tab ⇥" (Tab lists the subject's actions then).
+- `Action.opensList` puts a chevron on action rows that open a further list
+  (Open With…, Browse Into, Search With…, a folder's Move or Copy).
+- A notice (`RowModel.isNotice`) is never drawn as the selection; its warning
+  glyph is system orange, or the theme's accent where the selection is not the
+  system's.
+- Instant Send's permission explainer draws its next step as trailing text
+  and the header reads "Instant Send" with its icon.
+- Settings: one width (680) for every tab; About is a window of its own
+  (`showAbout`), no longer a tab.
 
 ## 10. Rules for module authors
 

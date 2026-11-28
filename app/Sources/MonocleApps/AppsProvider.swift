@@ -47,7 +47,6 @@ public final class AppsProvider: Provider {
     public let folders: [String]
     public let allowList: [String]
     private let watchFolders: Bool
-    private let home: String
 
     private var engine = MatchEngine(config: .apps)
     /// Slot id -> the prebuilt item (nothing is allocated per keystroke but the candidates).
@@ -65,11 +64,10 @@ public final class AppsProvider: Provider {
     public var onIndexChanged: (() -> Void)?
 
     public init(folders: [String] = AppScanner.standardFolders, allowList: [String] = AppScanner.defaultAllowList,
-                watchFolders: Bool = true, home: String = NSHomeDirectory()) {
+                watchFolders: Bool = true) {
         self.folders = folders
         self.allowList = allowList
         self.watchFolders = watchFolders
-        self.home = home
         hits.reserveCapacity(MatchEngine.topK)
     }
 

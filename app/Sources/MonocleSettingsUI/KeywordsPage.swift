@@ -31,7 +31,7 @@ final class KeywordsPageModel {
     static let fixedHelp = "Used for browsing folders; it can’t be changed."
     static let managedHelp = "Turn engines on or off in Search Engines."
     /// After a feature's first keyword, its others are told apart by this.
-    static let alternateSuffix = " (alternate)"
+    static let alternateSuffix = " (second keyword)"
 
     @ObservationIgnored let services: KeywordsPageServices
     @ObservationIgnored private var observation: SettingsStore.Observation?
@@ -225,6 +225,9 @@ struct KeywordRowView: View {
     /// The keyword differs from the one Monocle comes with: the Default column and the restore
     /// button say so; on an unchanged row both stay empty.
     private var differsFromDefault: Bool { entry.isChanged }
+    private var keywordDiffers: Bool {
+        entry.currentPrefix.map { $0.caseInsensitiveCompare(entry.defaultPrefix) != .orderedSame } ?? false
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -265,10 +268,14 @@ struct KeywordRowView: View {
                     // A prefix the launcher itself means: a value to read, not a field to edit.
                     Text(entry.defaultPrefix)
                         .foregroundStyle(.secondary)
+                        // In the column of the fields' text, which starts inside their border.
+                        .padding(.leading, ListColumns.fieldTextInset)
                         .frame(width: ListColumns.keyword, alignment: .leading)
                         .help(KeywordsPageModel.fixedHelp)
                 }
-                Text(differsFromDefault && entry.isEditable ? entry.defaultPrefix : "")
+                // The default only where the keyword itself differs (a row merely switched off
+                // keeps its keyword: the restore button alone turns it back on).
+                Text(keywordDiffers && entry.isEditable ? entry.defaultPrefix : "")
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .frame(width: ListColumns.defaultKeyword, alignment: .leading)

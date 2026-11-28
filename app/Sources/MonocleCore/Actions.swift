@@ -177,12 +177,15 @@ public struct Action: Identifiable, Sendable {
     public var losesData: Bool
     /// false for housekeeping actions that should not teach the ranker (Forget, Browse Into).
     public var countsAsPick: Bool
+    /// Return shows a further list (Open With…, Search With…, a folder's Move or Copy) or goes
+    /// into the item (Browse Into): the row ends in a chevron, as a menu item with a submenu does (SPEC 19).
+    public var opensList: Bool
     public var perform: @MainActor @Sendable (ActionContext) -> ActionOutcome
 
     public init(id: ActionID, title: String, subtitle: String = "", icon: ItemIcon = .none,
                 isDefault: Bool = false, needsConfirmation: Bool = false, confirmationMessage: String? = nil,
                 confirmationDetail: String? = nil, confirmationButton: String? = nil, isDestructive: Bool = false,
-                losesData: Bool = false, countsAsPick: Bool = true,
+                losesData: Bool = false, countsAsPick: Bool = true, opensList: Bool = false,
                 perform: @escaping @MainActor @Sendable (ActionContext) -> ActionOutcome) {
         self.id = id
         self.title = title
@@ -196,6 +199,7 @@ public struct Action: Identifiable, Sendable {
         self.isDestructive = isDestructive
         self.losesData = losesData
         self.countsAsPick = countsAsPick
+        self.opensList = opensList
         self.perform = perform
     }
 }
@@ -208,6 +212,23 @@ public struct Action: Identifiable, Sendable {
 @MainActor
 public protocol ActionProvider: AnyObject {
     func actions(for context: ActionContext) -> [Action]
+}
+
+/// Instant Send's send hook (SPEC 20). While the launcher holds a subject (something picked up
+/// from the app in front), Return, Command-digit and a click on a result row do not run the row's
+/// own default action: the launcher asks the registry's subject targets for the action that sends
+/// the subject TO that row (an app opens it, a folder receives it, Claude is handed it, an engine
+/// searches for it) and runs that instead. A row nobody can send to says so and runs nothing.
+///
+/// `subject` is the launcher's subject item (its id belongs to the module that picked it up, which
+/// keeps whatever the item cannot carry, such as the files of "3 items"); `context.item` is the
+/// target row. The action runs through the ordinary path: confirmation, outcome, and a pick of
+/// the TARGET row when it `countsAsPick` (typing "pre" and sending to Preview teaches "pre" →
+/// Preview, as opening it would).
+@MainActor
+public protocol SubjectTargetProvider: AnyObject {
+    /// The action that sends `subject` to `context.item`, or nil when this provider cannot send it there.
+    func sendAction(subject: Item, to context: ActionContext) -> Action?
 }
 
 /// Actions keyed by item kind.
@@ -292,6 +313,26 @@ public final class ActionRegistry {
 
     public func defaultAction(for item: Item, query: String, host: any ActionHost) -> Action? {
         defaultAction(for: ActionContext(item: item, query: query, host: host))
+    }
+
+    // MARK: Subject targets (SPEC 20)
+
+    private var subjectTargets: [any SubjectTargetProvider] = []
+
+    /// Adds a source of send actions (`SubjectTargetProvider`). Asked in registration order; the
+    /// first that answers wins. Registration order among modules does not otherwise matter: the
+    /// hook is separate from the kinds' own actions and never changes what Return does without a subject.
+    public func registerSubjectTargets(_ provider: any SubjectTargetProvider) {
+        subjectTargets.append(provider)
+    }
+
+    /// What Return on `context.item` does with `subject`: the first registered provider's send
+    /// action, or nil when the row is not somewhere the subject can go.
+    public func sendAction(subject: Item, to context: ActionContext) -> Action? {
+        for p in subjectTargets {
+            if let a = p.sendAction(subject: subject, to: context) { return a }
+        }
+        return nil
     }
 }
 

@@ -3,7 +3,7 @@ import MonocleCore
 
 /// What the System themes' panel is made of (SPEC 18, "Material: both"): Liquid Glass
 /// (`NSGlassEffectView`) or classic vibrancy (`NSVisualEffectView`). A Settings value,
-/// `panelMaterial`, holds the choice as "glass" or "vibrancy"; the app hands it to the panel
+/// `panelMaterial` (`Settings.panelMaterial`), holds the choice as "glass" or "vibrancy"; the app hands it to the panel
 /// (`PanelController.panelMaterial`). It applies to themes whose `material` is "glass" (the System
 /// themes); a brand theme stays opaque whatever it says, and a theme that names a vibrancy material
 /// of its own keeps it.
@@ -11,16 +11,17 @@ public enum PanelMaterial: String, Sendable, Equatable, CaseIterable {
     case glass
     case vibrancy
 
-    /// The Settings key the value is stored under.
-    public static let settingsKey = "panelMaterial"
     /// Glass, as SPEC 18 says, unless its show latency is found to miss SPEC 3 row 1.
     public static let standard = PanelMaterial.glass
     /// The vibrancy material: the classic floating-panel look, with no tint over it.
     public static let vibrancyMaterial = NSVisualEffectView.Material.popover
 
-    /// From the stored value: "glass" or "vibrancy", any case; anything else is the standard.
-    public init(setting: String?) {
-        self = setting.flatMap { PanelMaterial(rawValue: $0.lowercased()) } ?? .standard
+    /// From the typed setting (`Settings.panelMaterial`).
+    public init(_ setting: PanelMaterialSetting) {
+        switch setting {
+        case .glass: self = .glass
+        case .vibrancy: self = .vibrancy
+        }
     }
 }
 
@@ -57,6 +58,9 @@ public struct ThemeStyle {
     /// Height of the search field: a label's height in the search font.
     public let searchLineHeight: CGFloat
     public let selectedRow: CGColor
+    /// A notice's warning glyph (exclamationmark.triangle): system orange where the selection
+    /// follows the accent colour, otherwise the theme's own accent (Claude's clay).
+    public let warning: CGColor
     public let title: Text
     public let subtitle: Text
     public let shortcut: Text
@@ -128,6 +132,7 @@ public struct ThemeStyle {
         searchFont = ThemeFont.resolve(t.search.font, size: t.search.fontSize)
         searchLineHeight = ThemeStyle.labelMetrics(searchFont).lineHeight
         selectedRow = rgba(t.row.selectedBackground).cgColor
+        warning = ThemeColor.isSystem(t.row.selectedBackground) ? rgba("system:systemOrangeColor").cgColor : selectedRow
         title = text(t.row.title)
         subtitle = text(t.row.subtitle)
         shortcut = text(t.row.shortcut, digitsAligned: true)
@@ -242,8 +247,16 @@ public struct RowLayout: Equatable {
 /// The continuous-curvature rounded rectangle native panels use (`cornerCurve = .continuous`),
 /// as a path for masks, clips and fills (R7): each corner is a superellipse quadrant (n = 4.6)
 /// that reaches 1.528 × r along each edge, the reach of Core Animation's continuous corner.
+///
+/// A radius of half the short side or more asks for a capsule (the scope token, the Send badge):
+/// that has circular ends, as every system capsule does. The superellipse's 1.528 × r reach is
+/// cut to half the side there and leaves near-square ends.
 public func continuousRoundedPath(_ rect: CGRect, radius: CGFloat) -> CGPath {
-    let r = min(radius, min(rect.width, rect.height) / 2)
+    let short = min(rect.width, rect.height)
+    if radius >= short / 2, short > 0 {
+        return CGPath(roundedRect: rect, cornerWidth: short / 2, cornerHeight: short / 2, transform: nil)
+    }
+    let r = min(radius, short / 2)
     guard r > 0 else { return CGPath(rect: rect, transform: nil) }
     let e = min(r * 1.528, min(rect.width, rect.height) / 2)
     let n: CGFloat = 4.6

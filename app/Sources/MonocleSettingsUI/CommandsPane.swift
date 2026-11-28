@@ -90,7 +90,7 @@ struct FeaturesPaneView: View {
         HStack(spacing: 0) {
             FeatureList(model: model)
                 .frame(width: PaneMetrics.featureListWidth)
-                .padding([.leading, .vertical], 20)
+            Divider()
             if let fields = model.fields, let pane = model.selectedPane {
                 let tile = CommandsModel.tile(for: pane)
                 Form {
@@ -106,8 +106,10 @@ struct FeaturesPaneView: View {
     }
 }
 
-/// The features, as a bordered list of tiles and names (the list-and-detail of Mail's Accounts
-/// and Safari's Websites settings).
+/// The features as a sidebar (the list-and-detail of System Settings and Mail's Accounts): tile
+/// and name per row, the full height of the pane, no box round it, a divider beside it. Drawn
+/// with plain views rather than `List(.sidebar)`, whose rows an off-screen render leaves blank;
+/// it looks and behaves the same (rounded selection in the selection colour, arrows move it).
 struct FeatureList: View {
     var model: FeaturesPaneModel
 
@@ -137,14 +139,9 @@ struct FeatureList: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(6)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 12)
         .frame(maxHeight: .infinity)
-        .background {
-            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .controlBackgroundColor))
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
-        }
         .focusable()
         .focusEffectDisabled()
         .onKeyPress(.upArrow) { model.moveSelection(by: -1); return .handled }
@@ -223,6 +220,10 @@ struct AboutView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 14)
+            Text(AboutPaneViewController.copyright)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.top, 10)
         }
         .padding(.horizontal, 40)
         .padding(.top, 28)
@@ -232,12 +233,22 @@ struct AboutView: View {
     }
 }
 
-/// The About tab (also the status menu's About Monocle): the icon, the version, what this is.
+/// The About window's content (the status menu's About Monocle): the icon, the version, what
+/// this is, and the copyright line, as the standard About panel lays them out.
 @MainActor
 final class AboutPaneViewController: PaneHostingController<AboutView> {
     /// What this build does; files are named when a module provides file search.
-    static let tagline = "A fast keyboard launcher for apps, commands and quick answers."
-    static let taglineWithFiles = "A fast keyboard launcher for apps, files, commands and quick answers."
+    static let tagline = "A fast keyboard launcher for apps, commands and answers."
+    static let taglineWithFiles = "A fast keyboard launcher for apps, files and commands."
+    /// Monocle's NSHumanReadableCopyright (scripts/make_app.sh writes it), or the same words
+    /// outside the app (a test runner's bundle has a copyright of its own).
+    static var copyright: String {
+        let main = Bundle.main
+        if main.bundleIdentifier == "app.monocle.personal",
+           let line = main.object(forInfoDictionaryKey: "NSHumanReadableCopyright") as? String { return line }
+        return "Copyright \u{00A9} 2026. All rights reserved."
+    }
+    static let windowTitle = "About Monocle"
 
     static func versionText(_ version: String) -> String { "Version \(version)" }
 

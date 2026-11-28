@@ -161,6 +161,80 @@ final class LaunchBarBehaviourTests: XCTestCase {
         XCTAssertGreaterThan(shown.ink(in: rect, background: bg, threshold: 0.2).count, 20, "the hint when the theme asks")
     }
 
+    // MARK: Orientation and shapes (wave 4 review)
+
+    /// A picture that is red in its top half and blue in its bottom half, upright when drawn into a y-up context.
+    nonisolated static func topRedImage(_ px: Int) -> CGImage? {
+        guard let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: px, height: px / 2))
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: px / 2, width: px, height: px - px / 2))
+        return ctx.makeImage()
+    }
+
+    /// The header draws a picture the right way up, as the rows do: the idle icon (it hung upside
+    /// down when the bitmap was the layer's contents) and an item's icon, beside the same picture in a row.
+    func testHeaderAndRowPicturesAreUpright() async throws {
+        let mockup = MockupProvider()
+        mockup.items = MockupProvider.standard
+        let icons = IconCache(renderer: { icon, px in
+            if case .fileIcon = icon { return LaunchBarBehaviourTests.topRedImage(px) }
+            return syntheticIcon(icon, px)
+        })
+        let c = LauncherController(theme: try theme("System Light"), visibleRows: 9, scale: 2,
+                                   pipeline: QueryPipeline(providers: [mockup]), actions: mockupFileActions(), icons: icons,
+                                   actionHost: RecordingHost(), clock: FixedClock(date: Date(timeIntervalSince1970: 1_800_000_000)),
+                                   settleDelay: 0)
+        c.content.idleIcon = LaunchBarBehaviourTests.topRedImage(80)
+        c.reset()
+        func isRed(_ p: RGBA) -> Bool { p.r > 0.8 && p.b < 0.3 }
+        func isBlue(_ p: RGBA) -> Bool { p.b > 0.8 && p.r < 0.3 }
+        // The header icon: 40 pt centred on x = 32 in the band 8...64 (README "Header"), at 2x.
+        let idle = Bitmap(try XCTUnwrap(c.content.renderImage()))
+        XCTAssertTrue(isRed(idle.pixel(64, 40)), "the idle icon's top is its top: \(idle.pixel(64, 40))")
+        XCTAssertTrue(isBlue(idle.pixel(64, 104)), "\(idle.pixel(64, 104))")
+
+        c.type("ch")
+        let item = try XCTUnwrap(c.selectedItem)
+        icons.prewarm([item.icon] + c.results.map(\.item.icon))
+        icons.prewarmHeader([item.icon])
+        for _ in 0..<400 where icons.image(for: item.icon) == nil || icons.headerImage(for: item.icon) == nil {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        c.type("ch")
+        let typed = try XCTUnwrap(c.content.renderImage())
+        try writeSnapshot(typed, "lb-orientation-header-and-row.png")
+        let shot = Bitmap(typed)
+        if case .fileIcon = item.icon {
+            XCTAssertTrue(isRed(shot.pixel(64, 40)), "the item's icon in the header: \(shot.pixel(64, 40))")
+            XCTAssertTrue(isBlue(shot.pixel(64, 104)), "\(shot.pixel(64, 104))")
+            // The first row's icon: 32 pt at x = 16, in the row 72...116 (y from the top), at 2x.
+            XCTAssertTrue(isRed(shot.pixel(64, 164)), "the row's icon: \(shot.pixel(64, 164))")
+            XCTAssertTrue(isBlue(shot.pixel(64, 212)), "\(shot.pixel(64, 212))")
+        } else {
+            XCTFail("the mockup's apps have file icons")
+        }
+    }
+
+    /// A radius of half the height draws a capsule with circular ends (the token, the Send badge):
+    /// a point just inside the corner's bounding square, outside the circle, is not filled.
+    func testAFullRadiusIsACapsule() {
+        let rect = CGRect(x: 0, y: 0, width: 100, height: 28)
+        let capsule = continuousRoundedPath(rect, radius: 14)
+        XCTAssertFalse(capsule.contains(CGPoint(x: 2.5, y: 2.5)), "circular ends, not squircle corners")
+        XCTAssertTrue(capsule.contains(CGPoint(x: 14, y: 14)))
+        XCTAssertTrue(capsule.contains(CGPoint(x: 50, y: 0.5)))
+        // A smaller radius keeps the continuous corner.
+        let squircle = continuousRoundedPath(CGRect(x: 0, y: 0, width: 100, height: 100), radius: 12)
+        XCTAssertFalse(squircle.contains(CGPoint(x: 0.5, y: 0.5)))
+        XCTAssertTrue(squircle.contains(CGPoint(x: 50, y: 50)))
+    }
+
     // MARK: Instant Send (SPEC 20)
 
     func testInstantSend() throws {
@@ -218,6 +292,18 @@ final class LaunchBarBehaviourTests: XCTestCase {
         c.clearSubject()
         XCTAssertNil(c.subject)
         XCTAssertEqual(c.headerName, LauncherController.idleTitle)
+    }
+
+    // MARK: Settings > General
+
+    /// `showRowShortcuts` switches the hints on over any theme, and leaves the theme value alone.
+    func testRowShortcutsSettingDrawsTheHints() throws {
+        let system = try theme("System Light")
+        XCTAssertFalse(system.list.showsShortcuts)
+        XCTAssertTrue(PanelController.shown(system, rowShortcuts: true).list.showsShortcuts)
+        XCTAssertEqual(PanelController.shown(system, rowShortcuts: false), system)
+        XCTAssertEqual(PanelMaterial(PanelMaterialSetting.vibrancy), .vibrancy)
+        XCTAssertEqual(PanelMaterial(Settings().panelMaterial), .glass, "glass by default (SPEC 18)")
     }
 
     // MARK: Material

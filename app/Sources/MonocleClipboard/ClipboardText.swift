@@ -51,11 +51,4 @@ enum ClipboardText {
 
     /// "1 item", "12 items".
     static func count(_ n: Int, _ noun: String) -> String { n == 1 ? "1 \(noun)" : "\(n) \(noun)s" }
-
-    /// A path with the home folder as "~". Works on the strings only: nothing is looked up.
-    static func abbreviated(_ path: String, home: String = NSHomeDirectory()) -> String {
-        guard !home.isEmpty, home != "/" else { return path }
-        if path == home { return "~" }
-        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
-    }
 }

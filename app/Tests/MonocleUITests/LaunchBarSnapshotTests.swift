@@ -68,11 +68,13 @@ func mockupFileActions() -> ActionRegistry {
     registry.register(ClosureActionProvider { item, _ in
         let entries: [(String, String, String)] = [
             ("open", "Open", "arrow.up.forward.app"), ("reveal", "Show in Finder", "folder"), ("look", "Quick Look", "eye"),
-            ("with", "Open With…", "app.badge.checkmark"), ("copyPath", "Copy Path", "doc.on.doc"),
+            ("with", "Open With…", "app.badge.checkmark"), ("copyPath", "Copy Path", "link"),
             ("copyName", "Copy Name", "textformat"), ("trash", "Move to Trash", "trash"),
         ]
         return entries.map { id, title, symbol in
-            Action(id: ActionID(rawValue: id), title: title, icon: .symbol(symbol)) { _ in .keepOpen }
+            // Move to Trash asks first, as MonocleActions' does, so it is drawn with an ellipsis.
+            Action(id: ActionID(rawValue: id), title: title, icon: .symbol(symbol), needsConfirmation: id == "trash",
+                   isDestructive: id == "trash") { _ in .keepOpen }
         }
     }, for: [.file, .app])
     return registry

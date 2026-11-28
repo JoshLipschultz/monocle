@@ -80,6 +80,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                       actionHost: SystemActionHost(ranker: ranker), recorder: recorder, clock: clock)
         icons.prewarm([LauncherController.noResultsIcon])     // after the controller has set the icon size
         panel = PanelController(launcher: launcher, theme: currentTheme, recorder: recorder)
+        // The General tab's options (SPEC 18, 19); each re-applies the theme only if it differs from the default.
+        panel.showsRowShortcuts = settings.settings.showRowShortcuts
+        panel.panelMaterial = PanelMaterial(settings.settings.panelMaterial)
         panel.onShowSettings = { [weak self] in self?.showSettings() }
         panel.onShowIndexAndKeywords = { [weak self] in self?.showIndexAndKeywords() }
 
@@ -195,6 +198,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.apply(theme: currentTheme)
         }
         if old.visibleRowCount != new.visibleRowCount { launcher.setVisibleRows(new.visibleRowCount) }
+        if old.panelMaterial != new.panelMaterial { panel.panelMaterial = PanelMaterial(new.panelMaterial) }
+        if old.showRowShortcuts != new.showRowShortcuts { panel.showsRowShortcuts = new.showRowShortcuts }
+        // `instantSendText` needs nothing here: Instant Send reads it at each hold.
     }
 
     // MARK: Status menu

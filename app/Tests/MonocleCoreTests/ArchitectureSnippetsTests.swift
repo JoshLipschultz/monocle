@@ -111,6 +111,19 @@ final class AppExtras: ActionProvider {
     }
 }
 
+/// Instant Send's send hook (section 5).
+@MainActor
+final class SendToApps: SubjectTargetProvider {
+    func sendAction(subject: Item, to context: ActionContext) -> Action? {
+        guard context.item.kind == .app, let app = context.item.payload.fileURL,
+              let file = subject.payload.fileURL else { return nil }
+        return Action(id: "send:app", title: "Open \(subject.title) with \(context.item.title)") { ctx in
+            ctx.host.open(file, withApplicationAt: app)
+            return .dismiss
+        }
+    }
+}
+
 // --- section 6: the ranker -------------------------------------------------------------------
 
 @MainActor
@@ -246,6 +259,24 @@ final class ArchitectureSnippetsTests: XCTestCase {
         XCTAssertTrue(entry.opensScope)
         XCTAssertNil(registrar.keywordCatalog.setPrefix("eb", for: entry))
         XCTAssertEqual(pipeline.scopeEntered(byTyping: "eb lego")?.scope.keyword.prefix, "ebay")
+    }
+
+    func testTheSendHookExample() throws {
+        let storage = TemporaryStorage.make()
+        defer { TemporaryStorage.remove(storage) }
+        let registrar = ModuleRegistrar(storage: storage, settings: SettingsStore(storage: storage))
+        registrar.add(actions: AppExtras(), for: [.app])
+        registrar.add(subjectTargets: SendToApps())
+        let host = RecordingActionHost()
+        let file = URL(fileURLWithPath: "/fixture/Report.pdf"), appURL = URL(fileURLWithPath: "/fixture/Viewer.app")
+        let subject = Item(id: ItemID(provider: "hold", key: "1"), kind: .file, title: "Report.pdf", payload: .file(file))
+        let app = Item(id: ItemID(provider: "apps", key: appURL.path), kind: .app, title: "Viewer", payload: .file(appURL))
+        let send = try XCTUnwrap(registrar.actions.sendAction(subject: subject, to: ActionContext(item: app, query: "vi", host: host)))
+        XCTAssertEqual(send.perform(ActionContext(item: app, query: "vi", host: host)), .dismiss)
+        XCTAssertEqual(host.effects, [.openWith(file, application: appURL)])
+        XCTAssertNil(registrar.actions.sendAction(subject: subject, to: ActionContext(item: subject, query: "", host: host)))
+        XCTAssertEqual(registrar.actions.actions(for: app, query: "vi", host: host).map(\.id.rawValue), ["showInfo"],
+                       "the kind's own actions are untouched")
     }
 
     func testTheDocumentedExamplesWorkTogether() throws {

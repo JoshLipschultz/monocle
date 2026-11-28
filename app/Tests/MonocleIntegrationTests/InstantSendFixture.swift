@@ -43,8 +43,9 @@ enum InstantSendFixture {
     }
 }
 
-/// Instant Send among every real module: its Return on a result row replaces the owners' Open
-/// only while a subject is live, and a subject's list starts with the owners' own actions.
+/// Instant Send among every real module: while a subject is live, Return on a result row sends it
+/// there (the send hook); the owners' own actions are untouched; a subject's list starts with the
+/// owners' own actions.
 @MainActor
 final class InstantSendIntegrationTests: XCTestCase {
     private var h: AppHarness!
@@ -53,21 +54,109 @@ final class InstantSendIntegrationTests: XCTestCase {
 
     private let report = URL(fileURLWithPath: "/Fixtures/Home/Documents/Report.pdf")
 
-    func testReturnOnAnAppOpensTheSubjectWithItOnlyWhileItIsLive() throws {
+    private func launcher(_ send: InstantSend) -> LauncherController {
+        let c = LauncherController(theme: Theme.fallback, visibleRows: 9, scale: 2, pipeline: h.pipeline,
+                                   actions: h.registrar.actions, icons: IconCache(renderer: { _, _ in nil }),
+                                   actionHost: h.actionHost, clock: FixedClock(date: AppHarness.now), settleDelay: 0)
+        c.confirm = { _, _ in true }
+        send.session.liveSubject = { [weak c] in c?.subject }
+        return c
+    }
+
+    /// Makes `report` the subject and puts the launcher in the Instant Send state, as a hold does.
+    private func present(_ c: LauncherController, _ send: InstantSend) {
+        let subject = InstantSendFixture.pickUp([report], in: send)
+        send.session.liveSubject = { [weak c] in c?.subject }
+        c.present(subject: subject)
+    }
+
+    func testTheOwnersOpenIsUntouchedByASubject() throws {
         let send = try XCTUnwrap(h.instantSend)
-        let rows = h.pipeline.setQuery("safari")
-        let app = try XCTUnwrap(rows.first { $0.item.kind == .app }?.item)
-        let ownersOpen = h.registrar.actions.defaultAction(for: app, query: "safari", host: h.actionHost)
-        XCTAssertEqual(ownersOpen?.title, "Open")
-
+        let app = try XCTUnwrap(h.pipeline.setQuery("safari").first { $0.item.kind == .app }?.item)
         _ = InstantSendFixture.pickUp([report], in: send)
-        let send1 = try XCTUnwrap(h.registrar.actions.defaultAction(for: app, query: "safari", host: h.actionHost))
-        XCTAssertEqual(send1.title, "Open \u{201C}Report.pdf\u{201D} with \(app.title)")
-        _ = send1.perform(ActionContext(item: app, query: "safari", host: h.actionHost))
-        XCTAssertEqual(h.actionHost.effects, [.openWith(report, application: try XCTUnwrap(app.payload.fileURL))])
-
-        send.session.clear()
         XCTAssertEqual(h.registrar.actions.defaultAction(for: app, query: "safari", host: h.actionHost)?.title, "Open")
+        let sent = try XCTUnwrap(h.registrar.actions.sendAction(subject: send.session.heldSubject!.item,
+                                                                to: ActionContext(item: app, query: "safari", host: h.actionHost)))
+        XCTAssertEqual(sent.title, "Open \u{201C}Report.pdf\u{201D} with \(app.title)")
+        send.session.clear()
+        XCTAssertNil(h.registrar.actions.sendAction(subject: app, to: ActionContext(item: app, query: "", host: h.actionHost)))
+    }
+
+    /// Return, Command-1 and a click all send; nothing is opened as itself; the pick is the app's.
+    func testReturnCommandDigitAndAClickSendTheSubjectToTheRow() throws {
+        let send = try XCTUnwrap(h.instantSend)
+        let c = launcher(send)
+        for (i, press) in [{ c.handle(.returnKey) }, { c.handle(.commandDigit(1)) }, { c.click(slot: 0) }].enumerated() {
+            present(c, send)
+            c.type("safari")
+            let safari = try XCTUnwrap(c.selectedItem)
+            XCTAssertEqual(safari.kind, .app)
+            press()
+            XCTAssertEqual(h.actionHost.effects.last, .openWith(report, application: try XCTUnwrap(safari.payload.fileURL)), "press \(i)")
+            XCTAssertEqual(h.actionHost.effects.count, i + 1)
+            XCTAssertNil(c.subject, "the send dismissed the panel, and the subject with it")
+            XCTAssertTrue(h.pipeline.ranker.hasMemory(of: safari.id, query: "safari"), "the send taught \"safari\" → Safari")
+        }
+        XCTAssertFalse(h.actionHost.effects.contains(.open(URL(fileURLWithPath: "/Fixtures/Applications/Safari.app"))))
+    }
+
+    /// Typing "claude" finds Claude; Return hands it the file.
+    func testClaudeGetsTheFile() async throws {
+        h.remove()
+        h = await AppHarness(appNames: fixtureAppNames + ["Claude"])
+        let send = try XCTUnwrap(h.instantSend)
+        let c = launcher(send)
+        present(c, send)
+        c.type("claude")
+        XCTAssertEqual(c.selectedItem?.payload.fileURL?.standardizedFileURL.path, AppHarness.claudeApp.standardizedFileURL.path)
+        c.handle(.returnKey)
+        guard case .openURL(let url)? = h.actionHost.effects.last else { return XCTFail("\(h.actionHost.effects)") }
+        XCTAssertEqual(url.scheme, "claude")
+        XCTAssertTrue(url.absoluteString.contains("Report.pdf"), url.absoluteString)
+    }
+
+    /// A row the subject cannot go to (an answer) runs nothing and says why; Escape drops the
+    /// subject and Return is ordinary again.
+    func testARowThatIsNoTargetSaysSoAndRunsNothing() throws {
+        let send = try XCTUnwrap(h.instantSend)
+        let c = launcher(send)
+        present(c, send)
+        c.type("2+2")
+        XCTAssertEqual(c.selectedItem?.kind, .calculation)
+        c.handle(.returnKey)
+        XCTAssertTrue(h.actionHost.effects.isEmpty, "\(h.actionHost.effects)")
+        XCTAssertEqual(c.mode, .actions)
+        XCTAssertEqual(c.shownActions.first?.title, "\u{201C}Report.pdf\u{201D} can\u{2019}t be sent to \u{201C}\(c.actionItem?.title ?? "")\u{201D}")
+        c.handle(.escape)                                   // the notice
+        XCTAssertEqual(c.mode, .results)
+        XCTAssertNotNil(c.subject)
+        c.handle(.escape)                                   // the subject
+        XCTAssertNil(c.subject)
+        c.type("2+2")
+        c.handle(.returnKey)
+        XCTAssertEqual(h.actionHost.effects, [.copy("4")], "without a subject Return copies the answer as always")
+    }
+
+    /// The subject's Tab list with every module: no Forget (nothing was learned about a hold), one
+    /// Send to Claude, and the subject itself is never recorded as a pick.
+    func testTheSubjectsTabListWithEveryModule() throws {
+        let send = try XCTUnwrap(h.instantSend)
+        let c = launcher(send)
+        present(c, send)
+        c.type("pre")                                       // typed towards a target, then Tab after all
+        c.handle(.tab)
+        XCTAssertEqual(c.mode, .actions)
+        let titles = c.shownActions.map(\.title)
+        XCTAssertFalse(titles.contains { $0.hasPrefix("Forget") }, "\(titles)")
+        XCTAssertEqual(titles.filter { $0 == "Send to Claude" }.count, 1, "\(titles)")
+        XCTAssertEqual(titles.first, "Open")
+        let id = try XCTUnwrap(c.subject?.item.id)
+        c.type("copy path")
+        XCTAssertEqual(c.shownActions.first?.title, "Copy Path")
+        c.handle(.returnKey)
+        XCTAssertEqual(h.actionHost.effects, [.copy(report.path)])
+        XCTAssertFalse(h.pipeline.ranker.hasMemory(of: id, query: "pre"), "the subject is not a pick")
+        XCTAssertFalse(h.pipeline.ranker.hasMemory(of: id, query: ""), "the subject is not a pick")
     }
 
     func testASingleFileSubjectListsTheOwnersActionsFirst() throws {

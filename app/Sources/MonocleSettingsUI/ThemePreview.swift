@@ -43,6 +43,12 @@ enum ThemePreview {
                      icon: symbolMask(r.symbol, pixels: 80), iconIsTemplate: true)
         }
         content.setRows(rows, selectedSlot: 0, indicator: nil)
+        // The LaunchBar header (SPEC 19), as the panel shows it with the first row selected: its
+        // icon and name, and what was typed in small capitals.
+        if let first = sampleRows.first {
+            content.setHeader(.item(HeaderItem(icon: symbolMask(first.symbol, pixels: 80), iconIsTemplate: true,
+                                               name: first.title, typed: sampleQuery)))
+        }
         return content.renderImage(scale: 1)
     }
 

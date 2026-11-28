@@ -59,7 +59,7 @@ final class AppsTests: XCTestCase {
         let safari = try makeApp("Applications/Safari.app")
         try makeApp("Applications/Slack.app")
         try makeApp("Applications/WhatsApp.app")
-        let provider = AppsProvider(folders: [folder("Applications")], allowList: [], watchFolders: false, home: root.path)
+        let provider = AppsProvider(folders: [folder("Applications")], allowList: [], watchFolders: false)
         let host = Host(storage: StorageRoot(url: root.appendingPathComponent("storage")))
         provider.start(host: host)
         provider.stop()  // the background scan is discarded; the test scans synchronously
@@ -180,7 +180,7 @@ final class AppsTests: XCTestCase {
     func testCandidateForAnIdCarriesTheRealTextScore() throws {
         for i in 0..<60 { try makeApp("Applications/C\(i).app") }
         let target = try makeApp("Applications/Zed Catalog.app")
-        let provider = AppsProvider(folders: [folder("Applications")], allowList: [], watchFolders: false, home: root.path)
+        let provider = AppsProvider(folders: [folder("Applications")], allowList: [], watchFolders: false)
         provider.rescanNow()
         var rows: [Candidate] = []
         provider.query(Query(raw: "c"), into: &rows)

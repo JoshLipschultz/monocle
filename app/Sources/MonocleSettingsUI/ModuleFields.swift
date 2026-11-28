@@ -324,7 +324,7 @@ extension ModuleFieldsModel {
 struct ModuleFieldsPage: View {
     var model: ModuleFieldsModel
     var title: String?
-    var width: CGFloat = PaneMetrics.featuresSize.width - PaneMetrics.featureListWidth - 20
+    var width: CGFloat = PaneMetrics.featuresSize.width - PaneMetrics.featureListWidth - 1
     var body: some View {
         Form { ModuleFieldsSections(model: model, title: title) }.paneForm(width: width)
     }
@@ -545,8 +545,9 @@ struct TableRows: View {
     var id: String
     var columns: [String]
 
-    /// The room the cells share inside a section of the Features tab.
-    static let available: CGFloat = 450
+    /// The room the cells share inside a section of the Features tab: the form beside the
+    /// sidebar, less the grouped form's margins and the section's insets (90 pt).
+    static let available: CGFloat = PaneMetrics.featuresSize.width - PaneMetrics.featureListWidth - 1 - 90
 
     static func width(_ widths: [CGFloat], _ c: Int) -> CGFloat { widths.indices.contains(c) ? widths[c] : 60 }
 

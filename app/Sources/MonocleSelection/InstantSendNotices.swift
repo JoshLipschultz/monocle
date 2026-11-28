@@ -19,26 +19,21 @@ public struct PermissionNotice: Equatable, Sendable {
         permission == .finderAutomation && (status == .notDetermined || status == .unknown)
     }
 
-    /// The row: one line that says what is missing and what Return does.
+    /// The row: one line that says what is missing and what Return does, in the words of an
+    /// action (title case, like the other rows), naming the place in System Settings.
     public var title: String {
         switch permission {
         case .finderAutomation:
-            return asksTheSystem ? "Allow Monocle to see what\u{2019}s selected in Finder\u{2026}"
-                                 : "Turn on Finder for Monocle in Privacy & Security\u{2026}"
+            return asksTheSystem ? "Allow Monocle to See Your Finder Selection\u{2026}"
+                                 : "Allow Monocle to Control Finder in Automation Settings\u{2026}"
         case .accessibility:
-            return "Turn on Monocle in Privacy & Security to send selected text\u{2026}"
+            return "Allow Monocle to Read Selected Text in Accessibility Settings\u{2026}"
         }
     }
 
-    public var subtitle: String {
-        switch permission {
-        case .finderAutomation:
-            return asksTheSystem ? "macOS asks once. Then press and hold the shortcut again."
-                                 : "System Settings \u{203A} Privacy & Security \u{203A} Automation"
-        case .accessibility:
-            return "System Settings \u{203A} Privacy & Security \u{203A} Accessibility"
-        }
-    }
+    /// The next step, drawn as the row's trailing text (`LauncherController.secondaryText`): the
+    /// system's question or the switch usually closes the panel and ends the hold.
+    public var subtitle: String { "Then hold the shortcut again" }
 
     /// The System Settings pane that holds the switch.
     public var settingsPane: URL {

@@ -394,3 +394,13 @@ This applies in wave 4's design pass. Where DESIGN.md's row anatomy conflicts, t
 **Build plan**
 - A standalone `SelectionKit` now, in parallel: hold detection, frontmost-app, Finder selection through Apple Events, and Accessibility selected text, all behind protocols with fakes.
 - The panel state and the "send to" target matching in the next app wave, after wave 3's interfaces settle.
+
+## 21. Ask mode decisions (owner, 28 Nov)
+
+The ask-mode mockups (`design/ask-mockups`) are approved, with one change: **use the installed Claude and Gemini apps' real icons** (read from their bundles at run time), not the generic C/G tiles. The rest is accepted as proposed:
+- ⌥Return switches assistant.
+- Escape returns to search with the text kept.
+- Backspace in an empty field removes the last chip.
+- The prompt text is 17 pt.
+- Gemini's hint states the clipboard step honestly.
+- **Correction at merge (honesty, §14):** when files are attached for Claude, no confirmed route carries both the prompt and the files. In that case Return opens Cowork with the files and puts the prompt on the clipboard, and the hint must say so: "Return opens Claude with the files · your prompt is on the clipboard". It must not say "with this filled in".

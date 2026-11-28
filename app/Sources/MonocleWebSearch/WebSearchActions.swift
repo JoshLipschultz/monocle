@@ -50,7 +50,7 @@ final class WebSearchActions: ActionProvider {
                 if let remembered { model.recordSearch(remembered.terms, engineID: remembered.engineID) }
                 return .dismiss
             },
-            Action(id: "websearch.copyLink", title: "Copy Link", subtitle: link, icon: .symbol("doc.on.doc"),
+            Action(id: "websearch.copyLink", title: "Copy Link", subtitle: link, icon: .symbol("link"),
                    countsAsPick: false) { ctx in
                 ctx.host.copyToPasteboard(link)
                 return .dismiss
@@ -64,7 +64,7 @@ final class WebSearchActions: ActionProvider {
                 let table = model.active
                 list.append(Action(id: "websearch.searchWith", title: "Search With…",
                                    subtitle: "Looks for the same text somewhere else",
-                                   icon: .symbol("text.magnifyingglass")) { _ in
+                                   icon: .symbol("text.magnifyingglass"), opensList: true) { _ in
                     .showActions(title: "Search for “\(WebSearchText.shortened(terms))” with",
                                  actions: zip(others, hosts).compactMap { engine, host in
                         guard let target = table.searchURL(engineID: engine.id, query: terms) else { return nil }

@@ -35,15 +35,15 @@ final class SettingsUIModuleTests: XCTestCase {
         XCTAssertEqual(bare.model.steps, [.shortcut, .theme], "no file search: no folders to choose")
         bare.deactivate()
         var tabs = presenter.makeTabs(version: "1.2", icon: nil, keyName: KeyNames.usANSI)
-        XCTAssertEqual(tabs.map(\.id), ["general", "about"],
-                       "no File Search tab without a file index, no Features tab when no module registered a page")
-        XCTAssertEqual(tabs.map { $0.controller.title }, ["General", "About"])
+        XCTAssertEqual(tabs.map(\.id), ["general"],
+                       "About is a window of its own; no File Search tab without a file index, no Features tab when no module registered a page")
+        XCTAssertEqual(tabs.map { $0.controller.title }, ["General"])
         XCTAssertFalse(presenter.hasIndex)
 
         // A page with nothing on it (a module whose settings do not apply yet) is no reason for a tab.
         registrar.add(settingsPane: SettingsPane(id: "E", title: "Nothing Yet", symbol: "star") { [] })
         tabs = presenter.makeTabs(version: "1.2", icon: nil, keyName: KeyNames.usANSI)
-        XCTAssertEqual(tabs.map(\.id), ["general", "about"])
+        XCTAssertEqual(tabs.map(\.id), ["general"])
 
         registrar.add(settingsPane: SettingsPane(id: "X", title: "Sample", symbol: "star") {
             [SettingsField(id: "on", label: "Sample switch", kind: .toggle, get: { .bool(true) })]
@@ -52,8 +52,8 @@ final class SettingsUIModuleTests: XCTestCase {
         registrar.provide(IndexStatusSource.self, FakeIndex([]))
         tabs = presenter.makeTabs(version: "1.2", icon: nil, keyName: KeyNames.usANSI)
         XCTAssertTrue(presenter.hasIndex)
-        XCTAssertEqual(tabs.map(\.id), ["general", "commands", "index", "about"])
-        XCTAssertEqual(tabs.map { $0.controller.title }, ["General", "Features", "File Search", "About"])
+        XCTAssertEqual(tabs.map(\.id), ["general", "commands", "index"])
+        XCTAssertEqual(tabs.map { $0.controller.title }, ["General", "Features", "File Search"])
         XCTAssertEqual((tabs[1].controller as? CommandsPaneViewController)?.panes.map(\.id), ["X"], "the empty page is left out")
         let general = try XCTUnwrap(tabs[0].controller as? GeneralPaneViewController)
         XCTAssertTrue(general.model.hasThumbnails, "the app's catalog is a ThemeStore: the thumbnails are drawn")
@@ -71,7 +71,8 @@ final class SettingsUIModuleTests: XCTestCase {
         XCTAssertTrue(opened.isEmpty)
         folders.openPrivacySettings()
         XCTAssertEqual(opened, [IndexPaneModel.filesAndFoldersURL])
-        XCTAssertEqual((tabs[3].controller as? AboutPaneViewController)?.tagline, AboutPaneViewController.taglineWithFiles)
+        // Every tab is one width, so moving between them never moves the window sideways.
+        XCTAssertEqual(PaneMetrics.featuresSize.width, PaneMetrics.formWidth)
 
         // With file search the first launch has three steps.
         let welcome = presenter.makeWelcome(keyName: KeyNames.usANSI)

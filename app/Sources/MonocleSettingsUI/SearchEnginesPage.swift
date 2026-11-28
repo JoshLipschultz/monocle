@@ -100,6 +100,8 @@ final class SearchEnginesPageModel {
     }
 
     /// Up and down arrows in the table.
+    static func switchesTitle(_ engine: String) -> String { "Settings for \(engine)" }
+
     func moveSelection(by step: Int) { selection = movedSelection(selection, by: step, in: engines.map(\.id)) }
 
     func setEnabled(_ on: Bool, for id: String) { run { $0.setEnabled(on, for: id) } }
@@ -337,7 +339,8 @@ struct SearchEnginesPageView: View {
                                                                      set: { model.setShowsSuggestions($0, for: engine.id) }))
             }
         } header: {
-            Text(engine.name)
+            // Named as the selected engine's: the bare name read as one more global section.
+            Text(SearchEnginesPageModel.switchesTitle(engine.name))
         } footer: {
             FooterText(SearchEnginesPageModel.switchesFooter(engine.name, offersSuggestions: engine.offersSuggestions))
         }

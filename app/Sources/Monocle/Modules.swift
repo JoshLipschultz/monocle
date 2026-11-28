@@ -20,11 +20,10 @@ import MonocleSelection
 /// action providers with equal priority list their actions in this order.
 /// A module that is still a stub registers nothing.
 ///
-/// Instant Send (SPEC 20) is in two parts. `InstantSendModule` comes first so that, while a
-/// subject is live, its Return on an app or folder row (open the subject with the app, move or
-/// copy it into the folder) replaces the row's own Open; with no subject it offers nothing.
-/// `InstantSendTargetsModule` comes after MonocleActions and MonocleAI so their actions lead the
-/// subject's action list.
+/// Instant Send (SPEC 20) is in two parts. `InstantSendModule` makes the shared state and the send
+/// hook (Return on a row while a subject is live sends the subject there; the hook is outside the
+/// kinds' actions, so its place here does not matter). `InstantSendTargetsModule` comes after
+/// MonocleActions and MonocleAI so their actions lead the subject's own action list (Tab).
 @MainActor let allModules: [any MonocleModule.Type] = [
     InstantSendModule.self,
     AppsModule.self,

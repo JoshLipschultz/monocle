@@ -10,20 +10,24 @@ public struct RowModel: Equatable {
     /// The secondary text (SPEC 19), drawn dimmed, trailing and right-aligned: a file's parent
     /// folder name, an answer's expression, an engine's "Search …". Empty for most rows.
     public var subtitle: String
-    /// "⌘1" ... "⌘9" for the first nine visible rows; "Tab ⇥" (`RowLayout.scopeHintText`) on a
-    /// row that Tab takes into a search scope. Drawn only when the theme shows shortcuts
-    /// (`Theme.List.showsShortcuts`, off by default); the chords work either way.
+    /// "⌘1" ... "⌘9" for the first nine visible rows: drawn only when the theme shows shortcuts
+    /// (`Theme.List.showsShortcuts`, off by default; the chords work either way). "Tab ⇥"
+    /// (`RowLayout.scopeHintText`) on a row that Tab takes into a search scope and "↩" on a
+    /// scope's submit row are always drawn (SPEC 16: that is how the mode is found).
     public var hint: String
     public var icon: CGImage?
     public var iconIsTemplate: Bool
     /// The icon is a search engine's tile (`ItemIcon.tile`): a hairline is drawn round it, in the
     /// selection's or the background's terms, so its edge holds on a fill of its own colour.
     public var iconIsTile: Bool
-    /// The row can be browsed into (a folder): a chevron at its right end.
+    /// The row can be browsed into (a folder, an action that opens a further list): a chevron at its right end.
     public var browsable: Bool
+    /// A one-line notice ("“Report.pdf” could not be moved to the Trash"), not something to run:
+    /// never drawn as the selection, with its warning glyph in the theme's warning colour.
+    public var isNotice: Bool
 
     public init(key: String, title: String, subtitle: String, hint: String, icon: CGImage?, iconIsTemplate: Bool = false,
-                iconIsTile: Bool = false, browsable: Bool = false) {
+                iconIsTile: Bool = false, browsable: Bool = false, isNotice: Bool = false) {
         self.key = key
         self.title = title
         self.subtitle = subtitle
@@ -32,11 +36,18 @@ public struct RowModel: Equatable {
         self.iconIsTemplate = iconIsTemplate
         self.iconIsTile = iconIsTile
         self.browsable = browsable
+        self.isNotice = isNotice
+    }
+
+    /// Hints drawn whatever the theme says: they tell how to enter or run a search scope.
+    static func isScopeHint(_ hint: String) -> Bool {
+        hint == RowLayout.scopeHintText || hint == RowLayout.returnHintText
     }
 
     public static func == (a: RowModel, b: RowModel) -> Bool {
         a.key == b.key && a.icon === b.icon && a.hint == b.hint && a.title == b.title && a.subtitle == b.subtitle
             && a.iconIsTemplate == b.iconIsTemplate && a.iconIsTile == b.iconIsTile && a.browsable == b.browsable
+            && a.isNotice == b.isNotice
     }
 }
 
@@ -162,7 +173,9 @@ final class RowLayer: CALayer {
     func setSelected(_ on: Bool) {
         isSelectedRow = on
         cornerRadius = rowLayout?.cornerRadius ?? 0
-        backgroundColor = on ? rowStyle?.selectedRow : nil
+        // A notice is the only row of its list and always "selected"; it is not drawn so, as
+        // nothing on it runs (it would read as a button Return presses).
+        backgroundColor = on && !(model?.isNotice ?? false) ? rowStyle?.selectedRow : nil
         setNeedsDisplay()
     }
 
@@ -177,7 +190,7 @@ final class RowLayer: CALayer {
     override func draw(in ctx: CGContext) {
         drawCount += 1
         guard let model, let style = rowStyle, let layout = rowLayout else { return }
-        let sel = isSelectedRow
+        let sel = isSelectedRow && !model.isNotice
         let iconRect = up(layout.icon)
         if let icon = model.icon {
             ctx.interpolationQuality = .high
@@ -186,7 +199,7 @@ final class RowLayer: CALayer {
                 // outweigh an application icon (R6, DESIGN 2.3).
                 ctx.saveGState()
                 ctx.clip(to: iconRect, mask: icon)
-                ctx.setFillColor(sel ? style.title.selectedColor : style.subtitle.color)
+                ctx.setFillColor(model.isNotice ? style.warning : sel ? style.title.selectedColor : style.subtitle.color)
                 ctx.fill(iconRect)
                 ctx.restoreGState()
             } else {
@@ -194,7 +207,8 @@ final class RowLayer: CALayer {
                 if model.iconIsTile {
                     let tile = TileDrawing.rowTileRect(in: iconRect)
                     TileDrawing.drawEdge(in: tile.rect, radius: tile.radius,
-                                         color: TileDrawing.edgeColor(selected: sel, dark: style.theme.isDark), ctx: ctx)
+                                         color: TileDrawing.edgeColor(selected: sel, dark: style.theme.isDark),
+                                         width: sel ? TileDrawing.selectedEdgeWidth : TileDrawing.edgeWidth, ctx: ctx)
                 }
             }
         } else if let placeholder = style.iconPlaceholder {
@@ -209,7 +223,7 @@ final class RowLayer: CALayer {
                          color: sel ? style.title.selectedColor : style.subtitle.color, scale: contentsScale, in: ctx)
             right -= chevron.size.width + RowLayout.chevronGap
         }
-        if style.theme.list.showsShortcuts, !model.hint.isEmpty {
+        if !model.hint.isEmpty, style.theme.list.showsShortcuts || RowModel.isScopeHint(model.hint) {
             let hint = TextLine(model.hint, font: style.shortcut.font, color: sel ? style.shortcut.selectedColor : style.shortcut.color)
             hint.draw(x: right - hint.width, baseline: y - layout.hintBaseline, in: ctx)
             right -= hint.width + RowLayout.textToHintGap

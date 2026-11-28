@@ -50,8 +50,8 @@ final class DestinationRows: Provider {
     }
 }
 
-/// The two routes to a destination, in a registry built as the app builds it: Instant Send's
-/// first part ahead of the owners, its second part after them.
+/// The two routes to a destination, in a registry built as the app builds it: the send hook
+/// (`SubjectTargets`) for result rows, and the subject's own list after the owners' actions.
 @MainActor
 final class InstantSendTargetsTests: XCTestCase {
     private var storage: StorageRoot!
@@ -91,11 +91,16 @@ final class InstantSendTargetsTests: XCTestCase {
 
     private func defaultAction(_ item: Item) -> Action? { registrar.actions.defaultAction(for: item, query: "", host: host) }
     private func list(_ item: Item) -> [Action] { registrar.actions.actions(for: item, query: "", host: host) }
+    /// What the launcher runs on Return while `live` is its subject: the send hook's answer.
+    private func send(to item: Item, subject: LauncherSubject? = nil) -> Action? {
+        guard let subject = subject ?? live else { return nil }
+        return registrar.actions.sendAction(subject: subject.item, to: ActionContext(item: item, query: "", host: host))
+    }
     private func run(_ action: Action?, on item: Item) -> ActionOutcome? {
         action?.perform(ActionContext(item: item, query: "", host: host))
     }
 
-    // MARK: Return on a result row
+    // MARK: Return on a result row (the send hook)
 
     func testWithNoSubjectAnAppRowOpensAsAlways() {
         let app = DestinationRows.app(Fixture.viewer)
@@ -107,28 +112,28 @@ final class InstantSendTargetsTests: XCTestCase {
     func testReturnOnAnAppOpensTheSubjectWithIt() {
         pickUp([Fixture.report])
         let app = DestinationRows.app(Fixture.viewer)
-        let action = defaultAction(app)
-        XCTAssertEqual(action?.id, .open)
+        let action = send(to: app)
         XCTAssertEqual(action?.title, "Open \u{201C}Report.pdf\u{201D} with Sample Viewer")
+        XCTAssertEqual(action?.countsAsPick, true, "sending to Preview after typing \"pre\" teaches \"pre\", as opening it would")
         XCTAssertEqual(run(action, on: app), .dismiss)
         XCTAssertEqual(host.effects, [.openWith(Fixture.report, application: Fixture.viewer)])
-        // The owner's other actions stay in the row's list.
-        XCTAssertEqual(list(app).map(\.title), ["Open \u{201C}Report.pdf\u{201D} with Sample Viewer", "Show in Finder"])
+        // The hook is separate from the row's own actions: its Open and list are untouched.
+        XCTAssertEqual(defaultAction(app)?.title, "Open")
+        XCTAssertEqual(list(app).map(\.title), ["Open", "Show in Finder"])
     }
 
-    func testOnceTheLauncherDropsTheSubjectReturnOpensTheRowAgain() {
-        pickUp([Fixture.report])
+    func testOnceTheLauncherDropsTheSubjectNothingIsSent() {
+        let subject = pickUp([Fixture.report])
         live = nil                                    // Escape: the launcher dropped it
         let app = DestinationRows.app(Fixture.viewer)
+        XCTAssertNil(send(to: app, subject: subject), "nothing of the dropped subject is sent")
         XCTAssertEqual(defaultAction(app)?.title, "Open")
-        _ = run(defaultAction(app), on: app)
-        XCTAssertEqual(host.effects, [.open(Fixture.viewer)], "nothing of the dropped subject is opened")
     }
 
     func testReturnOnClaudeHandsTheFilesToCowork() throws {
         pickUp([Fixture.report, Fixture.photos])
         let claude = DestinationRows.app(Fixture.claude)
-        let action = try XCTUnwrap(defaultAction(claude))
+        let action = try XCTUnwrap(send(to: claude))
         XCTAssertEqual(action.title, "Send to Claude")
         XCTAssertEqual(run(action, on: claude), .dismiss)
         XCTAssertEqual(host.effects,
@@ -138,26 +143,51 @@ final class InstantSendTargetsTests: XCTestCase {
     func testReturnOnClaudeAsksAboutSelectedText() throws {
         pickUp(text: "what is a monocle")
         let claude = DestinationRows.app(Fixture.claude)
-        let action = try XCTUnwrap(defaultAction(claude))
+        let action = try XCTUnwrap(send(to: claude))
         XCTAssertEqual(action.title, "Ask Claude")
         _ = run(action, on: claude)
         XCTAssertEqual(host.effects, [.openURL(URL(string: "claude://claude.ai/new?q=what%20is%20a%20monocle")!)])
     }
 
-    func testTextIsNotOpenedWithAnOrdinaryApp() {
+    /// The AI module's Claude rows ("New Claude Chat") are Claude too; Gemini's are not targets.
+    func testAClaudeRowOfTheAIModuleGetsTheSubject() throws {
+        pickUp(text: "what is a monocle")
+        let row = Item(id: ItemID(provider: "ai", key: "handoff.claude.newchat"), kind: "ai.command", title: "New Claude Chat")
+        _ = run(try XCTUnwrap(send(to: row)), on: row)
+        XCTAssertEqual(host.effects, [.openURL(URL(string: "claude://claude.ai/new?q=what%20is%20a%20monocle")!)])
+        XCTAssertNil(send(to: Item(id: ItemID(provider: "ai", key: "handoff.gemini.newchat"), kind: "ai.command", title: "New Gemini Chat")))
+    }
+
+    /// "w" ↩ with selected text searches Wikipedia for it (SPEC 20).
+    func testSelectedTextSentToAnEngineRowSearchesIt() throws {
+        pickUp(text: "monocle history")
+        let engineRow = Item(id: ItemID(provider: "webSearch", key: "engine:wikipedia"), kind: .webSearch, title: "Wikipedia",
+                             subtitle: "Search Wikipedia", scopeEntry: ScopeEntry(provider: "webSearch", keyword: "w"))
+        let action = try XCTUnwrap(send(to: engineRow))
+        XCTAssertEqual(action.title, "Search Wikipedia for the text")
+        XCTAssertEqual(run(action, on: engineRow), .dismiss)
+        XCTAssertEqual(host.effects, [.openURL(URL(string: "https://en.wikipedia.org/w/index.php?search=monocle%20history")!)])
+        // Files are not searched for; an engine the table does not have is no target.
+        pickUp([Fixture.report])
+        XCTAssertNil(send(to: engineRow))
+        pickUp(text: "x")
+        XCTAssertNil(send(to: Item(id: ItemID(provider: "webSearch", key: "engine:ebay"), kind: .webSearch, title: "eBay",
+                                   scopeEntry: ScopeEntry(provider: "webSearch", keyword: "ebay"))))
+    }
+
+    func testTextIsNotSentToAnOrdinaryApp() {
         pickUp(text: "hello")
-        let app = DestinationRows.app(Fixture.viewer)
-        XCTAssertEqual(defaultAction(app)?.title, "Open")
+        XCTAssertNil(send(to: DestinationRows.app(Fixture.viewer)))
     }
 
     func testReturnOnAFolderMovesOrCopiesAfterAConfirmation() throws {
         pickUp([Fixture.report])
         let folder = DestinationRows.folder(Fixture.projects)
-        let action = try XCTUnwrap(defaultAction(folder))
+        let action = try XCTUnwrap(send(to: folder))
         XCTAssertEqual(action.title, "Move or Copy \u{201C}Report.pdf\u{201D} Here")
         guard case .showActions(let title, let choices)? = run(action, on: folder) else { return XCTFail("a choice first") }
         XCTAssertEqual(title, "\u{201C}Report.pdf\u{201D} to \u{201C}Projects\u{201D}")
-        XCTAssertEqual(choices.map(\.title), ["Move Here", "Copy Here"])
+        XCTAssertEqual(choices.map(\.title), ["Move to \u{201C}Projects\u{201D}", "Copy to \u{201C}Projects\u{201D}"])
         XCTAssertTrue(choices.allSatisfy(\.needsConfirmation), "nothing moves without the alert")
         XCTAssertEqual(choices[0].confirmationMessage, "Move \u{201C}Report.pdf\u{201D} to \u{201C}Projects\u{201D}?")
         XCTAssertEqual(choices[0].confirmationDetail, "It will no longer be in \u{201C}Desk\u{201D}.")
@@ -173,19 +203,20 @@ final class InstantSendTargetsTests: XCTestCase {
         pickUp([Fixture.report])
         transfer.problem = "\u{201C}Projects\u{201D} already has an item named \u{201C}Report.pdf\u{201D}"
         let folder = DestinationRows.folder(Fixture.projects)
-        guard case .showActions(_, let choices)? = run(defaultAction(folder), on: folder) else { return XCTFail() }
+        guard case .showActions(_, let choices)? = run(send(to: folder), on: folder) else { return XCTFail() }
         XCTAssertEqual(run(choices[0], on: folder), .failed("\u{201C}Projects\u{201D} already has an item named \u{201C}Report.pdf\u{201D}"))
         XCTAssertTrue(transfer.moves.isEmpty)
     }
 
     func testAFolderCannotGoIntoItself() {
         pickUp([Fixture.projects])
-        XCTAssertEqual(defaultAction(DestinationRows.folder(Fixture.invoices))?.title, "Open")
-        XCTAssertEqual(defaultAction(DestinationRows.folder(Fixture.projects))?.title, "Open")
+        XCTAssertNil(send(to: DestinationRows.folder(Fixture.invoices)))
+        XCTAssertNil(send(to: DestinationRows.folder(Fixture.projects)))
     }
 
     func testTheSubjectsOwnRowIsNotADestination() throws {
         let subject = pickUp([Fixture.projects])
+        XCTAssertNil(send(to: subject.item))
         // A folder subject has kind .folder; its Open is the owner's, never "move into itself".
         XCTAssertEqual(defaultAction(subject.item)?.title, "Open")
     }
@@ -220,7 +251,7 @@ final class InstantSendTargetsTests: XCTestCase {
         let folder = try XCTUnwrap(hits.first.map { actions[$0.id] })
         XCTAssertEqual(folder.title, "Projects")
         guard case .showActions(_, let choices)? = run(folder, on: subject.item) else { return XCTFail() }
-        XCTAssertEqual(choices.map(\.title), ["Move Here", "Copy Here"])
+        XCTAssertEqual(choices.map(\.title), ["Move to \u{201C}Projects\u{201D}", "Copy to \u{201C}Projects\u{201D}"])
     }
 
     func testSeveralItemsHaveTheirOwnActions() throws {

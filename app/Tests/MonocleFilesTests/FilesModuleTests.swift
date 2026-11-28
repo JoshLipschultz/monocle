@@ -194,12 +194,12 @@ final class FilesModuleTests: XCTestCase {
 
     // MARK: Wording
 
-    func testSubtitlesAbbreviateTheHomeFolder() {
-        let homes = ["/var/home", "/private/var/home"]
-        XCTAssertEqual(FilesText.abbreviate("/private/var/home/Documents/Plans", homes: homes), "~/Documents/Plans")
-        XCTAssertEqual(FilesText.abbreviate("/var/home", homes: homes), "~")
-        XCTAssertEqual(FilesText.abbreviate("/var/homestead/x", homes: homes), "/var/homestead/x")
-        XCTAssertEqual(FilesText.abbreviate("/Volumes/Work", homes: homes), "/Volumes/Work")
+    /// A row's subtitle is the name of its folder, never a path (SPEC 19).
+    func testSubtitlesAreTheParentFolderName() {
+        XCTAssertEqual(FilesText.parentName("/private/var/home/Documents/Plans"), "Plans")
+        XCTAssertEqual(FilesText.parentName("/var/home/"), "home")
+        XCTAssertEqual(FilesText.parentName("/"), "/")
+        XCTAssertEqual(FilesText.parentName("/Volumes/Work"), "Work")
     }
 
     /// Switching on before the provider was started (the first-run step can come that early)

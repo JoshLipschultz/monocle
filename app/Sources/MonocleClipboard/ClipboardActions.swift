@@ -107,7 +107,7 @@ final class ClipboardActions: ActionProvider {
         })
 
         if files.count == 1, let path = files.first {
-            list.append(Action(id: Self.copyPathID, title: "Copy Path", subtitle: path, icon: .symbol("doc.on.doc"),
+            list.append(Action(id: Self.copyPathID, title: "Copy Path", subtitle: path, icon: .symbol("link"),
                                countsAsPick: copyCountsAsPick) { ctx in
                 ctx.host.copyToPasteboard(path)
                 store.didWriteToPasteboard()

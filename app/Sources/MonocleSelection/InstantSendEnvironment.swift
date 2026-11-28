@@ -7,9 +7,10 @@ import SelectionKit
 /// `InstantSendModule.register(in:)`; tests pass a recording fake.
 @MainActor
 public protocol FileTransferring: AnyObject, Sendable {
-    /// Why the files cannot go into `folder` (a name already taken there, a folder into itself),
-    /// in a sentence for the panel; nil when they can. Asked before anything is moved, so a move
-    /// either starts for every file or for none.
+    /// Why the files cannot go into `folder` (a file or the folder gone, a name already taken
+    /// there), in a sentence for the panel; nil when they can. Asked before anything is moved, so
+    /// a move either starts for every file or for none. A folder into itself or the folder the
+    /// items are already in is never offered (`SendTargets.canReceive`, `allAlreadyIn`).
     func problem(moving files: [SubjectFile], into folder: URL) -> String?
     /// Moves or copies the files into the folder. May finish later (a copy to another disk);
     /// failures from then on are logged.

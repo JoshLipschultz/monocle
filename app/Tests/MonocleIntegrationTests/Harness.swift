@@ -212,7 +212,7 @@ final class AppHarness {
         providerHost = RecordingProviderHost(storage: storage, clock: clock)
 
         // Applications: the real provider and its actions, over made-up records (no folder is listed).
-        apps = AppsProvider(folders: [], allowList: [], watchFolders: false, home: "/Fixtures/Home")
+        apps = AppsProvider(folders: [], allowList: [], watchFolders: false)
 
         for name in AppHarness.moduleOrder where only?.contains(name) ?? true {
             switch name {

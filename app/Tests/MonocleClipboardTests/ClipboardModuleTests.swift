@@ -302,8 +302,6 @@ final class ClipboardModuleTests: XCTestCase {
         XCTAssertEqual(age(3 * 86_400), "3 days ago")
         XCTAssertEqual(age(90 * 86_400), "3 months ago")
         XCTAssertEqual(age(800 * 86_400), "2 years ago")
-        XCTAssertEqual(ClipboardText.abbreviated("/Users/someone/Library/X", home: "/Users/someone"), "~/Library/X")
-        XCTAssertEqual(ClipboardText.abbreviated("/tmp/elsewhere", home: "/Users/someone"), "/tmp/elsewhere")
     }
 
     func testTextAfterTheKeywordFilters() throws {
@@ -589,7 +587,10 @@ final class ClipboardModuleTests: XCTestCase {
                 XCTAssertFalse(action.subtitle.isEmpty, action.title)
                 XCTAssertFalse(action.subtitle.hasSuffix("."), action.title)
                 XCTAssertNotEqual(action.title, "Copy to Clipboard")
-                if action.title.hasPrefix("Copy") { XCTAssertEqual(action.icon, .symbol("doc.on.doc")) }
+                // Copy Path has its own symbol, so it does not look like Copy beside it (wave 4 review).
+                if action.title.hasPrefix("Copy") {
+                    XCTAssertEqual(action.icon, .symbol(action.title == "Copy Path" ? "link" : "doc.on.doc"), action.title)
+                }
             }
         }
         XCTAssertEqual(f.actions(for: try f.row("some text")).map(\.title), ["Copy Text", "Pin", "Delete from Clipboard History"])

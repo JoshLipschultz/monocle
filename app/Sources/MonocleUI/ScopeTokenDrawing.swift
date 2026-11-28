@@ -28,16 +28,19 @@ public enum TileDrawing {
     public static func monogram(_ tile: MonogramTile) -> String { String(tile.monogram.prefix(2)) }
 
     /// The hairline round a tile, so its edge holds on a fill of nearly its own colour (eBay's
-    /// blue on the accent selection) or on a panel as dark as it (GitHub, MDN): white at 35 %
-    /// on a selected row or a dark background, black at 10 % on a light one.
+    /// blue on the accent selection) or on a panel as dark as it (GitHub, MDN): black at 10 % on a
+    /// light background, white at 35 % on a dark one, and on a selected row a firmer white line
+    /// (60 %, 1 pt): at 0.5 pt and 35 % a blue tile on the blue selection read as a hole.
     public static func edgeColor(selected: Bool, dark: Bool) -> CGColor {
-        selected || dark ? CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.35) : CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.1)
+        if selected { return CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.6) }
+        return dark ? CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.35) : CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.1)
     }
     public static let edgeWidth: CGFloat = 0.5
+    /// The hairline's width on a selected row.
+    public static let selectedEdgeWidth: CGFloat = 1
 
     /// Strokes the hairline just inside a tile drawn in `rect` (y-up context, points).
-    public static func drawEdge(in rect: CGRect, radius: CGFloat, color: CGColor, ctx: CGContext) {
-        let w = edgeWidth
+    public static func drawEdge(in rect: CGRect, radius: CGFloat, color: CGColor, width w: CGFloat = edgeWidth, ctx: CGContext) {
         ctx.saveGState()
         ctx.addPath(continuousRoundedPath(rect.insetBy(dx: w / 2, dy: w / 2), radius: max(0, radius - w / 2)))
         ctx.setStrokeColor(color)

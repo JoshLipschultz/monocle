@@ -72,7 +72,7 @@ final class SettingsTabViewController: NSTabViewController {
         var controller: NSViewController
     }
 
-    static let generalID = "general", indexID = "index", commandsID = "commands", aboutID = "about"
+    static let generalID = "general", indexID = "index", commandsID = "commands"
 
     private(set) var tabs: [Tab] = []
     /// Told the tab the user moved to.
@@ -196,7 +196,8 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
                                      files: files, icon: icon)
     }
 
-    /// The tabs for what is registered right now: General, Features, File Search, About.
+    /// The tabs for what is registered right now: General, Features, File Search. About is a
+    /// window of its own (`showAbout`), as on every Mac app, not a tab of Settings.
     func makeTabs(version: String, icon: NSImage?, keyName: @escaping (Int) -> String) -> [SettingsTabViewController.Tab] {
         let general = GeneralPaneViewController(services: generalServices(keyName: keyName, showsWelcome: false))
         let index = IndexPaneViewController(services: .init(
@@ -226,8 +227,6 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
         if hasIndex {
             tabs.append(.init(id: SettingsTabViewController.indexID, symbol: "doc.text.magnifyingglass", controller: index))
         }
-        tabs.append(.init(id: SettingsTabViewController.aboutID, symbol: "info.circle",
-                          controller: AboutPaneViewController(version: version, icon: icon, findsFiles: hasIndex)))
         return tabs
     }
 
@@ -278,7 +277,33 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
 
     func showIndexAndKeywords(page: IndexKeywordsPage?) { indexKeywords.show(page: page) }
 
-    func showAbout() { show(tab: SettingsTabViewController.aboutID) }
+    /// The status menu's About Monocle: a small window of its own (not resizable, not a tab), with
+    /// the icon, the version, what this build does and the copyright line.
+    func showAbout() {
+        let window = aboutWindow ?? makeAboutWindow()
+        let controller = AboutPaneViewController(version: SettingsWindowPresenter.appVersion,
+                                                 icon: NSApp.applicationIconImage, findsFiles: hasIndex)
+        window.contentViewController = controller
+        let size = controller.view.fittingSize
+        if size.width > 0, size.height > 0 { window.setContentSize(size) }
+        if !window.isVisible { window.center() }
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private var aboutWindow: SettingsWindow?
+
+    private func makeAboutWindow() -> SettingsWindow {
+        let window = SettingsWindow(contentRect: NSRect(x: 0, y: 0, width: PaneMetrics.aboutWidth, height: 300),
+                                    styleMask: [.titled, .closable], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.title = AboutPaneViewController.windowTitle
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.delegate = self
+        aboutWindow = window
+        return window
+    }
 
     /// The first launch (SPEC 17, DESIGN 6.5): a window of its own, 520 pt wide, with the
     /// shortcut, the folders file search reads (when a module provides it) and the theme. Done
@@ -356,10 +381,7 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
                                                                       keyName: KeyNames.currentLayout))
             // The tab asked for, else the one shown last.
             if let tab = tab ?? WindowPlacement.loadTab(from: registrar.storage) { controller.select(tab: tab) }
-            // About is not a place to come back to: the status menu's About Monocle opens it.
-            controller.onTabChange = { [weak self] id in
-                if id != SettingsTabViewController.aboutID { self?.savePlacement(tab: id) }
-            }
+            controller.onTabChange = { [weak self] id in self?.savePlacement(tab: id) }
             let window = self.window ?? makeWindow()
             window.contentViewController = controller
             tabController = controller
@@ -393,8 +415,8 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
 
     private func savePlacement(tab: String? = nil) {
         guard let window, window.isVisible else { return }
-        let shown = tabController?.selectedTabID == SettingsTabViewController.aboutID ? nil : tabController?.selectedTabID
-        WindowPlacement.save(topLeft: CGPoint(x: window.frame.minX, y: window.frame.maxY), tab: tab ?? shown, to: registrar.storage)
+        WindowPlacement.save(topLeft: CGPoint(x: window.frame.minX, y: window.frame.maxY), tab: tab ?? tabController?.selectedTabID,
+                             to: registrar.storage)
     }
 
     // MARK: NSWindowDelegate
@@ -414,6 +436,13 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
         if let closing = notification.object as? NSWindow, closing === welcomeWindow {
             welcomeController?.deactivate()
             welcomeController = nil
+            closing.contentViewController = nil
+            if !NSApp.windows.contains(where: { $0 !== closing && $0.isVisible && $0.canBecomeKey && !($0 is NSPanel) }) {
+                NSApp.deactivate()
+            }
+            return
+        }
+        if let closing = notification.object as? NSWindow, closing === aboutWindow {
             closing.contentViewController = nil
             if !NSApp.windows.contains(where: { $0 !== closing && $0.isVisible && $0.canBecomeKey && !($0 is NSPanel) }) {
                 NSApp.deactivate()

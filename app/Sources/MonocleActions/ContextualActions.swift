@@ -12,10 +12,11 @@ import ActionsKit
 /// - **Confirmation.** Move to Trash and Force Quit ask first, with the kit's question, its
 ///   second line (what will be lost) and its button name. Force Quit asks in the system's own
 ///   words (`forceQuitQuestion`), the same as MonocleRunningApps asks of a running-app row.
-/// - **Wording.** Three things are the app's, not the kit's: Copy Path has the Copy symbol (the
-///   kit's is the system's Paste glyph), an application's information window is called Get Info
-///   as in Finder (the kit says Show Info for apps), and every copy action closes the launcher,
-///   as copying does everywhere else in the app (the panel closing is the acknowledgement).
+/// - **Wording.** Three things are the app's, not the kit's: Copy Path has a symbol of its own,
+///   "link" (the kit's is the system's Paste glyph, and Copy's sits next to it), an
+///   application's information window is called Get Info as in Finder (the kit says Show Info
+///   for apps), and every copy action closes the launcher, as copying does everywhere else in
+///   the app (the panel closing is the acknowledgement).
 /// - **Ids.** The kit's ids are kept, except `open` and `reveal`, which become Core's
 ///   `ActionID.open` and `.showInFinder`: the ids MonocleApps uses, so for an app the registry
 ///   keeps MonocleApps' two rows and drops these.
@@ -95,7 +96,8 @@ public final class ContextualActions: ActionProvider {
             // Force Quit is the one act here that cannot be taken back (Move to Trash has Put Back).
             losesData: isForceQuit,
             // Browsing is navigation, not a choice of this folder over the others.
-            countsAsPick: action.id != StandardActions.browseIntoID
+            countsAsPick: action.id != StandardActions.browseIntoID,
+            opensList: action.id == StandardActions.openWithID || action.id == StandardActions.browseIntoID
         ) { [self] context in
             run(action, kind: kind, url: url, context: context)
         }
@@ -134,11 +136,12 @@ public final class ContextualActions: ActionProvider {
     }
 
     /// The row's symbol: the kit's, except Copy Path, whose kit symbol ("doc.on.clipboard") is
-    /// the glyph the system uses for Paste (every copy row in the app shows "doc.on.doc"), and
+    /// the glyph the system uses for Paste; "link" keeps it apart from Copy ("doc.on.doc"), the
+    /// row next to it; and
     /// Open With…, whose kit symbol ("square.and.arrow.up.on.square") reads as Share.
     static func symbolName(for action: ActionsKit.Action) -> String {
         switch action.id {
-        case StandardActions.copyPathID: return "doc.on.doc"
+        case StandardActions.copyPathID: return "link"
         case StandardActions.openWithID: return "app.badge.checkmark"
         default: return action.symbolName
         }

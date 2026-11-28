@@ -184,7 +184,7 @@ final class ActionsModuleTests: XCTestCase {
         XCTAssertEqual(stopped.map(\.subtitle).prefix(2), ["from MonocleApps", "from MonocleApps"], "the owner's rows are kept")
         XCTAssertEqual(stopped.filter(\.isDefault).map(\.id), [.open])
         XCTAssertEqual(stopped.first { $0.id == "getInfo" }?.title, "Get Info", "Finder's name for it, for apps as for files")
-        XCTAssertEqual(stopped.first { $0.id == "copyPath" }?.icon, .symbol("doc.on.doc"), "the Copy symbol, not the Paste one")
+        XCTAssertEqual(stopped.first { $0.id == "copyPath" }?.icon, .symbol("link"), "its own symbol, not the Paste one nor Copy's")
 
         host.runningApplications = [url(app)]
         XCTAssertEqual(ids(registry.actions(for: context(app))),

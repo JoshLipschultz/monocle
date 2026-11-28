@@ -9,21 +9,6 @@ import SelectionKit
 private let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 private let snapshotDirectory = packageRoot.appendingPathComponent("build/snapshots")
 
-/// Stands in for the rows workstream's subject header in these renders: the live subject as a
-/// result row for the text "report", so Tab on it opens its action list through the launcher's
-/// own code.
-@MainActor
-final class SubjectRow: Provider {
-    let id: ProviderID = "subjectRow"
-    let session: InstantSendSession
-    init(session: InstantSendSession) { self.session = session }
-    func query(_ query: Query, into results: inout [Candidate]) {
-        guard query.text.lowercased() == "report", let s = session.liveSubject() else { return }
-        results.append(Candidate(item: s.item, score: 500))
-    }
-    func item(for id: ItemID) -> Item? { session.liveSubject().flatMap { $0.item.id == id ? $0.item : nil } }
-}
-
 /// Instant Send through the real `LauncherController`: the hold presents the subject, typing and
 /// Return send it, the explainer row is a row like any other. Off-screen renders only.
 @MainActor
@@ -36,7 +21,8 @@ final class InstantSendLauncherTests: XCTestCase {
     private let host = RecordingActionHost()
     private let transfer = RecordingTransfer()
 
-    private func build(theme: Theme, finder: SelectionReadResult = .files([Fixture.report])) throws {
+    private func build(theme: Theme, finder: SelectionReadResult = .files([Fixture.report]),
+                       frontmost: SourceApp = Fixture.finder) throws {
         storage = TemporaryStorage.make()
         registrar = ModuleRegistrar(storage: storage, settings: SettingsStore(storage: storage))
         let environment = makeEnvironment(transfer: transfer, folders: FixedFolders([Fixture.desk, Fixture.projects, Fixture.invoices]))
@@ -45,7 +31,6 @@ final class InstantSendLauncherTests: XCTestCase {
         registrar.add(provider: DestinationRows([DestinationRows.app(Fixture.viewer), DestinationRows.app(Fixture.reader),
                                                  DestinationRows.app(Fixture.claude), DestinationRows.folder(Fixture.projects),
                                                  DestinationRows.folder(Fixture.invoices)]))
-        registrar.add(provider: SubjectRow(session: send.session))
         registrar.add(actions: OwnerActions(), for: [.app, .file, .folder])
         InstantSendTargetsModule.register(in: registrar)
         host.applicationsToOpen = [Fixture.viewer, Fixture.reader]
@@ -55,7 +40,7 @@ final class InstantSendLauncherTests: XCTestCase {
                                       actions: registrar.actions, icons: icons, actionHost: host,
                                       clock: FixedClock(date: Date(timeIntervalSince1970: 1_800_000_000)), settleDelay: 0)
         // The rig's controller shares the registrar's session and notices, as the app's does.
-        rig = HoldRig(finder: FakeSource(finder), environment: environment, sharing: send)
+        rig = HoldRig(frontmost: frontmost, finder: FakeSource(finder), environment: environment, sharing: send)
         rig.panel.launcher = launcher
         send.session.liveSubject = { [unowned self] in self.launcher.subject }
     }
@@ -95,10 +80,32 @@ final class InstantSendLauncherTests: XCTestCase {
         let subject = try XCTUnwrap(launcher.subject)
         XCTAssertEqual(subject.title, "Report.pdf")
 
+        await warm()
         launcher.type("sam")
         XCTAssertEqual(launcher.selectedItem?.title, "Sample Viewer")
+        try snapshot("instant-send-target-system-light.png")
         launcher.handle(.returnKey)
         XCTAssertEqual(host.effects, [.openWith(Fixture.report, application: Fixture.viewer)])
+    }
+
+    /// Selected text has no destination among apps: Return says so, sends nothing, and Escape
+    /// goes back to the rows with the subject still there.
+    func testReturnOnARowTheSubjectCannotGoToSaysSo() async throws {
+        try build(theme: try theme("System Dark"), frontmost: Fixture.editor)
+        rig.readsText = true
+        await rig.hold()
+        await warm([.symbol("exclamationmark.triangle"), .symbol("text.quote")])
+        XCTAssertEqual(launcher.subject?.item.kind, .text)
+        launcher.type("sam")
+        launcher.handle(.returnKey)
+        XCTAssertTrue(host.effects.isEmpty)
+        XCTAssertEqual(launcher.mode, .actions)
+        XCTAssertEqual(launcher.shownActions.first?.title,
+                       "\u{201C}\(launcher.subject?.title ?? "")\u{201D} can\u{2019}t be sent to \u{201C}Sample Viewer\u{201D}")
+        try snapshot("instant-send-cannot-send-system-dark.png")
+        launcher.handle(.escape)
+        XCTAssertEqual(launcher.mode, .results)
+        XCTAssertNotNil(launcher.subject)
     }
 
     func testTypingAFolderAndReturnAsksBeforeMoving() async throws {
@@ -126,8 +133,8 @@ final class InstantSendLauncherTests: XCTestCase {
             try build(theme: theme)
             await rig.hold()
             await warm()
-            launcher.type("report")
-            XCTAssertEqual(launcher.selectedItem?.id, launcher.subject?.item.id)
+            // Tab lists the subject's own actions at once, whatever row is selected (SPEC 20).
+            try snapshot("instant-send-subject-\(theme.name.lowercased().replacingOccurrences(of: " ", with: "-")).png")
             launcher.handle(.tab)
             XCTAssertEqual(launcher.mode, .actions)
             XCTAssertEqual(launcher.shownActions.map(\.title), ["Open", "Show in Finder", "Sample Viewer", "Page Reader",

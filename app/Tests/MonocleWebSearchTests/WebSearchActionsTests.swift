@@ -31,7 +31,7 @@ final class WebSearchActionsTests: XCTestCase {
         let row = try XCTUnwrap(f.own("g c++ tips").first).item
         let copy = try XCTUnwrap(f.actions(for: row, query: "g c++ tips").first { $0.title == "Copy Link" })
         XCTAssertEqual(copy.subtitle, "https://www.google.com/search?q=c%2B%2B+tips")
-        XCTAssertEqual(copy.icon, .symbol("doc.on.doc"))
+        XCTAssertEqual(copy.icon, .symbol("link"), "every Copy Link row shows the link symbol")
         XCTAssertEqual(f.run(copy, on: row, query: "g c++ tips"), .dismiss, "the panel closing is the acknowledgement")
         XCTAssertEqual(f.actionHost.effects, [.copy("https://www.google.com/search?q=c%2B%2B+tips")])
     }

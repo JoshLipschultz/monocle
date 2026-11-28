@@ -16,10 +16,9 @@ public final class InstantSend {
     }
 }
 
-/// Instant Send, part one (SPEC 20). Registered **first** of all modules: the explainer row's
-/// provider, its action, and the route that makes Return on an app or folder row send the live
-/// subject there (it replaces the row's Open only while a subject is live; see
-/// `InstantSendTargets.swift`).
+/// Instant Send, part one (SPEC 20): the shared state, the explainer row's provider and its action,
+/// and the send hook (`SubjectTargets`): while a subject is live, Return on an app, folder, Claude
+/// or engine row sends the subject there (see `InstantSendTargets.swift`).
 public enum InstantSendModule: MonocleModule {
     public static let moduleName = "InstantSend"
 
@@ -35,7 +34,7 @@ public enum InstantSendModule: MonocleModule {
         registrar.setKindRank(0, for: InstantSendIDs.noticeKind)
         registrar.add(actions: NoticeActions(notices: send.notices, permissions: environment.permissions),
                       for: [InstantSendIDs.noticeKind])
-        registrar.add(actions: SendToActions(session: send.session, environment: environment), for: [.app, .folder])
+        registrar.add(subjectTargets: SubjectTargets(session: send.session, environment: environment))
     }
 }
 

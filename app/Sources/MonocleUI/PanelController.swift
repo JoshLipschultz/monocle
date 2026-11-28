@@ -100,12 +100,27 @@ public final class PanelController: NSObject, NSWindowDelegate {
         self.theme = theme
         appliedScale = scale
         panel.appearance = theme.nsAppearance
-        launcher.apply(theme: theme, scale: appliedScale)
+        launcher.apply(theme: PanelController.shown(theme, rowShortcuts: showsRowShortcuts), scale: appliedScale)
         resize(height: launcher.content.preferredHeight(rows: launcher.content.list.shownRowCount))
     }
 
+    /// Draw the Command-digit hints on the rows whatever the theme says (the Settings value
+    /// `showRowShortcuts`, SPEC 19: off). The theme itself is kept as it is, so a theme switch, a
+    /// change of appearance or of the accent colour re-applies it with the hints still on.
+    public var showsRowShortcuts = false {
+        didSet { if oldValue != showsRowShortcuts { apply(theme: theme) } }
+    }
+
+    /// The theme as the panel draws it: with the hints switched on when the setting asks for them.
+    static func shown(_ theme: Theme, rowShortcuts: Bool) -> Theme {
+        guard rowShortcuts, !theme.list.showsShortcuts else { return theme }
+        var t = theme
+        t.list.showsShortcuts = true
+        return t
+    }
+
     /// The System themes' panel material, glass or vibrancy (SPEC 18; the Settings value
-    /// `panelMaterial`, read with `PanelMaterial(setting:)`). Brand themes are not affected.
+    /// `panelMaterial`, read with `PanelMaterial(_:)`). Brand themes are not affected.
     public var panelMaterial: PanelMaterial {
         get { launcher.panelMaterial }
         set {

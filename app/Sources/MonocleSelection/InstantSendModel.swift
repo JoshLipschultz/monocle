@@ -83,23 +83,9 @@ public enum InstantSendSubjects {
     }
 }
 
-/// The "instantSendText" setting: whether Instant Send may read the selected text of other apps
-/// through Accessibility (SPEC 20, off by default). Looked for as a top-level key of settings.json
-/// first, then in the "InstantSend" module settings, so it is found wherever the Settings window
-/// keeps it. Read once per hold, never on a keystroke.
+/// The "instantSendText" setting (`Settings.instantSendText`): whether Instant Send may read the
+/// selected text of other apps through Accessibility (SPEC 20, off by default). Read once per
+/// hold, never on a keystroke.
 public enum InstantSendSettings {
-    public static let key = "instantSendText"
-    public static let moduleName = "InstantSend"
-
-    public static func textFromOtherApps(_ settings: Settings) -> Bool {
-        if let top = topLevel(settings)?[key]?.boolValue { return top }
-        return settings.modules[moduleName]?[key]?.boolValue ?? false
-    }
-
-    /// The settings as JSON: a key this build knows as a field and one it only carries along
-    /// (`Settings.unknownKeys`) both appear here.
-    private static func topLevel(_ settings: Settings) -> JSONValue? {
-        guard let data = try? JSONEncoder().encode(settings) else { return nil }
-        return try? JSONDecoder().decode(JSONValue.self, from: data)
-    }
+    public static func textFromOtherApps(_ settings: Settings) -> Bool { settings.instantSendText }
 }

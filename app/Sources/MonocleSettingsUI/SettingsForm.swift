@@ -7,16 +7,17 @@ import MonocleUI
 // grouped style hosted in AppKit, sentence-case labels on the left, standard controls on the
 // right, footnotes under the sections, every change applied at once.
 
-/// Widths of the Settings window's panes. Each tab sizes the window to itself (SPEC 14): the
-/// width is fixed per pane, the height is what the pane's content needs.
+/// Widths of the Settings window's panes. One width for every tab, as in the system's own
+/// toolbar Settings: moving between tabs animates the height only, and the window never jumps
+/// sideways. The height is what the pane's content needs.
 enum PaneMetrics {
-    /// General and File Search.
-    static let formWidth: CGFloat = 600
+    /// Every tab: General, Features, File Search.
+    static let formWidth: CGFloat = 680
     /// Features: the list of features beside the selected one's form.
-    static let featuresSize = CGSize(width: 760, height: 540)
-    static let featureListWidth: CGFloat = 200
-    /// About.
-    static let aboutWidth: CGFloat = 420
+    static let featuresSize = CGSize(width: formWidth, height: 540)
+    static let featureListWidth: CGFloat = 180
+    /// The About window (its own small window, not a tab).
+    static let aboutWidth: CGFloat = 440
     /// The first-run window (DESIGN 6.5).
     static let welcomeWidth: CGFloat = 520
 }
@@ -159,6 +160,7 @@ struct ThemeGrid: View {
     static let defaultTileSize = CGSize(width: 120, height: 76)
 
     var body: some View {
+        // Centred in the row, so the margins either side match (the grid is narrower than the form).
         LazyVGrid(columns: Array(repeating: GridItem(.fixed(tileSize.width + 6), spacing: 10), count: columns),
                   alignment: .leading, spacing: 12) {
             ForEach(names, id: \.self) { name in
@@ -167,6 +169,8 @@ struct ThemeGrid: View {
                     .onTapGesture { select(name) }
             }
         }
+        .fixedSize()
+        .frame(maxWidth: .infinity, alignment: .center)
         .padding(.vertical, 4)
     }
 
@@ -201,9 +205,9 @@ struct ThemeTile: View {
                 if let (light, dark) = splitImage {
                     ZStack {
                         panel(light)
-                        panel(dark).mask(alignment: .trailing) {
-                            Rectangle().frame(width: size.width / 2)
-                        }
+                        // Split on the diagonal, as Appearance's Auto tile is: a vertical cut went
+                        // through the middle of the rows' names.
+                        panel(dark).mask { DiagonalHalf() }
                     }
                 } else if let image {
                     panel(image)
@@ -224,9 +228,12 @@ struct ThemeTile: View {
                         .strokeBorder(Color.accentColor, lineWidth: 3)
                 }
             }
+            // Every name in the label colour (grey read as disabled); the chosen one in semibold,
+            // as Appearance in System Settings marks it.
             Text(name)
                 .font(.caption)
-                .foregroundStyle(isSelected ? .primary : .secondary)
+                .fontWeight(isSelected ? .semibold : .regular)
+                .foregroundStyle(.primary)
                 .lineLimit(1)
         }
         .contentShape(Rectangle())
@@ -246,6 +253,18 @@ struct ThemeTile: View {
             .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
             .frame(width: size.width, height: size.height, alignment: .top)
             .offset(y: (size.height * 0.12).rounded())
+    }
+}
+
+/// The lower-right half of a rectangle, cut corner to corner (the dark side of the System tile).
+struct DiagonalHalf: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.maxX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        p.closeSubpath()
+        return p
     }
 }
 

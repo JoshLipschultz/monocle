@@ -60,18 +60,6 @@ enum FilesText {
     static let invalidPath = "Not a full path"
     static let duplicate = "Listed twice"
 
-    /// A folder path as a subtitle shows it: the home folder as "~".
-    static func abbreviate(_ path: String, homes: [String]) -> String {
-        for home in homes where !home.isEmpty && home != "/" {
-            if path == home { return "~" }
-            if path.hasPrefix(home), path.utf8.count > home.utf8.count,
-               path.utf8[path.utf8.index(path.utf8.startIndex, offsetBy: home.utf8.count)] == UInt8(ascii: "/") {
-                return "~" + path.dropFirst(home.count)
-            }
-        }
-        return path
-    }
-
     /// A file or folder row's subtitle (SPEC 19): the name of the folder it is in, not its path.
     /// Strings only, so nothing is read per keystroke; the root of the disk reads as "/".
     static func parentName(_ folder: String) -> String {

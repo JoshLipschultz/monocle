@@ -40,6 +40,8 @@ enum ListColumns {
     static let check: CGFloat = 20
     static let trailingButton: CGFloat = 20
     static let tile: CGFloat = 20
+    /// Where a rounded-border field's text starts inside it: read-only values line up with it.
+    static let fieldTextInset: CGFloat = 6
 }
 
 /// The tile of an engine, drawn by the launcher's own code so it is the same picture.
@@ -176,7 +178,7 @@ struct TileEdge: View {
     var body: some View {
         RoundedRectangle(cornerRadius: radius, style: .continuous)
             .strokeBorder(Color(cgColor: TileDrawing.edgeColor(selected: selected, dark: scheme == .dark)),
-                          lineWidth: TileDrawing.edgeWidth)
+                          lineWidth: selected ? TileDrawing.selectedEdgeWidth : TileDrawing.edgeWidth)
     }
 }
 

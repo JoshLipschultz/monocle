@@ -101,6 +101,15 @@ final class WelcomeModel {
     var canGoBack: Bool { stepIndex > 0 }
     var nextTitle: String { isLast ? "Done" : "Continue" }
 
+    /// Each step's own title: the same title three times read as if nothing had moved on.
+    var title: String {
+        switch step {
+        case .shortcut: return WelcomeModel.windowTitle
+        case .folders: return "Choose Where to Look"
+        case .theme: return "Choose a Look"
+        }
+    }
+
     /// The line under the title, about the step that shows.
     var subtitle: String {
         switch step {
@@ -140,44 +149,49 @@ struct WelcomeView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 6) {
-                AppIconImage(icon: model.icon, side: 64)
-                    .padding(.bottom, 6)
-                Text(WelcomeModel.windowTitle)
-                    .font(.system(size: 22, weight: .bold))
-                Text(model.subtitle)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.top, 32)
-            .padding(.bottom, 4)
+            // The step's content sits in the middle of the room above the buttons: the steps differ
+            // in height and the window does not (it would jump under the pointer between steps).
+            VStack(spacing: 0) {
+                VStack(spacing: 6) {
+                    AppIconImage(icon: model.icon, side: 64)
+                        .padding(.bottom, 6)
+                    Text(model.title)
+                        .font(.system(size: 22, weight: .bold))
+                    Text(model.subtitle)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 32)
+                .padding(.bottom, 4)
 
-            Form {
-                switch model.step {
-                case .shortcut:
-                    Section {
-                        ShortcutRow(model: model.general)
-                    }
-                    Section {
-                        InstantSendIntroRow(shortcut: model.general.shortcut)
-                    } footer: {
-                        NoteText(text: "Reading selected text in other apps is off until you turn it on in Settings.")
-                    }
-                case .folders:
-                    if let files = model.files { FoldersStepSections(model: files) }
-                case .theme:
-                    Section {
-                        ThemeGrid(names: model.general.themeNames, selected: model.general.themeName,
-                                  thumbnail: { model.general.thumbnail($0) }, select: { model.general.setTheme($0) },
-                                  columns: 4, tileSize: CGSize(width: 96, height: 62))
-                            .frame(maxWidth: .infinity, alignment: .center)
-                    } footer: {
-                        NoteText(text: "You can change the theme, and everything else, later in Settings.")
+                Form {
+                    switch model.step {
+                    case .shortcut:
+                        Section {
+                            ShortcutRow(model: model.general)
+                        }
+                        Section {
+                            InstantSendIntroRow(shortcut: model.general.shortcut)
+                        } footer: {
+                            NoteText(text: "Reading selected text in other apps is off until you turn it on in Settings.")
+                        }
+                    case .folders:
+                        if let files = model.files { FoldersStepSections(model: files) }
+                    case .theme:
+                        Section {
+                            ThemeGrid(names: model.general.themeNames, selected: model.general.themeName,
+                                      thumbnail: { model.general.thumbnail($0) }, select: { model.general.setTheme($0) },
+                                      columns: 4, tileSize: CGSize(width: 96, height: 62))
+                                .frame(maxWidth: .infinity, alignment: .center)
+                        } footer: {
+                            NoteText(text: "You can change the theme, and everything else, later in Settings.")
+                        }
                     }
                 }
+                .formStyle(.grouped)
+                .scrollDisabled(true)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .formStyle(.grouped)
-            .scrollDisabled(true)
-            .frame(maxHeight: .infinity, alignment: .top)
+            .frame(maxHeight: .infinity, alignment: .center)
 
             Divider()
             HStack(spacing: 8) {

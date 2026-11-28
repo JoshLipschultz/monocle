@@ -90,6 +90,39 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(root.moduleDirectory("Learning").path, "/x/Monocle/Modules/Learning")
         XCTAssertTrue(StorageRoot.default.url.path.hasSuffix("/Library/Application Support/Monocle"))
     }
+
+    /// The wave-4 options (SPEC 18-20): typed, defaulted, written only once set, and read back.
+    func testPanelMaterialRowShortcutsAndInstantSendText() throws {
+        let fresh = Settings()
+        XCTAssertEqual(fresh.panelMaterial, .glass)
+        XCTAssertFalse(fresh.showRowShortcuts)
+        XCTAssertFalse(fresh.instantSendText)
+        let untouched = try JSONSerialization.jsonObject(with: JSONEncoder().encode(fresh)) as? [String: Any]
+        for key in ["panelMaterial", "showRowShortcuts", "instantSendText"] { XCTAssertNil(untouched?[key], key) }
+
+        var set = fresh
+        set.panelMaterial = .vibrancy
+        set.showRowShortcuts = true
+        set.instantSendText = false                    // explicitly: written, though it is the default
+        XCTAssertNotEqual(set, fresh, "observers hear of the change")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(set)) as? [String: Any])
+        XCTAssertEqual(json["panelMaterial"] as? String, "vibrancy")
+        XCTAssertEqual(json["showRowShortcuts"] as? Bool, true)
+        XCTAssertEqual(json["instantSendText"] as? Bool, false)
+        let back = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(set))
+        XCTAssertEqual(back, set)
+        XCTAssertTrue(back.unknownKeys.isEmpty, "known keys, not carried along")
+
+        // Any case reads; a bad value is the default with a problem line; other keys still round-trip.
+        let odd = try JSONDecoder().decode(Settings.self, from: Data(#"{"panelMaterial": "Vibrancy", "showRowShortcuts": "yes", "x": 1}"#.utf8))
+        XCTAssertEqual(odd.panelMaterial, .vibrancy)
+        XCTAssertFalse(odd.showRowShortcuts)
+        XCTAssertEqual(odd.problems.count, 1, "\(odd.problems)")
+        XCTAssertEqual(odd.unknownKeys["x"], .number(1))
+        let frosted = try JSONDecoder().decode(Settings.self, from: Data(#"{"panelMaterial": "frosted"}"#.utf8))
+        XCTAssertEqual(frosted.panelMaterial, .glass)
+        XCTAssertEqual(frosted.problems.count, 1)
+    }
 }
 
 @MainActor

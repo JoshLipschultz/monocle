@@ -164,6 +164,17 @@ public struct KeywordOverride: Codable, Equatable, Sendable {
     }
 }
 
+/// What the System themes' panel is made of (SPEC 18, "Material: both"): Liquid Glass or classic
+/// vibrancy. Stored as "glass" or "vibrancy" under `panelMaterial`; MonocleUI turns it into views
+/// (`PanelMaterial`).
+public enum PanelMaterialSetting: String, Codable, CaseIterable, Sendable {
+    case glass
+    case vibrancy
+
+    /// Glass, as SPEC 18 says, unless its show latency is found to miss SPEC 3 row 1.
+    public static let standard = PanelMaterialSetting.glass
+}
+
 /// User settings, stored as JSON at `<storage>/settings.json`. Decoding is
 /// tolerant: a missing or malformed key takes its default and is reported in
 /// `problems`, so an old or hand-edited file never stops the app.
@@ -192,6 +203,28 @@ public struct Settings: Codable, Equatable, Sendable {
     /// through `KeywordCatalog`; the query pipeline reads them again whenever they change.
     public var keywordOverrides: [KeywordOverride] = []
 
+    // The three wave-4 options (SPEC 18-20). Each is written to the file only once it has been
+    // set, so a file that never mentions one reads as its default and is not rewritten with it.
+
+    /// Glass or vibrancy for the System themes' panel (Settings > General > Panel material).
+    public var panelMaterial: PanelMaterialSetting {
+        get { storedPanelMaterial ?? .standard }
+        set { storedPanelMaterial = newValue }
+    }
+    /// Draw "⌘1" … "⌘9" (and "Tab ⇥", "↩") at the right of the rows (SPEC 19: off; the chords work either way).
+    public var showRowShortcuts: Bool {
+        get { storedShowRowShortcuts ?? false }
+        set { storedShowRowShortcuts = newValue }
+    }
+    /// Instant Send may read the selected text of other apps through Accessibility (SPEC 20: off).
+    public var instantSendText: Bool {
+        get { storedInstantSendText ?? false }
+        set { storedInstantSendText = newValue }
+    }
+    private var storedPanelMaterial: PanelMaterialSetting?
+    private var storedShowRowShortcuts: Bool?
+    private var storedInstantSendText: Bool?
+
     /// Why saved values were ignored, if any were. Not stored.
     public var problems: [String] = []
     /// Top-level keys of the file that this build does not know. Written back as they were.
@@ -213,6 +246,7 @@ public struct Settings: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case hotkey, themeName, indexedFolders, exclusions, visibleRowCount, modules, keywordOverrides
+        case panelMaterial, showRowShortcuts, instantSendText
     }
     private struct AnyKey: CodingKey {
         var stringValue: String
@@ -234,6 +268,9 @@ public struct Settings: Codable, Equatable, Sendable {
         if !keywordOverrides.isEmpty {
             try c.encode(keywordOverrides, forKey: AnyKey(stringValue: CodingKeys.keywordOverrides.rawValue))
         }
+        if let v = storedPanelMaterial { try c.encode(v, forKey: AnyKey(stringValue: CodingKeys.panelMaterial.rawValue)) }
+        if let v = storedShowRowShortcuts { try c.encode(v, forKey: AnyKey(stringValue: CodingKeys.showRowShortcuts.rawValue)) }
+        if let v = storedInstantSendText { try c.encode(v, forKey: AnyKey(stringValue: CodingKeys.instantSendText.rawValue)) }
     }
 
     public init(from decoder: Decoder) throws {
@@ -269,6 +306,12 @@ public struct Settings: Codable, Equatable, Sendable {
                 }
             }
         }
+        if let raw = read(.panelMaterial, String.self, into: &problems) {
+            storedPanelMaterial = PanelMaterialSetting(rawValue: raw.lowercased())
+            if storedPanelMaterial == nil { problems.append("panelMaterial: \"\(raw)\" is not \"glass\" or \"vibrancy\"; using glass") }
+        }
+        storedShowRowShortcuts = read(.showRowShortcuts, Bool.self, into: &problems)
+        storedInstantSendText = read(.instantSendText, Bool.self, into: &problems)
         self.problems = problems
         let known = Set(CodingKeys.allCases.map(\.rawValue))
         let all = try decoder.container(keyedBy: AnyKey.self)
@@ -282,6 +325,8 @@ public struct Settings: Codable, Equatable, Sendable {
         a.hotkey == b.hotkey && a.themeName == b.themeName && a.indexedFolders == b.indexedFolders
             && a.exclusions == b.exclusions && a.visibleRowCount == b.visibleRowCount && a.modules == b.modules
             && a.keywordOverrides == b.keywordOverrides && a.unknownKeys == b.unknownKeys
+            && a.storedPanelMaterial == b.storedPanelMaterial && a.storedShowRowShortcuts == b.storedShowRowShortcuts
+            && a.storedInstantSendText == b.storedInstantSendText
     }
 
     /// `indexedFolders` with "~" expanded against `home`.

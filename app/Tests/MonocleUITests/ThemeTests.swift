@@ -59,11 +59,9 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(ThemeStyle(dark, material: .vibrancy).backdrop, .opaque)
         XCTAssertEqual(ThemeStyle(dark, material: .glass).backdrop, .opaque)
         // The Settings value.
-        XCTAssertEqual(PanelMaterial.settingsKey, "panelMaterial")
-        XCTAssertEqual(PanelMaterial(setting: "glass"), .glass)
-        XCTAssertEqual(PanelMaterial(setting: "Vibrancy"), .vibrancy)
-        XCTAssertEqual(PanelMaterial(setting: nil), .glass)
-        XCTAssertEqual(PanelMaterial(setting: "frosted"), .glass)
+        XCTAssertEqual(PanelMaterial(PanelMaterialSetting.glass), .glass)
+        XCTAssertEqual(PanelMaterial(PanelMaterialSetting.vibrancy), .vibrancy)
+        XCTAssertEqual(PanelMaterial(Settings().panelMaterial), .standard)
         // The SPEC 19 metrics (design/launchbar-mockups/README.md) in every theme.
         for t in store.themes {
             XCTAssertEqual(t.window.width, 680, t.name)

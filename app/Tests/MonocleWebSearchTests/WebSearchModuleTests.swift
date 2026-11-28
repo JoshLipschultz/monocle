@@ -50,7 +50,7 @@ final class WebSearchModuleTests: XCTestCase {
         registrar.startAll(host: RecordingProviderHost(storage: storage))
         let table = try XCTUnwrap(registrar.settingsPanes[0].fields().first)
         var rows = table.get().arrayValue ?? []
-        rows.append(.array(["mdn", "MDN", "https://developer.mozilla.org/search?q={searchTerms}"]))
+        rows.append(.array(["kagi", "Kagi", "https://kagi.com/search?q={searchTerms}"]))
         table.set(.array(rows))
         registrar.stopAll()
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
@@ -64,8 +64,8 @@ final class WebSearchModuleTests: XCTestCase {
         again.startAll(host: host)
         XCTAssertEqual(host.keywordChanges, ["websearch"])
         pipeline.reloadKeywords()
-        XCTAssertEqual(pipeline.setQuery("mdn grid").first?.item.payload.url?.absoluteString,
-                       "https://developer.mozilla.org/search?q=grid")
+        XCTAssertEqual(pipeline.setQuery("kagi grid").first?.item.payload.url?.absoluteString,
+                       "https://kagi.com/search?q=grid")
         again.stopAll()
     }
 

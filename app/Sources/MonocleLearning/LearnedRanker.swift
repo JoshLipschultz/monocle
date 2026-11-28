@@ -89,6 +89,9 @@ final class LearnedRanker: Ranker {
     private let tuning: LearningTuning
     /// The exclusive keywords in force, for the two calls that get a text and not a `Query`.
     private let keywords: @MainActor () -> [ProviderKeyword]
+    /// What may be kept of a pick (`PickRetention`, from the module that owns the row): a web
+    /// search on an engine whose Remember searches is off keeps its use but not its terms.
+    private let retention: @MainActor (Item) -> PickRetentionKept
 
     /// nil until `load()`; every method is a no-op until then.
     private(set) var store: LearningStore?
@@ -112,8 +115,10 @@ final class LearnedRanker: Ranker {
 
     init(storage: StorageRoot, clock: any MonocleClock, scheduler: any LearningScheduler = DispatchScheduler(),
          tuning: LearningTuning = LearnedRanker.tuning,
-         keywords: @escaping @MainActor () -> [ProviderKeyword] = { [] }) {
+         keywords: @escaping @MainActor () -> [ProviderKeyword] = { [] },
+         retention: @escaping @MainActor (Item) -> PickRetentionKept = { _ in .textAndItem }) {
         self.storage = storage
+        self.retention = retention
         self.clock = clock
         self.scheduler = scheduler
         self.tuning = tuning
@@ -294,9 +299,12 @@ final class LearnedRanker: Ranker {
         guard isEnabled, let store, !LearnedRanker.unlearnableKinds.contains(event.item.kind) else { return }
         let stored = known[ItemRef(event.item.id)] ?? StoredID.encode(event.item.id)
         guard stored.utf8.count <= tuning.maxItemIDBytes else { return }
-        let usageOnly = isBareKeyword(event.query) || LearnedRanker.learnsUsageOnly(event.item)
+        let kept = retention(event.item)
+        guard kept != .nothing else { return }
+        let usageOnly = kept == .usageOnly || isBareKeyword(event.query) || LearnedRanker.learnsUsageOnly(event.item)
         store.recordPick(query: usageOnly ? "" : event.query, itemID: stored)
-        titles[stored] = event.item.title
+        // A title made of private text is not kept either (it would name the row on the Learning page).
+        if kept == .textAndItem { titles[stored] = event.item.title }
         changed()
     }
 

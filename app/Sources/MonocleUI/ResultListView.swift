@@ -8,23 +8,29 @@ public struct RowModel: Equatable {
     public var key: String
     public var title: String
     public var subtitle: String
-    /// "⌘1" ... "⌘9" for the first nine visible rows.
+    /// "⌘1" ... "⌘9" for the first nine visible rows; "Tab ⇥" (`RowLayout.scopeHintText`) on a
+    /// row that Tab takes into a search scope.
     public var hint: String
     public var icon: CGImage?
     public var iconIsTemplate: Bool
+    /// The icon is a search engine's tile (`ItemIcon.tile`): a hairline is drawn round it, in the
+    /// selection's or the background's terms, so its edge holds on a fill of its own colour.
+    public var iconIsTile: Bool
 
-    public init(key: String, title: String, subtitle: String, hint: String, icon: CGImage?, iconIsTemplate: Bool = false) {
+    public init(key: String, title: String, subtitle: String, hint: String, icon: CGImage?, iconIsTemplate: Bool = false,
+                iconIsTile: Bool = false) {
         self.key = key
         self.title = title
         self.subtitle = subtitle
         self.hint = hint
         self.icon = icon
         self.iconIsTemplate = iconIsTemplate
+        self.iconIsTile = iconIsTile
     }
 
     public static func == (a: RowModel, b: RowModel) -> Bool {
         a.key == b.key && a.icon === b.icon && a.hint == b.hint && a.title == b.title && a.subtitle == b.subtitle
-            && a.iconIsTemplate == b.iconIsTemplate
+            && a.iconIsTemplate == b.iconIsTemplate && a.iconIsTile == b.iconIsTile
     }
 }
 
@@ -126,18 +132,30 @@ final class RowLayer: CALayer {
                 ctx.restoreGState()
             } else {
                 ctx.draw(icon, in: iconRect)
+                if model.iconIsTile {
+                    let tile = TileDrawing.rowTileRect(in: iconRect)
+                    TileDrawing.drawEdge(in: tile.rect, radius: tile.radius,
+                                         color: TileDrawing.edgeColor(selected: isSelectedRow, dark: style.theme.isDark), ctx: ctx)
+                }
             }
         } else if let placeholder = style.iconPlaceholder {
             ctx.draw(placeholder, in: iconRect)
         }
+        // A row that Tab takes into a search scope has the wider "Tab ⇥" in its hint column.
+        let scoped = model.hint == RowLayout.scopeHintText
+        var titleRect = layout.title, subtitleRect = layout.subtitle
+        if scoped {
+            titleRect.size.width = layout.scopeTextWidth
+            subtitleRect.size.width = layout.scopeTextWidth
+        }
         // A row with nothing to say on the second line has its title in the middle, not above a gap.
-        drawLine(model.title, style.title, in: layout.title,
+        drawLine(model.title, style.title, in: titleRect,
                  baseline: model.subtitle.isEmpty ? layout.soloTitleBaseline : layout.titleBaseline, rightAligned: false,
                  truncation: .end, ctx: ctx)
         // A path subtitle keeps both ends: the folder and the name.
-        drawLine(model.subtitle, style.subtitle, in: layout.subtitle, baseline: layout.subtitleBaseline,
+        drawLine(model.subtitle, style.subtitle, in: subtitleRect, baseline: layout.subtitleBaseline,
                  rightAligned: false, truncation: .middle, ctx: ctx)
-        drawLine(model.hint, style.shortcut, in: layout.hint, baseline: layout.hintBaseline, rightAligned: true,
+        drawLine(model.hint, style.shortcut, in: scoped ? layout.scopeHint : layout.hint, baseline: layout.hintBaseline, rightAligned: true,
                  truncation: .end, ctx: ctx)
     }
 }

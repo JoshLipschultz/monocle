@@ -24,6 +24,18 @@ actions that lose data for good. Those additions are additive too, with one new
 requirement: a `switch` over `SettingsField.Kind` must handle `.application` and
 `.applicationList`. Section 14 lists them under "The second round".
 
+Wave 3 (input and search, SPEC 16 to 18) added the search-engine mode, editable
+keywords and the Index & Keywords window's hooks: search scopes declared on a
+keyword (`ProviderKeyword.scope`) and entered from a row (`Item.scopeEntry`),
+generated engine tiles (`ItemIcon.tile`), the user's keyword overrides
+(`Settings.keywordOverrides`) and the `KeywordCatalog` that edits them,
+`SettingsPresenter.showIndexAndKeywords(page:)`, and Command chords caught as
+the key arrives (`PanelChord`). All additive, with two new requirements: a
+`switch` over `ItemIcon` must handle `.tile`, and one over `LauncherKey` or
+`LauncherEffect` must handle `.deleteBackwardInEmptyField` and `.leaveScope`.
+**Section 15 is the reference for these hooks**; section 14 lists them under
+"Wave 3".
+
 Requirements are in `../SPEC.md` (sections 3, 4, 5, 8, 9, 12, 13). How to fill
 in a stub module is in `MODULE_GUIDE.md`. Every code example in this document
 is compiled and run by `Tests/MonocleCoreTests/ArchitectureSnippetsTests.swift`.
@@ -36,7 +48,7 @@ is compiled and run by `Tests/MonocleCoreTests/ArchitectureSnippetsTests.swift`.
 | `MonocleUI` | Themes, the list, the content view, the panel, hotkey, icon cache, status menu. | Core |
 | `MonocleApps` | The applications provider (synchronous path) and its Open / Show in Finder actions. | Core |
 | `MonocleActions`, `MonocleCalc`, `MonocleCurrency`, `MonocleAI`, `MonocleSystemCommands`, `MonocleSettingsPanes`, `MonocleRunningApps`, `MonocleEmoji`, `MonocleFiles`, `MonocleLearning`, `MonocleWebSearch`, `MonocleClipboard` | The feature modules, each an adapter over its kit (section 14 says what each registers). None is a stub any more. | Core, and the module's kit from `../kits` (table in `MODULE_GUIDE.md`) |
-| `MonocleSettingsUI` | The settings window: General, File Search (the switch, the folders, the rules), Features (the modules' pages) and About; and the two steps of the first launch. | Core, UI |
+| `MonocleSettingsUI` | The settings window: General, File Search (the switch and a summary), Features (the modules' pages) and About; the Index & Keywords window (Folders, Search Engines, Keywords; section 15.3); and the two steps of the first launch. | Core, UI |
 | `MonocleTestSupport` | Doubles and fixtures for tests: `FixedClock`, `TemporaryStorage`, `RecordingProviderHost`, `FixtureProvider`. Linked by test targets only. | Core |
 | `Monocle` | Executable: the composition root only (`main.swift`, `AppDelegate.swift`, `Modules.swift`). | everything except TestSupport |
 
@@ -59,7 +71,7 @@ An `Item` is one result row: `id`, `kind`, `title`, `subtitle`, `icon`, `payload
   scores unless you call `registrar.setKindRank(_:for:)` (built-in ranks: app 0,
   calculation 1, text 2, action 3, clipboard 5, webSearch 6, folder 20, file 21).
 - `ItemIcon` is a reference (`.fileIcon(path:)`, `.symbol(name)`,
-  `.glyph(string)`, `.none`). The UI resolves it off the keystroke path;
+  `.glyph(string)`, `.tile(MonogramTile)`, `.none`). The UI resolves it off the keystroke path;
   providers never load images. A glyph is a character drawn in the icon's
   place: an emoji in its own colours, a plain character ("⌘") in the row's text
   colour.
@@ -156,6 +168,18 @@ wants to react to plain text ("2+2" with no prefix) looks at `query.raw`.
 ("chess " finds Chess); `Query.raw` is the field as typed. If two providers
 claim the same exclusive keyword the one registered first keeps it and the
 clash is logged once.
+
+The prefix a provider declares is its default. The user may rename or switch
+off any keyword (`Settings.keywordOverrides`, changed through
+`KeywordCatalog`; section 15). The router then matches the user's prefix but
+hands the owner the keyword **as declared**: `Query.keyword` is the declared
+`ProviderKeyword` and `Query.raw` is spelled with the declared prefix ("eb
+lego" typed, "ebay lego" handed over), so a provider that compares
+`keyword.prefix` or re-parses `raw` keeps working. A switched-off keyword is
+ordinary text (`Query.keyword` nil). A provider that parses `raw` for its own
+keywords **must check `query.keyword` first**: text it receives without one is
+plain text even if it starts with what used to be a keyword. A keyword can also
+open a **search scope** (`ProviderKeyword.scope`; section 15).
 
 **Ordering across providers.** The final order is `pin` descending, then
 `score` descending, then the kind's rank, then `tieBreak` descending, then the
@@ -548,7 +572,8 @@ out `storage`, `settings` (a `SettingsStore`: read, `update`, `observe`) and
 | `setSettingsPresenter(_:)` | the settings window (MonocleSettingsUI) |
 | `onReindex(_:)` | runs after every provider's `reindex()` |
 | `provide(_:_:)` / `service(_:)` | services between modules |
-| `makePipeline()` | for the app (and the integration tests): the `QueryPipeline` over the registered providers, the ranker and the kind ranks |
+| `makePipeline()` | for the app (and the integration tests): the `QueryPipeline` over the registered providers, the ranker and the kind ranks, following `Settings.keywordOverrides` (`followKeywordOverrides(of:)`) |
+| `keywordCatalog` | every declared keyword with the user's changes, and the one place that changes them (section 15) |
 
 Services are how modules find each other without importing each other:
 `registrar.provide(CurrencyRateSource.self, rates)` in one module,
@@ -561,6 +586,12 @@ needed, not inside `register`**. Frozen service protocols:
   without an answer yet ("1e3", "5 km", "sqrt(16", "100 usd in", "50% off"), so
   no web search is offered under a sum on the keys before its answer; false
   for ordinary text and while the calculator is switched off;
+- `PickRetention` (MonocleWebSearch provides, MonocleLearning asks once per
+  pick): `retention(of:)` says what the learning store may keep of a pick:
+  the text and the item, the use only (a search on an engine whose Remember
+  searches is off), or nothing (a recent search, whose id is its query).
+  Clear Search History and switching Remember searches off also forget the
+  learned `keyword:<engine>` picks through `Ranker.forget(itemID:query: nil)`;
 - `IndexStatusSource` (MonocleFiles provides): `indexFolders`, `rescan()`, an
   `onChange` callback so the index window need not poll, and the **file search
   switch**: `isEnabled` and `setEnabled(_:)` (defaults: true, and nothing).
@@ -571,11 +602,15 @@ needed, not inside `register`**. Frozen service protocols:
   plain words when a folder cannot be indexed ("Folder not found", "Listed
   twice", "Scan incomplete"), shown in the folder's row;
 - `SettingsPresenter` (MonocleSettingsUI): `showSettings()` (status menu and
-  Command-comma in the panel), `showIndexManagement()` (status menu > File
-  Search Settings…, shown once a presenter and an `IndexStatusSource` exist),
-  `showAbout()` (status menu > About Monocle) and `showWelcome()` (the first
-  launch: the shortcut, then file search and its folders); the last two
-  default to `showSettings()`;
+  Command-comma in the panel), `showIndexAndKeywords(page:)` (status menu >
+  Index & Keywords…, and Option-Command-I in the panel: the Index & Keywords
+  window on an `IndexKeywordsPage`, `.folders`, `.searchEngines` or
+  `.keywords`, or on the page it showed last when `page` is nil; the app calls
+  it with nil; it must bring the window forward and activate the app),
+  `showIndexManagement()` (kept for older presenters; the default of
+  `showIndexAndKeywords` calls it), `showAbout()` (status menu > About
+  Monocle) and `showWelcome()` (the first launch: the shortcut, then file
+  search and its folders); the last two default to `showSettings()`;
 - provided by the app: `ThemeCatalog`, and `HotkeyStatusSource` (`activeChord`,
   `pressCount`, `statusLine`, `lastFailure`, and `suspend()` / `resume()` for a
   recorder control; there is no recorder control in MonocleUI).
@@ -587,13 +622,20 @@ needed, not inside `register`**. Frozen service protocols:
   overrides). `settings.json`, `Themes/`, `Logs/timing.jsonl`,
   `Modules/<Name>/` for module data.
 - `Settings` (hotkey, theme name, indexed folders, exclusion rules, visible row
-  count, **`modules`**) is JSON with tolerant decoding: a missing or bad key
+  count, **`modules`**, **`keywordOverrides`**) is JSON with tolerant decoding: a missing or bad key
   takes its default and is listed in `problems` (shown in the status menu).
   - **Module settings** live in `modules`, one JSON value per module name:
     `settings.moduleSettings("Clipboard", as: MyOptions.self)` to read,
     `store.update { $0.setModuleSettings("Clipboard", options) }` to write.
     They are saved, observed and round-tripped like any other setting.
   - Top-level keys this build does not know are kept and written back.
+  - `themeName` defaults to "System" (SPEC 18), which follows the Mac's
+    appearance and accent colour.
+  - `keywordOverrides` is a list of `KeywordOverride` (provider, the declared
+    prefix, and `.rename(prefix)` or `.disable`), written only when not empty:
+    `{"provider": "calc", "keyword": "=", "prefix": "#"}` or
+    `{"provider": "calc", "keyword": "=", "disabled": true}`. A bad entry is
+    dropped on its own with a problem line; the last entry for a keyword wins.
   - A hotkey must be a key code 0 to 127 with at least one of Command, Option,
     Control; `HotkeyChord.validated` and decoding are the only ways to make
     one, and its fields cannot be set afterwards.
@@ -623,8 +665,10 @@ needed, not inside `register`**. Frozen service protocols:
   that is off screen.
 - `LauncherState` (Core): key handling as a pure reducer: results list or
   action list, Up/Down, Page Up/Down, Home/End, Return, Tab, Shift-Tab, Escape
-  (back one level, then hide), Command-1 to 9 for the visible rows. The key set
-  is closed (see section 12).
+  (back one level: action list, then search scope, then hide), Backspace in an
+  empty field (`.deleteBackwardInEmptyField`: leaves a search scope, nothing
+  else), Command-1 to 9 for the visible rows. It also holds the active search
+  scope (`scope`, section 15). The key set is closed (see section 12).
 - `ResultListView`: one `CALayer` per **visible** row, drawn with Core Text,
   plus a slim position indicator that shows only when there are more results
   than rows. The indicator sits in the window's padding to the right of the
@@ -679,12 +723,23 @@ needed, not inside `register`**. Frozen service protocols:
   text's and empty, so Return, a click, Command-digit and Tab do nothing on
   them. When the synchronous answer is empty and nothing streams, the answer is
   known and the old rows go at once.
-- **Chords without a menu bar** (`WindowChord`, in MonocleUI). Monocle has no
-  main menu, so the chords one would carry are recognised as values and
-  carried out by the windows themselves. In the panel: Command-comma opens
-  Settings, Command-1 to 9 pick a row, Command-A/C/V/X/Z and Shift-Command-Z
-  edit, Control-Command-Space opens Emoji & Symbols, Command-W closes the
-  panel, and so does Command-Q (section 12). In the app's ordinary windows
+- **Chords without a menu bar** (`WindowChord`, `PanelChord`, in MonocleUI).
+  Monocle has no main menu, so the chords one would carry are recognised as
+  values and carried out by the windows themselves. In the panel, through one
+  pure table (`PanelChord.chord(modifiers:characters:)`): Command-comma opens
+  Settings, Option-Command-I opens the Index & Keywords window (both hide the
+  panel first), Command-1 to 9 pick a row, Command-A/C/V/X/Z and
+  Shift-Command-Z edit, Control-Command-Space opens Emoji & Symbols,
+  Command-W closes the panel, and so does Command-Q (section 12). The panel
+  looks every key-down that carries Command up in that table in
+  `LauncherPanel.sendEvent`, **before** the window dispatches it: the panel is
+  non-activating, and with another app active the key-equivalent pass that
+  reaches `performKeyEquivalent` is not reliably made (Command-comma did
+  nothing). An event handled there goes no further (the keystroke timing still
+  brackets it); one that is not goes on as before, and `performKeyEquivalent`
+  asks the same table as a fallback. An editing chord goes to the panel's own
+  first responder (the field editor) first, then nil-targeted. Settings and
+  Index & Keywords write a line to the log when they fire. In the app's ordinary windows
   (`ChordWindow`: Settings and the timing summary): Command-W, Command-M,
   Command-Q (quits Monocle), the editing chords and Emoji & Symbols.
 - The confirmation alert: the default style, or the critical style for an
@@ -696,8 +751,9 @@ needed, not inside `register`**. Frozen service protocols:
 - The status menu, top to bottom: Show Launcher with the active shortcut beside
   it (`KeyNames.menuKeyEquivalent`); one disabled line per problem, in plain
   words, only when there is one (`HotkeyCenter.problem`, bad settings values,
-  theme files; status numbers stay in the log); Theme; Settings…; File Search
-  Settings… (when there is an index); Rescan Apps and Files (Show Timing Summary
+  theme files; status numbers stay in the log); Theme; Settings… (Command-comma);
+  Index & Keywords… (Option-Command-I, `StatusMenuController.indexAndKeywordsKey`;
+  shown whenever a settings presenter is registered); Rescan Apps and Files (Show Timing Summary
   while Option is held); the modules' commands; About Monocle; Quit Monocle (Command-Q).
 - `IconCache`: bitmaps keyed by icon (path) and pixel size, rendered on a
   background queue; the keystroke path only reads the cache. The misses of one
@@ -709,7 +765,11 @@ needed, not inside `register`**. Frozen service protocols:
   is not a file: "System" is System Light or System Dark, whichever appearance
   the Mac is in (`ThemeStore.find` resolves it through `systemIsDark`; the app
   observes `NSApp.effectiveAppearance` and applies the other one when it
-  changes). Reading is
+  changes). It is the default for a fresh install (SPEC 18):
+  `Settings.themeName` is "System" and `ThemeStore.defaultTheme` (used for a
+  name that is not installed) is System, then Claude Dark. `Theme.fallback`,
+  the theme built in code for when no file can be read and the source of
+  defaults for missing keys, is still Claude Dark's values. Reading is
   tolerant: unknown keys ignored, missing keys defaulted, bad values replaced
   and reported; adding a token never breaks an older file.
 
@@ -849,6 +909,54 @@ Verified by `swift test` (no window, no hotkey registration, no launch):
 - The settings window's new controls, over fakes: a button with a
   confirmation asks and runs only on a yes (and is refused with nobody to
   ask); the application picker and list; table columns sized by content.
+- Wave 3 (`ScopeAndKeywordTests` in MonocleCoreTests, `ScopeModeTests` and
+  `PanelChordTests` in MonocleUITests, the section 15 example in
+  `ArchitectureSnippetsTests`): the panel's chord table (Command-comma,
+  Option-Command-I with Caps Lock, the digits, close, palette, edits, and what
+  is not a chord) and the status menu's matching key equivalent; renamed and
+  switched-off keywords reaching their provider as declared, an override into
+  another exclusive keyword reported as a conflict, the pipeline following
+  the settings; overrides round-tripped and decoded tolerantly; the keyword
+  catalog's list, its plain-words refusals (empty, spaces, too long, reserved,
+  the same prefix, one that hides or starts another), its writes, switching
+  off and on, restoring, and a keyword its provider keeps; scope entry by
+  typing (one-letter keywords after one more character, renamed, switched off,
+  Tab-only scopes), a scoped query going to its provider alone as if typed,
+  kept across `refresh` and `reloadKeywords`; the reducer's Escape order and
+  Backspace; and through the controller over a made-up engine provider: the
+  token, placeholder and text on entry, paste, Backspace putting the keyword
+  back (and the same keyword then typed as text), Escape order with an action
+  list open, Tab on an engine row and on a fallback row, the "Tab ⇥" hint,
+  Return's pick learned under "ebay lego", an action's `.setQuery` leaving the
+  scope, a renamed keyword, the token's layout and radius rule, the tiles;
+  `Item` growing by one reference only (136 bytes); the accent at 3:1 for the
+  lightest and darkest shipped engine colours in every theme; and, with every
+  real module (`KeywordOverrideIntegrationTests`), `=`, `clip` and `quit`
+  renamed and switched off through the catalog, each provider answering under
+  its new word as under its own, and `~/` refused.
+- Wave 3 integrated (`WaveThreeIntegrationTests`, every real module over
+  fakes): "ebay lego" typed into the launcher controller enters the eBay scope
+  and Return opens SearchKit's own URL for it (recorded, not opened) and
+  remembers the search, which the empty scope then lists; "eba" offers eBay
+  with "Tab ⇥" and Tab enters it; Tab on "Search Google for “cats”" enters
+  Google's scope carrying "cats"; Backspace in the empty field removes the
+  token; Escape closes the action list, then leaves the scope, then hides;
+  ":" renamed to ";;" and put back through the catalog; the Search Engines
+  page's model over the real table (19 engines, a rename on the Keywords page
+  seen on the page and routed at once, an edit in the sheet, adding and
+  removing an engine, switching one off and on, the fallback refusal, the
+  suggestions refusal, Search With… leaving out a switched-off engine); and
+  Command-comma, Option-Command-I (with Caps Lock) and Command-1 as synthetic
+  key-downs through `LauncherPanel.sendEvent` of a panel that is made as the
+  app makes it and never ordered front. `StatusGlyphPictureTests` loads
+  `Resources/MonocleTemplate.pdf` as the status item does and checks
+  `Resources/Monocle.icns` holds the ten sizes.
+- Off-screen pictures of the search-engine mode in every theme
+  (`build/snapshots/<theme>-scope-1-empty.png` with the placeholder,
+  `-scope-2-query.png`, `-scope-3-tab-hint.png` with ordinary rows and a
+  fallback row, `-scope-4-engine-row.png`, `-scope-5-light-tile.png` (IMDb)
+  and `-scope-5-dark-tile.png` (MDN) in two themes each, and
+  `system-dark-glass-scope.png` with the accent on the panel's edge). They were looked at (section 15).
 
 Measured, not asserted (release build with testing enabled, the first 56,636
 names of the synthetic bench corpus, 200 runs per query, one run on a busy
@@ -948,9 +1056,11 @@ Not verified (needs a person at the keyboard, or was deliberately not run):
   closes Monocle hides so the previous app gets the keyboard back. None of this
   has run: that the panel appears, takes the keyboard, closes with Space or
   Escape and hands activation back is the first thing to check.
-- The application icon (`Assets/AppIcon.icns`, drawn by `scripts/make_icon.swift`)
-  in Finder, the About tab, alerts and System Settings, and the drawn monocle
-  glyph in a real menu bar (light, dark, highlighted).
+- The application icon (`Resources/Monocle.icns`, concept A from
+  `design/icon/`, SPEC 18) in Finder, the About tab, alerts and System
+  Settings, and the bead-chain glyph (`Resources/MonocleTemplate.pdf`, loaded
+  as a template image by `StatusMenuController.glyph`) in a real menu bar
+  (light, dark, highlighted).
 
 - Anything in `PanelController`, `HotkeyCenter.register` / `suspend` /
   `resume`, `StatusMenuController.install`, `SystemActionHost`,
@@ -1005,7 +1115,19 @@ Not verified (needs a person at the keyboard, or was deliberately not run):
   redraws a page on `settingsPaneDidChange` in a live window.
 - Glyph icons in the live panel (they are drawn off-screen in the pictures, by
   the same code).
-- Command-comma in the panel, and the status menu's About Monocle item.
+- Command-comma in the panel, and the status menu's About Monocle item. Wave 3
+  catches Command chords in `LauncherPanel.sendEvent` before the window
+  dispatches them, which is the likely fix for Command-comma doing nothing,
+  but neither it nor Option-Command-I has been pressed in a live panel, and
+  nothing shows yet that `sendEvent` receives Command key-downs while another
+  app is active (if it does not, neither path is reached): check
+  both with another app active, and that Command-V, Command-Z and
+  Command-digit still work there. The log says when Settings or Index &
+  Keywords was asked for from the panel.
+- The search scope on screen: the token beside the field editor's text (the
+  pictures draw the cell), the caret in the engine's colour, Backspace in the
+  empty field (it is the field editor's `deleteBackward:` with no text), and
+  the accent on a glass panel's edge.
 - Real latency: no real key press has been timed in this build. The recorder
   and report exist to answer that the first time the app is used.
 - Materials: the System themes' blur, and Liquid Glass (`"material": "glass"`),
@@ -1029,7 +1151,9 @@ Recorded so nobody designs around a gap that is deliberate:
   and images are not kept. What is needed in Core: a call that writes a list
   of (type, data) representations, with a matching `RecordingActionHost`
   effect. Reported, not patched around.
-- **The launcher's key set is closed.** Command-Return as the way into an ask
+- **The launcher's key set is closed.** Wave 3 added one key,
+  `.deleteBackwardInEmptyField` (Backspace with nothing to delete, which takes
+  a search scope's token away). Command-Return as the way into an ask
   mode (SPEC 15) is not expressible; the AI module offers typed-text hand-off
   through a keyword and/or a fallback row, and file hand-off through an action.
 - **Action rows have no key hints and no extra search words.** The Tab list is
@@ -1119,7 +1243,7 @@ settings page.
 | `runningApps` | running apps (`runningApp`), Quit All Other Apps and Hide Others (`runningAppsCommand`) | `running `, `quit `, `switch ` (none exclusive: their rows are pinned above what the others answer, so "quit smoking" and a file called "Running Log" are still found) | only the two commands, and only to the start of their names, from two letters on ("hi", "quit a"); never scattered letters or a later word |
 | `files` | files and folders (`file`, `folder`; packages are files), only while file search is switched on | `~/` and `/` (exclusive; Browse Into), declared only while it is on | matches names; the newest of equally good matches first |
 | `calc` | one answer (`calculation`, pinned above matches) | `=` (exclusive) | only for text that is maths and computes something (a number with its exponent still to come, "1e", and a percentage of nothing yet, "50% off", have no answer) |
-| `websearch` | web searches and typed addresses (`webSearch`) | one word per search engine, as SearchKit ships them (`g `, `w `, `yt `, `maps `, `a `, `r `, …; none exclusive; the table is the user's to edit) | "Open example.com" for a typed address; in the fallback tier, under everything: "Search Google for …" for any text that is neither a short number or sum nor what the calculator reads as maths (`MathsDetecting`); a number of four digits or more ("90210", "2026") is searched; none under a keyword search ("w cats"), none for a launcher word alone ("quit "), the question after `ask`/`claude`/`gemini`; and the engine itself for a keyword typed alone |
+| `websearch` | web searches, typed addresses and the engines themselves (`webSearch`) | one word per search engine, as SearchKit ships them (`g `, `w `, `ebay `, `yt `, `maps `, `a `, `r `, … 19 in all; none exclusive; each opens the engine's scope, section 15.1; the table is the user's to edit, engines can be switched off) | the engine itself for the start of its name or keyword ("eba" offers eBay, Tab ⇥ enters its scope; one letter offers at most one, in the fallback tier); "Open example.com" for a typed address; in the fallback tier, under everything: "Search Google for …" (Tab enters Google's scope with the text) for any text that is neither a short number or sum nor what the calculator reads as maths (`MathsDetecting`); a number of four digits or more ("90210", "2026") is searched; none for a launcher word alone ("quit "), the question after `ask`/`claude`/`gemini`. With the keyword, or inside the scope: the submit row, then that engine's recent searches (kept on this Mac, `Modules/WebSearch/search-history.json`) and nothing else |
 | `clipboard` | what was copied (`clipboard`, pinned above matches), Show and Clear Clipboard History (`clipboardCommand`), only while the history is switched on | `clip `, `clipboard ` (not exclusive) | only the two commands, to the start of their names or of a word in them, from two letters on, and only while there is a history |
 | `emoji` | emoji and symbol characters (`emoji`) | `:` (exclusive), `emoji ` (not exclusive: at most 40 emoji, pinned above what the others answer) | nothing |
 | `system` | system commands (`systemCommand`), under the app's names (`SystemCommandCatalogue.monocle`) | none | whole phrase, prefix or word prefix of a title or another name |
@@ -1220,7 +1344,8 @@ Force Quit; the three about a running app only while it runs). `file`,
 Look, Copy Path, Copy, Copy Name, Get Info, Move to Trash; for a folder also
 Browse Into and Open in Terminal) and MonocleAI (Send to Claude, Open in Claude
 Code). `webSearch`: MonocleWebSearch (Open in Browser the default, Copy Link,
-Search With…). `clipboard`: MonocleClipboard (Copy Text, Copy File or Copy
+Search With…, and Remove from Recent Searches on a recent search; on an
+engine row Return types the keyword and a space). `clipboard`: MonocleClipboard (Copy Text, Copy File or Copy
 Paths the default; Copy Path, Pin or Unpin, Delete from Clipboard History);
 `clipboardCommand`: Show, and Clear, which asks. For every kind, last of the
 harmless ones: Forget Learned Pick (MonocleLearning), only on a row the ranker
@@ -1380,7 +1505,7 @@ network volumes; the menu bar shows a drawn monocle, not the system's
 magnifying glass.
 
 Left as they were, for the owner: Command-Q in the panel closes it (section
-12); the default theme is Claude Dark, not System; "quit " and Return quits the
+12); (the default theme is now System, wave 3); "quit " and Return quits the
 app in front without asking (the row says so), and deleting one clipboard item
 does not ask; Turn Dark Mode On or Off and Show or Hide Hidden Files keep their
 two-state titles (a title by state needs a state query the module does not
@@ -1391,3 +1516,233 @@ second later (its help says "while one of these apps is in front"); the
 web-search table keeps its own add and remove buttons; SettingsPanesKit titles
 the privacy pane "Files and Folders" (its owner's to change).
 
+**Wave 3: additions to the interfaces** (input and search; all additive except
+that a `switch` over `ItemIcon` must handle `.tile`, and one over `LauncherKey`
+or `LauncherEffect` the new cases):
+
+| Addition | Why |
+|---|---|
+| `ProviderKeyword.scope` (`ScopeToken`: title, `MonogramTile`, placeholder, `entersWhenTyped`), `SearchScope` | SPEC 16: a keyword that turns the field into a search of one engine |
+| `Item.scopeEntry` (`ScopeEntry`: provider, declared keyword, text) | Tab on an engine row or a fallback row enters the scope |
+| `ItemIcon.tile(MonogramTile)` (indirect); `TileDrawing` in MonocleUI | engine tiles drawn locally, in rows and in the token |
+| `QueryRouter.register(provider:keywords:overrides:)`, `resolve(_:in:)`, `scope(provider:keyword:)`, `scope(for:)`, `scopeEntered(byTyping:)` | routing by the user's prefixes; routing inside a scope |
+| `QueryPipeline.setQuery(_:scope:)`, `scope`, `typedText`, `keywordOverrides`, `followKeywordOverrides(of:)`, `scope(for:)`, `scope(provider:keyword:)`, `scopeEntered(byTyping:)` | the same, for the launcher |
+| `Settings.keywordOverrides` (`KeywordOverride`); `Settings.themeName` default "System" | editable keywords (SPEC 16); SPEC 18 |
+| `KeywordCatalog`, `KeywordEntry`, `KeywordProblem`, `KeywordEditingProvider`, `ModuleRegistrar.keywordCatalog`; `Theme.resolvedSearchBackground` | the Keywords table of the Index & Keywords window |
+| `SettingsPresenter.showIndexAndKeywords(page:)`, `IndexKeywordsPage` | the Index & Keywords window (SPEC 18), Option-Command-I |
+| `LauncherState.scope`, `enterScope`, `leaveScope`; `LauncherKey.deleteBackwardInEmptyField`; `LauncherEffect.leaveScope(byBackspace:)` | the scope as a state of the results |
+| `LauncherController.scope`, `effectiveQuery`; `LauncherContentView.setScope(_:)`, `scopeToken`, `scopeTokenFrame`, `scopeCaret`; `ScopeTokenLayout`; `RowLayout.scopeHintText`, `scopeHint`, `scopeTextWidth` | the token, its accent, and the "Tab ⇥" hint |
+| `PanelChord`, `PanelController.onShowIndexAndKeywords`; `StatusMenuController.indexAndKeywordsTitle`, `indexAndKeywordsKey` (replacing `fileSearchTitle`) | chords caught as keys arrive; Index & Keywords… in the menu |
+| `SearchEngineSettingsSource` (`SearchEngineRow`, `SearchEngineDraft`, `SearchEngineProblem`, `SearchEngineTiles`), in MonocleCore; MonocleWebSearch provides it | the Search Engines page edits the web-search module's table without either module seeing the other (section 15.3) |
+| `StatusMenuController.glyph(in:)`, `glyph(contentsOf:)`, `drawnGlyph()`, `glyphResource` | the menu-bar glyph is the design's file (`Resources/MonocleTemplate.pdf`, SPEC 18) when the bundle has it |
+
+## 15. Search scopes, keyword overrides and the Index & Keywords hooks (wave 3)
+
+This is what the web-search module and the Index & Keywords window build on.
+Nothing here needs a change in MonocleCore or MonocleUI to be used.
+
+### 15.1 Declaring a scope
+
+A provider opens a scope by putting a `ScopeToken` on a keyword that requires a
+space. Rows that Tab should take into the scope carry an `Item.scopeEntry`
+naming the provider and the keyword **as declared**:
+
+```swift
+@MainActor
+final class EnginesProvider: Provider {
+    let id: ProviderID = "engines"
+    let ebay = MonogramTile(colorHex: "#0064D2", monogram: "eB")
+
+    var keywords: [ProviderKeyword] {
+        [ProviderKeyword(prefix: "ebay", requiresSpace: true, exclusive: false, title: "Search eBay",
+                         scope: ScopeToken(title: "eBay", tile: ebay))]          // placeholder "Search eBay"
+    }
+
+    func query(_ query: Query, into results: inout [Candidate]) {
+        if query.keyword?.prefix == "ebay" {
+            // Typed "ebay lego", or "lego" inside the eBay scope: the same Query either way.
+            guard !query.text.isEmpty else { return }
+            results.append(Candidate(item: Item(id: ItemID(provider: id, key: "ebay:" + query.text), kind: .webSearch,
+                                                title: "Search eBay for “\(query.text)”", icon: .tile(ebay)),
+                                     score: ScoreScale.prefixMatch(queryLength: query.raw.count)))
+            return
+        }
+        guard !query.text.isEmpty else { return }
+        if "ebay".hasPrefix(query.text.lowercased()) {
+            // The engine itself: Tab enters its scope, and the row shows "Tab ⇥".
+            results.append(Candidate(item: Item(id: ItemID(provider: id, key: "engine:ebay"), kind: "engine", title: "eBay",
+                                                subtitle: "Search eBay", icon: .tile(ebay),
+                                                scopeEntry: ScopeEntry(provider: id, keyword: "ebay")),
+                                     score: ScoreScale.prefixMatch(queryLength: query.text.count)))
+        }
+        // A fallback row: Tab enters the scope carrying the typed text.
+        results.append(Candidate(item: Item(id: ItemID(provider: id, key: "fallback"), kind: .webSearch,
+                                            title: "Search eBay for “\(query.text)”", icon: .tile(ebay),
+                                            scopeEntry: ScopeEntry(provider: id, keyword: "ebay", text: query.text)),
+                                 score: 0, pin: PinLevel.fallback))
+    }
+}
+```
+
+- **`ScopeToken`**: `title` (the name on the token), `tile` (`MonogramTile`:
+  `colorHex` "#RRGGBB" or "#RGB", `monogram` of one to three characters,
+  `darkText` for a light colour; pass SearchKit's `presentation` and its text
+  style), `placeholder` (default "Search <title>"), `entersWhenTyped`
+  (default true; false makes a scope only Tab enters).
+- **Typing enters a scope** when the field starts with a scope keyword as the
+  user spells it (renamed or not) and a space; for a **one-letter keyword**
+  only once one more character that is not a space follows ("w c" enters, "w "
+  does not). The keyword and its space become the token and the field keeps
+  the rest (leading spaces dropped). Entering is only from ordinary text in
+  the results, never from inside an action list or another scope. Note that
+  inside a scope only its provider answers, so "g chrome" would no longer find
+  Google Chrome if Google's one-letter keyword entered when typed: declare
+  `entersWhenTyped: false` on keywords that application names or common words
+  start with if that matters more (decision for the web-search module and the
+  owner; SPEC 16 says both "`w cats` enters" and "an app whose name starts
+  with the typed text still ranks first"). MonocleWebSearch enters on typing
+  for every engine today, behind one switch
+  (`WebSearchModel.scopesEnterWhenTyped`), so "g chrome" is a Google search
+  in the live launcher: an open question for the owner.
+- **Inside a scope** the pipeline asks the scope's provider alone
+  (`setQuery(text, scope:)`), with exactly the `Query` that typing the
+  keyword, a space and the text would give it: `keyword` is the declared
+  `ProviderKeyword`, `raw` is "<prefix> <text>" (declared prefix), `text` the
+  query trimmed. The ranker sees that query too (`pipeline.query.keyword` is
+  set, as for an exclusive keyword), and picks and `ActionContext.query` carry
+  "ebay lego" (`LauncherController.effectiveQuery`), so learning is the same
+  with or without a token. An empty scoped field is a query with empty text
+  (show recent searches there); "No Results" is never drawn for it.
+- **Tab** on a row whose `scopeEntry` names a declared scope other than the
+  active one enters it with `scopeEntry.text` in the field; such a row shows
+  "Tab ⇥" (`RowLayout.scopeHintText`) in place of its Command-digit (which
+  still works). A `scopeEntry` naming nothing declared (a switched-off
+  keyword) is ignored: Tab opens the actions. Inside its own scope a row's Tab
+  opens its actions (Search With…, Copy Link).
+- **Leaving**: Escape closes an action list first, then leaves the scope
+  keeping the query as plain text, then hides. Backspace in the empty field
+  removes the token; if the scope was entered by typing, the keyword comes
+  back as typed without its space ("ebay"), and while the field still starts
+  with it the keyword does not enter again (so "so long" can be typed after
+  "so" ⌫). Leaving never enters another scope: "yt cats" typed inside eBay
+  stays text after Escape (the next keystroke may enter). An action's
+  `.setQuery` leaves the scope (the new text may enter one). Hiding the panel
+  leaves it.
+- **Drawing** (DESIGN 4): the token is 28 pt tall, 8 pt inside the field
+  box's leading edge and centred in its height: 4 pt, the 20 pt tile (radius
+  5), 6 pt, the name in 13 pt Medium in the theme's primary text colour, 4
+  pt, "›" in its secondary colour, 10 pt; filled with the engine colour at
+  16 % (light theme) or 28 % (dark). The query text starts 8 pt after it and
+  the placeholder reads `ScopeToken.placeholder`. The field box gets a 1.5 pt
+  inside border in the accent at 60 % (a glass theme, which has no box, gets
+  it on the panel's edge) and the caret takes the accent. **The accent** is the
+  engine's colour where it stands 3:1 against the search box, as the caret
+  must; otherwise the same colour taken toward black (light theme) or white
+  (dark) in tenths until it does (`ScopeTokenLayout.accent`): IMDb's yellow
+  on a light field, MDN's near-black and eBay's blue on a dark one. The
+  accent also tints the token; the tile keeps the engine's own colour. The
+  token's radius is concentric with the field box where the geometry allows
+  (box radius less the 8 pt gap), never squarer than the tile inside it (5 +
+  4 = 9) and never more than a capsule (`ScopeTokenLayout.radius`): 9 for
+  every shipped theme. DESIGN 2.5 says capsule; a capsule round a square tile
+  and inside a 4 to 8 pt field box looked like a pill dropped in, so 9 was
+  chosen by eye from rendered comparisons. In a row a tile fills the app-icon
+  body (824/1024 of the icon box) with the app-icon corner ratio, so it sits
+  level with application icons. The token and the border appear and go
+  without animation (the keystroke path never animates; DESIGN 7's 180 ms is
+  for the motion pass).
+- **Cost**: typing checks for a scope only in text with a space, by one
+  dictionary lookup of the first word. Measured with
+  `KeystrokeBenchmarkTests` (release build with testing, three runs each,
+  before and after, on a machine running the owner's Monocle): median key
+  with every provider 33.7 to 35.3 µs before, 34.7 to 35.4 after; applications
+  alone 2.1 to 2.2 µs before, 2.3 to 2.4 after; the 61,542-entry file index
+  0.429 to 0.444 ms median before, 0.436 to 0.443 after. `Item` is 136 bytes
+  (one reference more): `ScopeEntry` is a small immutable class and the tile
+  case is indirect. With the web-search module's scopes, discovery rows and
+  recent searches integrated (three runs, same machine, the owner's Monocle
+  running): median key with every provider 35.5 to 35.8 µs, applications
+  alone 2.3; the slowest key with every provider 71.1 to 72.2 µs ("s"); the
+  file index 0.430 to 0.436 ms median, p99 1.66 to 1.67 ms, worst 2.2 to 4.6
+  ms (one outlier). The web-search provider alone costs 1.8 to 2.5 µs per
+  query.
+
+### 15.2 Keyword overrides and the catalog
+
+- `registrar.keywordCatalog.entries` lists every keyword every provider
+  declares now, by provider in registration order: `provider`, `title` (the
+  keyword's), `defaultPrefix`, `currentPrefix` (nil while switched off),
+  `exclusive`, `requiresSpace`, `opensScope`, `isManagedByProvider`,
+  `declared`, `isChanged`. Keywords declared only in some states (file
+  search's `~/` and `/` while it is on) are listed only then; they are
+  reserved all the time (`KeywordCatalog.standardReserved`), and as entries
+  they are `isEditable == false`: renaming or switching them off is refused
+  ("“~/” is used for browsing folders and can’t be changed."), because Browse
+  Into writes "~/…" into the field itself.
+- `validate(_:for:)` returns a `KeywordProblem` whose `message` is the
+  sentence to show inline: "Type a keyword.", "A keyword can’t contain
+  spaces.", "A keyword can be at most 24 characters long.", "“~/” is reserved
+  for browsing folders.", "“clip” is already used by Clipboard History.",
+  "“c” would hide “clip”, used by Clipboard History.", "“:x” starts with “:”,
+  used by Emoji and symbols." Spaces around a prefix are dropped first. Two
+  keywords clash when some text would start with both: equal prefixes (case
+  ignored), or one that needs no space starting the other. Only keywords that
+  are on count.
+- `setPrefix(_:for:)`, `setEnabled(_:for:)`, `restoreDefault(for:)` and
+  `restoreAllDefaults()` validate and then write `Settings.keywordOverrides`
+  (the default prefix, in any case, removes the override). The pipeline from
+  `makePipeline` follows the settings, so the next keystroke routes by the new
+  keyword and no relaunch or `keywordsDidChange` is needed.
+- A keyword its provider stores itself (an engine's, in SearchKit's table)
+  goes through `KeywordEditingProvider`: the provider says which keywords it
+  `managesKeyword`, their `defaultPrefix(of:)`, and stores a change in
+  `setKeyword(_:to:)` (nil switches it off; return a sentence to refuse),
+  then declares the new prefix and calls `host.keywordsDidChange`. The catalog
+  validates first and writes nothing to settings for such a keyword.
+  MonocleWebSearch adopts it: an engine keyword renamed on the Keywords page
+  is written into SearchKit's table, so the Search Engines page shows the same
+  keyword. Its on/off box on the Keywords page is dimmed (an engine is
+  switched on and off with the engine, on the Search Engines page), and
+  `setEnabled` through the catalog is refused with a sentence that says so. An override of an
+  engine keyword left in settings by an earlier build is still honoured by the
+  router; a switched-off keyword reaches the provider as plain text, which it
+  never parses as a search (it checks `query.keyword`).
+
+### 15.3 The Index & Keywords window
+
+Status menu > Index & Keywords… (Option-Command-I) and Option-Command-I in the
+panel call `SettingsPresenter.showIndexAndKeywords(page: nil)`; the panel hides
+first. The window (MonocleSettingsUI, `IndexKeywordsWindow.swift`) is a
+standard resizable window with three toolbar tabs, `IndexKeywordsPage`; each
+page is a grouped SwiftUI `Form` hosted in AppKit, and every change applies at
+once. It remembers its frame and last page in
+`Modules/SettingsUI/index-keywords-window.json`; `page: nil` opens the page
+shown last, and `showIndexManagement()` opens Folders.
+
+- **Folders** (`FoldersPage.swift`, over `IndexStatusSource`): the file-search
+  switch, the folder list with counts, last scan and badges, +/−, Rescan Now,
+  suggestions, the Files & Folders explanation, the exclusions and rules. The
+  File Search tab of Settings is now the switch, a summary and "Manage
+  Folders…"; both follow the index through one `IndexChangeRelay`.
+- **Search Engines** (`SearchEnginesPage.swift`) reads a
+  `SearchEngineSettingsSource` (MonocleCore) that MonocleWebSearch publishes in
+  `register` (`WebSearchEngineSource`, over SearchKit's store and history;
+  nothing is read until the page asks). The table of tile, name, keyword and
+  on/off; the Add/Edit sheet with live problems in SearchKit's and the
+  keyword catalog's words, the preview URL for "lego bricks" and the tile;
+  Remember searches per engine; the fallback search (one engine, or none);
+  Clear Search History… and Restore Defaults…, which ask. Once the source is
+  published, Settings > Features no longer shows the old Web Searches pane.
+  - **On/off** is the module's own state (SearchKit's table has none), kept
+    in settings as `modules.WebSearch.disabledEngines`: an engine that is off
+    stays in the table with its edits but has no keyword (and no entry on the
+    Keywords page), no discovery row, no fallback row and is not offered by
+    Search With… (`WebSearchModel.active` is the table without it). The
+    fallback engine cannot be switched off; choose another fallback first.
+  - **Suggestions** stay off: Monocle fetches none yet, so the switch is
+    dimmed and refuses with a sentence (SPEC 16: off by default, per engine).
+- **Keywords** (`KeywordsPage.swift`, over `registrar.keywordCatalog`):
+  Features and Search engines sections, edited in place with the catalog's
+  sentences as you type; on/off, Restore Default per row, Restore All
+  Defaults…; `~/` and `/` read-only. Engine keywords are written into the
+  engine table (15.2), so both pages always agree.

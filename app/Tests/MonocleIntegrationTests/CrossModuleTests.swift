@@ -106,9 +106,13 @@ final class CrossModuleTests: XCTestCase {
         let bare = h.rows("w")
         XCTAssertEqual(bare.first?.item.kind, .app, summary(bare))
         XCTAssertEqual(bare.first?.item.title, "WhatsApp")
-        // The keyword on its own is offered under the results, in the fallback tier.
-        let hint = try XCTUnwrap(bare.firstIndex { $0.item.title == "Search Wikipedia" }, summary(bare))
+        // The engine whose name starts with the letter is offered under the results, in the
+        // fallback tier, as a row that Tab takes into its scope (SPEC 16).
+        let hint = try XCTUnwrap(bare.firstIndex { $0.item.title == "Wikipedia" }, summary(bare))
+        XCTAssertEqual(bare[hint].item.subtitle, "Search Wikipedia")
         XCTAssertEqual(bare[hint].pin, PinLevel.fallback)
+        XCTAssertEqual(bare[hint].item.scopeEntry?.keyword, "w")
+        XCTAssertEqual(bare[hint].item.scopeEntry?.text, "")
         XCTAssertTrue(bare[..<hint].allSatisfy { $0.pin > PinLevel.fallback }, "under every real result")
         // Another engine by its keyword, with the text passed on exactly.
         XCTAssertEqual(h.top("yt lo-fi beats")?.title, "Search YouTube for “lo-fi beats”")
@@ -208,9 +212,15 @@ final class CrossModuleTests: XCTestCase {
                      "youtube", "cats", "garden shed"] {
             let rows = h.rows(text)
             XCTAssertFalse(rows.contains { $0.item.kind == .clipboard }, "a clipboard item for \"\(text)\": \(summary(rows))")
-            // Without a keyword the only web rows are the fallback tier under everything else.
-            for row in rows where row.item.kind == .webSearch {
+            // Without a keyword the only web rows among the real results are the engines
+            // themselves ("youtube" offers YouTube, SPEC 16); every search is in the fallback
+            // tier under everything else.
+            for row in rows where row.item.kind == .webSearch && !row.item.id.key.hasPrefix("engine:") {
                 XCTAssertEqual(row.pin, PinLevel.fallback, "\"\(text)\": \(row.item.title) is among the real results")
+            }
+            for row in rows where row.item.id.key.hasPrefix("engine:") {
+                XCTAssertNil(row.item.payload.url, "\"\(text)\": an engine row opens nothing by itself")
+                XCTAssertNotNil(row.item.scopeEntry, "\"\(text)\": \(row.item.title)")
             }
             XCTAssertFalse(rows.contains { $0.item.title.hasPrefix("Search Wikipedia for") }, "\"\(text)\"")
         }
@@ -435,8 +445,10 @@ final class CrossModuleTests: XCTestCase {
 
     // MARK: The settings side
 
-    /// The Index tab and the first-run step reach file search through `IndexStatusSource` alone:
-    /// the real MonocleFiles behind the real controls, over the made-up home folder.
+    /// The File Search tab, the Folders page of the Index & Keywords window and the first-run
+    /// step reach file search through `IndexStatusSource` alone: the real MonocleFiles behind
+    /// the real controls, over the made-up home folder. The tab and the page share one relay of
+    /// the index's changes, as in the app.
     func testTheIndexTabDrivesTheRealFileSearch() async throws {
         let fresh = await AppHarness(fileSearch: false, clipboardHistory: false)
         defer { fresh.remove() }
@@ -444,12 +456,17 @@ final class CrossModuleTests: XCTestCase {
         let source = try XCTUnwrap(fresh.registrar.service(IndexStatusSource.self))
         var opened: [URL] = []
         let home = fresh.home.path
+        let relay = IndexChangeRelay()
         let tab = IndexPaneViewController(services: .init(
-            store: fresh.settings, indexStatus: { source }, chooser: NoFolders(), openURL: { opened.append($0) },
-            clock: fresh.clock, home: home, locale: Locale(identifier: "en_US")))
+            store: fresh.settings, indexStatus: { source }, relay: relay, locale: Locale(identifier: "en_US"), manageFolders: {}))
         _ = tab.view
         tab.activate()
         defer { tab.deactivate() }
+        let folders = FoldersPageModel(services: FoldersPageServices(
+            store: fresh.settings, indexStatus: { source }, relay: relay, chooser: NoFolders(), openURL: { opened.append($0) },
+            clock: fresh.clock, home: home, locale: Locale(identifier: "en_US")))
+        folders.activate()
+        defer { folders.deactivate() }
         XCTAssertEqual(tab.enableCheckbox.state, .off)
         XCTAssertEqual(tab.summaryLabel.stringValue, IndexPaneModel.offMessage)
 
@@ -467,18 +484,20 @@ final class CrossModuleTests: XCTestCase {
         await fresh.settleFiles()
         XCTAssertEqual(fresh.top("budget")?.title, "Budget 2026.xlsx")
         XCTAssertNil(fresh.rows("garden").first { $0.item.kind == .folder }, "Projects was not chosen")
-        // The tab followed: the box is ticked and the folder has its count.
+        // The tab and the page followed: the box is ticked and the folder has its count.
         XCTAssertEqual(tab.enableCheckbox.state, .on)
-        XCTAssertEqual(tab.folderList.rows.map(\.title), ["~/Documents"])
-        XCTAssertTrue(tab.folderList.rows[0].detail.hasPrefix("9 items"), tab.folderList.rows[0].detail)
-        XCTAssertTrue(tab.rescanButton.isEnabled)
-        // Adding a folder on the tab reaches the index; a folder that does not exist says so.
-        tab.add(paths: [fresh.home.path + "/Projects", fresh.home.path + "/Nowhere"])
+        XCTAssertTrue(folders.isEnabled)
+        XCTAssertEqual(folders.rows.map(\.title), ["~/Documents"])
+        XCTAssertTrue(folders.rows[0].detail.hasPrefix("9 items"), folders.rows[0].detail)
+        XCTAssertTrue(folders.canRescan)
+        // Adding a folder on the page reaches the index; a folder that does not exist says so.
+        folders.add(paths: [fresh.home.path + "/Projects", fresh.home.path + "/Nowhere"])
         await fresh.settleFiles()
         XCTAssertEqual(fresh.top("garden")?.title, "Garden Shed")
-        XCTAssertEqual(tab.folderList.rows.map(\.title), ["~/Documents", "~/Projects", "~/Nowhere"])
-        XCTAssertEqual(tab.folderList.rows[2].badge?.text, "Not Found")
-        XCTAssertEqual(tab.folderList.rows[2].toolTip, "Folder not found")
+        XCTAssertEqual(folders.rows.map(\.title), ["~/Documents", "~/Projects", "~/Nowhere"])
+        XCTAssertEqual(folders.rows[2].badge?.text, "Not Found")
+        XCTAssertEqual(folders.rows[2].toolTip, "Folder not found")
+        XCTAssertTrue(tab.summaryLabel.stringValue.contains("in 3 folders."), "the tab's summary followed: \(tab.summaryLabel.stringValue)")
         // The box on the tab switches it off again; the folders stay listed.
         tab.enableCheckbox.performClick(nil)
         XCTAssertFalse(source.isEnabled)

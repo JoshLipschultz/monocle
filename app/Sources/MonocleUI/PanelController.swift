@@ -3,6 +3,8 @@ import MonocleCore
 
 /// Borderless panels cannot become key unless they say so.
 final class LauncherPanel: NSPanel {
+    /// The panel's chords (`PanelChord`). Asked first from `sendEvent` for every key-down with
+    /// Command, and again from `performKeyEquivalent` if that pass is reached; true: handled.
     var keyEquivalentHandler: ((NSEvent) -> Bool)?
     /// Called just before and just after a key-down is dispatched into the panel,
     /// so the keystroke interval starts at the event instead of the text change.
@@ -13,8 +15,14 @@ final class LauncherPanel: NSPanel {
     override func sendEvent(_ event: NSEvent) {
         guard event.type == .keyDown else { return super.sendEvent(event) }
         keyDownWillDispatch?(event)
+        defer { keyDownDidDispatch?() }
+        // Command chords are caught here, before the window dispatches the key: the panel does
+        // not activate Monocle, and with another app active the key-equivalent pass that would
+        // reach `performKeyEquivalent` is not reliably made (Command-comma did nothing). An
+        // event handled here goes no further; one that is not goes on as before, and
+        // `performKeyEquivalent` remains the fallback.
+        if PanelChord.mayBeChord(event.modifierFlags), keyEquivalentHandler?(event) == true { return }
         super.sendEvent(event)
-        keyDownDidDispatch?()
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if keyEquivalentHandler?(event) == true { return true }
@@ -32,7 +40,11 @@ public final class PanelController: NSObject, NSWindowDelegate {
     public var recorder: LatencyRecorder?
     /// Command-comma in the panel: the panel hides, then this runs (the app opens Settings).
     public var onShowSettings: (() -> Void)?
-    private let panel: LauncherPanel
+    /// Option-Command-I in the panel: the panel hides, then this runs (the app opens the Index &
+    /// Keywords window).
+    public var onShowIndexAndKeywords: (() -> Void)?
+    /// Internal so tests can hand synthetic key-downs to `sendEvent` without the panel on screen.
+    let panel: LauncherPanel
     private var appliedScale: CGFloat = 0
     private var theme: Theme
 
@@ -162,32 +174,36 @@ public final class PanelController: NSObject, NSWindowDelegate {
     // MARK: Key equivalents
 
     /// An accessory app has no menu bar of its own, so the chords a menu would carry are routed
-    /// here: Command-comma, Command-1 ... Command-9 for the visible rows, Command-W and Command-Q
-    /// (`closesPanel`), Emoji & Symbols, and the editing chords.
+    /// here, through one table (`PanelChord`): Command-comma, Option-Command-I, Command-1 ...
+    /// Command-9 for the visible rows, Command-W and Command-Q (`closesPanel`), Emoji & Symbols,
+    /// and the editing chords. Returns false for anything else, which then reaches the field.
     private func handleKeyEquivalent(_ event: NSEvent) -> Bool {
-        if PanelController.isSettingsChord(modifiers: event.modifierFlags, characters: event.charactersIgnoringModifiers) {
+        guard let chord = PanelChord.chord(modifiers: event.modifierFlags, characters: ChordCharacters.of(event))
+        else { return false }
+        switch chord {
+        case .settings:
+            Log.line("panel: Command-comma, opening Settings")
             hide()
             onShowSettings?()
-            return true
-        }
-        if let digit = LauncherController.commandDigit(modifiers: event.modifierFlags,
-                                                       characters: event.charactersIgnoringModifiers) {
-            launcher.handle(.commandDigit(digit))
-            return true
-        }
-        let chord = WindowChord.chord(modifiers: event.modifierFlags, characters: event.charactersIgnoringModifiers)
-        if PanelController.closesPanel(chord) {
+        case .indexAndKeywords:
+            Log.line("panel: Option-Command-I, opening Index & Keywords")
             hide()
-            return true
-        }
-        if chord == .characterPalette {
+            onShowIndexAndKeywords?()
+        case .commandDigit(let digit):
+            launcher.handle(.commandDigit(digit))
+        case .closePanel:
+            hide()
+        case .characterPalette:
             // The Edit menu's Emoji & Symbols; what is picked goes into the search field.
             NSApp.orderFrontCharacterPalette(nil)
-            return true
+        case .edit(let action):
+            // To the panel's own first responder (the field editor) first: with Monocle not
+            // active, the nil-targeted search through the key window is the path in doubt.
+            if let responder = panel.firstResponder, responder.responds(to: action),
+               NSApp.sendAction(action, to: responder, from: self) { return true }
+            return NSApp.sendAction(action, to: nil, from: self)
         }
-        guard let action = PanelController.editAction(modifiers: event.modifierFlags,
-                                                      characters: event.charactersIgnoringModifiers) else { return false }
-        return NSApp.sendAction(action, to: nil, from: self)
+        return true
     }
 
     /// Command-W closes the panel, as it closes any window. Command-Q closes it too and does NOT

@@ -56,6 +56,22 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     public private(set) var itemQuery = ""
     public private(set) var textChangeCount = 0
 
+    // MARK: Search scope (SPEC 16)
+
+    /// The keyword as typed when the scope was entered by typing it ("ebay"); nil when Tab
+    /// entered it. Backspace in the empty field puts it back (without its space).
+    private var scopeTypedWord: String?
+    /// After Backspace took a typed token away, the same keyword does not enter again while it
+    /// is still the field's first word: "so" ⌫ space types "so " as text, so a phrase that
+    /// starts with a scope keyword can still be typed. Any other first word ("wa" after "w")
+    /// ends it, and text an action puts in the field is never held back.
+    private var suppressedScopeWord: String?
+
+    /// The text the item was found with, as providers and the ranker saw it: inside a scope,
+    /// the keyword, a space and the query ("ebay lego"), so actions and learning see the same
+    /// text as when "ebay lego" is typed without a token.
+    public var effectiveQuery: String { state.scope.map { $0.raw(for: itemQuery) } ?? itemQuery }
+
     // MARK: Text that finds nothing (yet)
 
     /// How long text that finds nothing must stand before the list says "No Results".
@@ -115,6 +131,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     }
 
     public var mode: LauncherState.Mode { state.mode }
+    /// The active search scope (SPEC 16), or nil.
+    public var scope: SearchScope? { state.scope }
     public var selectedItem: Item? {
         results.indices.contains(state.results.selected) ? results[state.results.selected].item : nil
     }
@@ -149,7 +167,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     }
 
     /// `timed: false` for a change that is not a keystroke (an action replacing the query).
-    private func textChanged(_ typed: String, timed: Bool = true) {
+    /// `mayEnterScope: false` when the text is what is left after leaving a scope: a query
+    /// that starts with another engine's keyword ("yt cats" typed inside eBay) stays text.
+    private func textChanged(_ typed: String, timed: Bool = true, mayEnterScope: Bool = true) {
         let t0 = CACurrentMediaTime()
         textChangeCount += 1
         // The field is one line: pasted line breaks become spaces.
@@ -163,9 +183,14 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         var engineSeconds = 0.0
         switch state.mode {
         case .results:
+            if state.scope == nil, mayEnterScope, let entered = typedScopeEntry(text) {
+                // The keyword and its space became the token; the field keeps what follows.
+                enterScope(entered.scope, text: entered.rest, typedWord: String(text.prefix { $0 != " " }))
+                text = entered.rest
+            }
             itemQuery = text
             let engine = Signposts.signposter.beginInterval("Engine")
-            results = pipeline.setQuery(text)
+            results = pipeline.setQuery(text, scope: state.scope)
             Signposts.signposter.endInterval("Engine", engine)
             engineSeconds = CACurrentMediaTime() - t0
             state.results.reset(count: results.count)
@@ -199,6 +224,51 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         ], queryLength: text.count, resultCount: state.active.count)
     }
 
+    /// Whether this text, typed with no scope active, enters one (`QueryPipeline.scopeEntered`).
+    /// Nothing is looked up for text without a space.
+    private func typedScopeEntry(_ text: String) -> (scope: SearchScope, rest: String)? {
+        if let word = suppressedScopeWord {
+            // The first word, not a prefix of the text: "wa 2+2" after "w" was backspaced is Wolfram Alpha's.
+            let first = text.prefix { $0 != " " }
+            if first.compare(word, options: .caseInsensitive) == .orderedSame { return nil }
+            suppressedScopeWord = nil
+        }
+        return pipeline.scopeEntered(byTyping: text)
+    }
+
+    /// Puts the scope's token in the field and `text` after it. The caller runs the query.
+    private func enterScope(_ scope: SearchScope, text: String, typedWord: String?) {
+        state.enterScope(scope)
+        scopeTypedWord = typedWord
+        suppressedScopeWord = nil
+        content.setScope(scope.token)
+        content.placeholderText = scope.token.placeholder
+        content.text = text
+    }
+
+    /// Takes the token away (the reducer has cleared the scope). Escape keeps the query as plain
+    /// text; Backspace in the empty field puts back the keyword as typed, without its space, so
+    /// one Backspace undoes the space that made the token.
+    private func leaveScope(byBackspace: Bool) {
+        content.setScope(nil)
+        content.placeholderText = LauncherController.searchPlaceholder
+        var text = itemQuery
+        if byBackspace {
+            text = scopeTypedWord ?? ""
+            suppressedScopeWord = scopeTypedWord
+        }
+        scopeTypedWord = nil
+        content.text = text
+        textChanged(text, mayEnterScope: false)
+    }
+
+    /// Tab on a row that names a search scope other than the one active: the scope, with the
+    /// row's text in the field (an engine row: empty; a fallback row: what was typed).
+    private func scopeToEnter(from item: Item) -> SearchScope? {
+        guard let entry = item.scopeEntry, let scope = pipeline.scope(for: entry), scope != state.scope else { return nil }
+        return scope
+    }
+
     private func filterActions(_ text: String) {
         if text.isEmpty {
             shownActions = allActions
@@ -221,8 +291,15 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             switch state.mode {
             case .results:
                 let item = results[index].item
+                // A row that Tab takes into a search scope says so where its Command-digit would be;
+                // the active scope's own submit row says Return.
+                var hint = hint
+                if let entry = item.scopeEntry, let scope = pipeline.scope(for: entry) {
+                    hint = scope == state.scope ? RowLayout.returnHintText : RowLayout.scopeHintText
+                }
                 out.append(RowModel(key: item.id.description, title: shownTitle(of: item), subtitle: item.subtitle, hint: hint,
-                                    icon: icons.image(for: item.icon), iconIsTemplate: icons.isTemplate(item.icon)))
+                                    icon: icons.image(for: item.icon), iconIsTemplate: icons.isTemplate(item.icon),
+                                    iconIsTile: item.icon.isTile))
             case .actions:
                 let action = shownActions[index]
                 // A notice is not something to pick: no Command-digit beside it.
@@ -230,7 +307,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
                 out.append(RowModel(key: "action:" + action.id.rawValue,
                                     title: action.needsConfirmation ? LauncherController.withEllipsis(action.title) : action.title,
                                     subtitle: action.subtitle, hint: isNotice ? "" : hint,
-                                    icon: icons.image(for: action.icon), iconIsTemplate: icons.isTemplate(action.icon)))
+                                    icon: icons.image(for: action.icon), iconIsTemplate: icons.isTemplate(action.icon),
+                                    iconIsTile: action.icon.isTile))
             }
         }
         return out
@@ -440,7 +518,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// the selection back on `id` if that item is still among the results.
     private func requery(keeping id: ItemID?) {
         asksFirst.removeAll(keepingCapacity: true)
-        results = pipeline.setQuery(itemQuery)
+        results = pipeline.setQuery(itemQuery, scope: state.scope)
         state.results.reset(count: results.count)
         resultsChangedByTyping()
         if let id, let i = results.firstIndex(where: { $0.item.id == id }) { state.results.select(i) }
@@ -450,6 +528,12 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     // MARK: Keys
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        // Backspace with nothing to delete takes a search scope's token away (SPEC 16).
+        if commandSelector == #selector(NSResponder.deleteBackward(_:)), state.scope != nil, state.mode == .results,
+           textView.string.isEmpty, !textView.hasMarkedText() {
+            handle(.deleteBackwardInEmptyField)
+            return true
+        }
         guard let key = LauncherController.key(for: commandSelector) else { return false }
         handle(key)
         return true
@@ -492,6 +576,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         case .runAction(let index): runAction(index: index)
         case .closeActions: closeActions()
         case .hide: requestHide()
+        case .leaveScope(let byBackspace): leaveScope(byBackspace: byBackspace)
         }
     }
 
@@ -509,7 +594,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     // MARK: Actions
 
     private func context(for item: Item) -> ActionContext {
-        ActionContext(item: item, query: itemQuery, host: actionHost)
+        ActionContext(item: item, query: effectiveQuery, host: actionHost)
     }
 
     private func runDefault(row: Int) {
@@ -523,6 +608,13 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     private func openActions(row: Int) {
         guard results.indices.contains(row) else { return }
         let item = results[row].item
+        if let scope = scopeToEnter(from: item) {
+            // Tab on an engine row or a fallback row enters its scope instead of listing actions.
+            let text = item.scopeEntry?.text ?? ""
+            enterScope(scope, text: text, typedWord: nil)
+            textChanged(text)
+            return
+        }
         let list = actions.actions(for: context(for: item))
         guard !list.isEmpty else { return }
         actionItem = item
@@ -586,7 +678,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         levels = []
         shownActions = []
         content.text = itemQuery
-        content.placeholderText = LauncherController.searchPlaceholder
+        content.placeholderText = state.scope?.token.placeholder ?? LauncherController.searchPlaceholder
         if !pendingIndexChanges.isEmpty {
             let changed = pendingIndexChanges
             pendingIndexChanges = []
@@ -609,7 +701,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         case .dismiss, .keepOpen, .setQuery:
             // The pick is reported with the ITEM query, also when the action came from the Tab list.
             if action.countsAsPick {
-                pipeline.recordPick(item: item, position: position, actionID: action.id, queryText: itemQuery, date: clock.now())
+                pipeline.recordPick(item: item, position: position, actionID: action.id, queryText: effectiveQuery,
+                                    date: clock.now())
             }
         }
         switch outcome {
@@ -621,6 +714,15 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             requery(keeping: item.id)
         case .setQuery(let text):
             leaveActions()
+            // The action sets the whole field: any scope goes, and the text may enter one again
+            // (also the one Backspace just left: Return on the eBay row after "ebay ⌫" enters eBay).
+            suppressedScopeWord = nil
+            if state.scope != nil {
+                state.leaveScope()
+                scopeTypedWord = nil
+                content.setScope(nil)
+                content.placeholderText = LauncherController.searchPlaceholder
+            }
             content.text = text
             textChanged(text, timed: false)
         case .showActions(let title, let list):
@@ -655,6 +757,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         heldRows = nil
         lastResultRows = []
         state.resetAll()
+        scopeTypedWord = nil
+        suppressedScopeWord = nil
+        content.setScope(nil)
         actionItem = nil
         levels = []
         pendingIndexChanges = []

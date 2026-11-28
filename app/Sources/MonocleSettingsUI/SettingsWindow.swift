@@ -110,8 +110,9 @@ final class SettingsTabViewController: NSTabViewController {
     }
 }
 
-/// Opens the settings window: the status menu's "Settings…" and Command-comma
-/// in the panel call `showSettings`, "File Search Settings…" calls `showIndexManagement`.
+/// Opens the settings window and the Index & Keywords window: the status menu's "Settings…" and
+/// Command-comma in the panel call `showSettings`; "Index & Keywords…" and Option-Command-I call
+/// `showIndexAndKeywords(page:)` (and `showIndexManagement`, its Folders page).
 ///
 /// Nothing is built until the window is first asked for. Each time it opens
 /// its tabs are made afresh, so they show what is registered and saved now.
@@ -185,11 +186,9 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
         let index = IndexPaneViewController(services: .init(
             store: registrar.settings,
             indexStatus: { [registrar] in registrar.service(IndexStatusSource.self) },
-            chooser: chooser,
-            openURL: openURL,
-            clock: registrar.clock,
-            home: NSHomeDirectory(),
-            locale: .current))
+            relay: indexRelay,
+            locale: .current,
+            manageFolders: { [weak self] in self?.showIndexAndKeywords(page: .folders) }))
         var tabs: [SettingsTabViewController.Tab] = [
             .init(id: SettingsTabViewController.generalID, symbol: "gearshape", controller: general),
         ]
@@ -197,7 +196,11 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
         if hasIndex {
             tabs.append(.init(id: SettingsTabViewController.indexID, symbol: "folder.badge.gearshape", controller: index))
         }
-        let panes = CommandsModel.panes(settingsPanes: registrar.settingsPanes, menuCommands: registrar.menuCommands)
+        // Once a module publishes the engine table to the Index & Keywords window, its old page here goes.
+        let enginesElsewhere = registrar.service(SearchEngineSettingsSource.self) != nil
+        let panes = CommandsModel.panes(settingsPanes: registrar.settingsPanes.filter {
+            !(enginesElsewhere && $0.id == SettingsWindowPresenter.webSearchPaneID)
+        }, menuCommands: registrar.menuCommands)
         if let paneObserver { registrar.removeSettingsPaneObserver(paneObserver) }
         paneObserver = nil
         if !panes.isEmpty {
@@ -216,11 +219,48 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
     /// and the status menu's Manage Index…, are left out.
     var hasIndex: Bool { registrar.service(IndexStatusSource.self) != nil }
 
+    // MARK: The Index & Keywords window
+
+    /// The web-search module's page in Settings ("Search Engines"), which edits the same engine table.
+    static let webSearchPaneID = "WebSearch"
+
+    /// Shared by the File Search tab and the Folders page: the index has one listener slot.
+    let indexRelay = IndexChangeRelay()
+
+    private(set) lazy var indexKeywords = IndexKeywordsWindowController(storage: registrar.storage) { [unowned self] window in
+        self.indexKeywordsServices(window: window)
+    }
+
+    /// What the three pages are made from, looked up now (when the window opens).
+    func indexKeywordsServices(window: @escaping () -> NSWindow?) -> IndexKeywordsServices {
+        let confirmer = fieldServices.confirmer
+        return IndexKeywordsServices(
+            folders: FoldersPageServices(store: registrar.settings,
+                                         indexStatus: { [registrar] in registrar.service(IndexStatusSource.self) },
+                                         relay: indexRelay, chooser: chooser, openURL: openURL, clock: registrar.clock,
+                                         home: NSHomeDirectory(), locale: .current, window: window),
+            searchEngines: SearchEnginesPageServices(source: { [registrar] in registrar.service(SearchEngineSettingsSource.self) },
+                                                     confirmer: confirmer,
+                                                     openWebSearchSettings: { [weak self] in self?.showWebSearchSettings() },
+                                                     window: window),
+            keywords: KeywordsPageServices(catalog: registrar.keywordCatalog, confirmer: confirmer, window: window))
+    }
+
+    /// The Search Engines page of Settings, for when the engine table is not published to the Index & Keywords window.
+    func showWebSearchSettings() {
+        show(tab: SettingsTabViewController.commandsID)
+        let commands = tabController?.tabs.first { $0.id == SettingsTabViewController.commandsID }?.controller as? CommandsPaneViewController
+        commands?.show(paneID: SettingsWindowPresenter.webSearchPaneID)
+    }
+
     // MARK: SettingsPresenter
 
     func showSettings() { show(tab: nil) }
 
-    func showIndexManagement() { show(tab: SettingsTabViewController.indexID) }
+    /// The file index's settings are the Folders page of the Index & Keywords window now.
+    func showIndexManagement() { showIndexAndKeywords(page: .folders) }
+
+    func showIndexAndKeywords(page: IndexKeywordsPage?) { indexKeywords.show(page: page) }
 
     func showAbout() { show(tab: SettingsTabViewController.aboutID) }
 
@@ -346,7 +386,10 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
         window?.makeFirstResponder(nil)
         // The tabs are made again next time; dropping them now also returns the index's change callback.
         dropContent()
-        // Monocle has no other window to be active for: the app the user was in gets the keyboard back.
-        NSApp.deactivate()
+        // Unless the Index & Keywords window is still open, Monocle has no other window to be
+        // active for: the app the user was in gets the keyboard back.
+        if !NSApp.windows.contains(where: { $0 !== window && $0.isVisible && $0.canBecomeKey && !($0 is NSPanel) }) {
+            NSApp.deactivate()
+        }
     }
 }

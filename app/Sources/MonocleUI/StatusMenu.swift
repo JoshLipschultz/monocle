@@ -16,7 +16,8 @@ public struct StatusMenuModel {
     /// app, a settings value was bad, a theme file could not be read). Empty when all is well:
     /// the menu then holds commands only.
     public var problems: [String]
-    /// There is a file index to manage: "File Search Settings…" is offered.
+    /// There is a window for the index and the keywords: "Index & Keywords…" (Option-Command-I)
+    /// is offered.
     public var hasIndexManagement: Bool
 
     public init(launcherShortcut: (key: String, modifiers: NSEvent.ModifierFlags)? = nil, themeNames: [String],
@@ -34,8 +35,9 @@ public struct StatusMenuModel {
 
 /// Builds the menu and routes its commands to closures.
 ///
-/// Top to bottom: Show Launcher (with the shortcut), any problem lines, then Theme, Settings…,
-/// File Search Settings… (when there is an index), Rescan Apps and Files, the modules' commands,
+/// Top to bottom: Show Launcher (with the shortcut), any problem lines, then Theme, Settings…
+/// (Command-comma), Index & Keywords… (Option-Command-I, when a settings window can show it),
+/// Rescan Apps and Files, the modules' commands,
 /// About Monocle and Quit Monocle. Holding Option turns the rescan into Show Timing Summary, which is for
 /// measuring, not for every day (`Monocle --timing-report` prints the same).
 @MainActor
@@ -43,7 +45,10 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
     /// What it reloads: the applications, the file index and every other provider's data.
     /// (The File Search tab's own button, under the folder list, stays "Rescan Now".)
     public static let rescanTitle = "Rescan Apps and Files"
-    public static let fileSearchTitle = "File Search Settings…"
+    /// The Index & Keywords window: Folders, Search Engines, Keywords (SPEC 16, 18).
+    public static let indexAndKeywordsTitle = "Index & Keywords…"
+    /// Its key equivalent, shown in the menu and also handled by the launcher panel (`PanelChord`).
+    public static let indexAndKeywordsKey = (key: "i", modifiers: NSEvent.ModifierFlags([.option, .command]))
     public static let timingTitle = "Show Timing Summary"
 
     public var model: () -> StatusMenuModel
@@ -75,9 +80,33 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 
     public func menuNeedsUpdate(_ menu: NSMenu) { populate(menu) }
 
-    /// The menu-bar glyph: a monocle (a ring and its chain), drawn as a template so the menu bar
-    /// colours it. Not the system's magnifying glass, which reads as Spotlight.
-    public static func glyph() -> NSImage {
+    /// The menu-bar glyph's file in the app's Resources: the design's vector glyph (concept A,
+    /// SPEC 18), 18 x 18 pt, black on transparency. `scripts/make_app.sh` copies it from
+    /// `Resources/`.
+    public static let glyphResource = (name: "MonocleTemplate", extension: "pdf")
+
+    /// The menu-bar glyph: a monocle (a lens ring and its bead chain), as a template image so the
+    /// menu bar colours it. Not the system's magnifying glass, which reads as Spotlight. The
+    /// app's bundled `MonocleTemplate.pdf` when there is one; otherwise (tests, `swift run`) the
+    /// same shape drawn here.
+    public static func glyph(in bundle: Bundle = .main) -> NSImage {
+        if let url = bundle.url(forResource: glyphResource.name, withExtension: glyphResource.extension),
+           let image = glyph(contentsOf: url) { return image }
+        return drawnGlyph()
+    }
+
+    /// The glyph read from a file, sized to 18 x 18 pt and marked as a template; nil when the
+    /// file is missing or not an image.
+    public static func glyph(contentsOf url: URL) -> NSImage? {
+        guard let image = NSImage(contentsOf: url), image.isValid else { return nil }
+        image.size = NSSize(width: 18, height: 18)
+        image.isTemplate = true
+        image.accessibilityDescription = "Monocle"
+        return image
+    }
+
+    /// The glyph drawn in code: the fallback when the bundle has no file for it.
+    public static func drawnGlyph() -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             let ring = NSBezierPath(ovalIn: NSRect(x: 1.75, y: 5.75, width: 10.5, height: 10.5))
             ring.lineWidth = 1.6
@@ -131,7 +160,11 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
         let settingsItem = command("Settings…", #selector(settings))
         settingsItem.keyEquivalent = ","
         settingsItem.keyEquivalentModifierMask = [.command]
-        if m.hasIndexManagement { _ = command(StatusMenuController.fileSearchTitle, #selector(manageIndex)) }
+        if m.hasIndexManagement {
+            let index = command(StatusMenuController.indexAndKeywordsTitle, #selector(manageIndex))
+            index.keyEquivalent = StatusMenuController.indexAndKeywordsKey.key
+            index.keyEquivalentModifierMask = StatusMenuController.indexAndKeywordsKey.modifiers
+        }
         _ = command(StatusMenuController.rescanTitle, #selector(reindex))
         // The same place in the menu while Option is held.
         let timingItem = command(StatusMenuController.timingTitle, #selector(timing))

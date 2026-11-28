@@ -1,0 +1,369 @@
+import AppKit
+import XCTest
+import MonocleCore
+import MonocleUI
+import MonocleTestSupport
+@testable import MonocleSettingsUI
+
+/// The Index & Keywords window's pieces without the window: placement, the toolbar pages, the
+/// presenter's wiring, the shared index listener, and each page's model over fakes.
+@MainActor
+final class IndexKeywordsWindowTests: XCTestCase {
+    func testPlacementIsSavedAndClamped() throws {
+        let storage = TemporaryStorage.make("monocle-indexwindow")
+        defer { TemporaryStorage.remove(storage) }
+        XCTAssertNil(IndexKeywordsPlacement.load(from: storage))
+        let saved = IndexKeywordsPlacement(x: 100, y: 120, width: 720, height: 640, page: "keywords")
+        XCTAssertTrue(saved.save(to: storage))
+        XCTAssertEqual(IndexKeywordsPlacement.load(from: storage), saved)
+        XCTAssertEqual(IndexKeywordsPlacement.load(from: storage)?.savedPage, .keywords)
+        XCTAssertEqual(IndexKeywordsPlacement.file(in: storage).deletingLastPathComponent(), storage.moduleDirectory("SettingsUI"))
+        XCTAssertNotEqual(IndexKeywordsPlacement.file(in: storage), WindowPlacement.file(in: storage), "Settings keeps its own place")
+        try Data("{\"x\":1}".utf8).write(to: IndexKeywordsPlacement.file(in: storage))
+        XCTAssertNil(IndexKeywordsPlacement.load(from: storage), "a broken file is ignored")
+
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 875)
+        let minimum = CGSize(width: 560, height: 440)
+        XCTAssertEqual(IndexKeywordsPlacement.frame(saved: saved, minimum: minimum, visibleFrames: [screen]),
+                       CGRect(x: 100, y: 120, width: 720, height: 640), "the size and the place the user gave it")
+        // Smaller than the minimum (a hand edit): grown.
+        let tiny = IndexKeywordsPlacement(x: 100, y: 100, width: 50, height: 50)
+        XCTAssertEqual(IndexKeywordsPlacement.frame(saved: tiny, minimum: minimum, visibleFrames: [screen])?.size, minimum)
+        // Hanging off the edge: moved on; larger than the screen: shrunk to it.
+        let off = IndexKeywordsPlacement(x: 1200, y: -100, width: 700, height: 600)
+        XCTAssertEqual(IndexKeywordsPlacement.frame(saved: off, minimum: minimum, visibleFrames: [screen]),
+                       CGRect(x: 740, y: 0, width: 700, height: 600))
+        let huge = IndexKeywordsPlacement(x: 0, y: 0, width: 3000, height: 2000)
+        XCTAssertEqual(IndexKeywordsPlacement.frame(saved: huge, minimum: minimum, visibleFrames: [screen])?.size, screen.size)
+        // On a display that is gone: centred by the caller.
+        XCTAssertNil(IndexKeywordsPlacement.frame(saved: IndexKeywordsPlacement(x: 5000, y: 0, width: 700, height: 600),
+                                                  minimum: minimum, visibleFrames: [screen]))
+        XCTAssertNil(IndexKeywordsPlacement.frame(saved: nil, minimum: minimum, visibleFrames: [screen]))
+    }
+
+    func rig() -> (SettingsWindowPresenter, ModuleRegistrar, StorageRoot, () -> [URL]) {
+        let storage = TemporaryStorage.make("monocle-indexwindow")
+        let registrar = ModuleRegistrar(storage: storage, settings: SettingsStore(storage: storage), clock: FixedClock(date: fixedNow))
+        var opened: [URL] = []
+        let presenter = SettingsWindowPresenter(registrar: registrar, launchAtLogin: FakeLogin(), chooser: FakeChooser(),
+                                                openURL: { opened.append($0) })
+        return (presenter, registrar, storage, { opened })
+    }
+
+    /// Three pages in the toolbar, in the order and with the names and symbols of SPEC 16 and
+    /// DESIGN 6.3; the window itself is never made in a test.
+    func testThePagesAndTheirOrder() throws {
+        let (presenter, registrar, storage, _) = rig()
+        defer { TemporaryStorage.remove(storage) }
+        for p in keywordProviders() { registrar.add(provider: p) }
+        let controller = presenter.indexKeywords
+        let tabs = controller.makeTabs()
+        _ = tabs.view   // loaded, as in a window, but not put in one
+        XCTAssertEqual(tabs.tabStyle, .toolbar)
+        XCTAssertEqual(tabs.tabViewItems.map(\.label), ["Folders", "Search Engines", "Keywords"])
+        XCTAssertEqual(tabs.tabViewItems.compactMap { $0.identifier as? String }, ["folders", "searchEngines", "keywords"])
+        for page in IndexKeywordsPage.allCases {
+            XCTAssertNotNil(NSImage(systemSymbolName: page.symbol, accessibilityDescription: nil), page.symbol)
+        }
+        XCTAssertEqual(tabs.selectedPage, .folders)
+        var changes: [IndexKeywordsPage] = []
+        tabs.onPageChange = { changes.append($0) }
+        tabs.select(.keywords)
+        XCTAssertEqual(tabs.selectedPage, .keywords)
+        XCTAssertEqual(changes, [.keywords])
+        // The pages were made from the registrar: the catalog's keywords, no engine table yet.
+        XCTAssertTrue(tabs.keywords.entries.contains { $0.defaultPrefix == "clip" })
+        XCTAssertFalse(tabs.searchEngines.hasSource)
+        XCTAssertFalse(tabs.folders.hasIndex)
+
+        // Which page opens: the one asked for, else the one shown last in this run, else the
+        // one saved, else Folders.
+        XCTAssertEqual(controller.pageToShow(nil), .folders, "the page the tabs opened on")
+        let fresh = IndexKeywordsWindowController(storage: storage) { _ in presenter.indexKeywordsServices(window: { nil }) }
+        XCTAssertEqual(fresh.pageToShow(nil), .folders)
+        IndexKeywordsPlacement(x: 0, y: 0, width: 700, height: 600, page: "searchEngines").save(to: storage)
+        XCTAssertEqual(fresh.pageToShow(nil), .searchEngines)
+        XCTAssertEqual(fresh.pageToShow(.keywords), .keywords)
+        XCTAssertNil(controller.window, "nothing is put on screen")
+    }
+
+    /// The presenter hands the pages the registrar's services, looked up when the window opens.
+    func testThePresenterWiresThePagesToWhatIsRegistered() throws {
+        let (presenter, registrar, storage, opened) = rig()
+        defer { TemporaryStorage.remove(storage) }
+        let index = FakeIndex([IndexFolderStatus(path: "~/Desktop", entryCount: 3)])
+        let engines = FakeEngines()
+        registrar.provide(IndexStatusSource.self, index)
+        registrar.provide(SearchEngineSettingsSource.self, engines)
+        let services = presenter.indexKeywordsServices(window: { nil })
+        let folders = FoldersPageModel(services: services.folders)
+        XCTAssertTrue(folders.hasIndex)
+        XCTAssertTrue(services.folders.relay === presenter.indexRelay, "one listener slot, shared with the File Search tab")
+        folders.openPrivacySettings()
+        XCTAssertEqual(opened(), [IndexPaneModel.filesAndFoldersURL])
+        let search = SearchEnginesPageModel(services: services.searchEngines)
+        XCTAssertTrue(search.hasSource)
+        XCTAssertEqual(search.engines.count, engines.engines.count)
+        XCTAssertTrue(services.keywords.catalog === registrar.keywordCatalog)
+
+        // With the engine table here, Settings no longer shows its old Web Searches page.
+        registrar.add(settingsPane: SettingsPane(id: "WebSearch", title: "Web Searches", symbol: "magnifyingglass") {
+            [SettingsField(id: "x", label: "X", kind: .toggle, get: { .bool(true) })]
+        })
+        registrar.add(settingsPane: SettingsPane(id: "Calc", title: "Calculator", symbol: "equal.square") {
+            [SettingsField(id: "y", label: "Y", kind: .toggle, get: { .bool(true) })]
+        })
+        let tabs = presenter.makeTabs(version: "1", icon: nil, keyName: KeyNames.usANSI)
+        XCTAssertEqual((tabs.first { $0.id == "commands" }?.controller as? CommandsPaneViewController)?.panes.map(\.id), ["Calc"])
+        XCTAssertEqual(tabs.first { $0.id == "index" }?.controller.title, "File Search")
+    }
+
+    func testTheIndexListenerIsSharedAndGivenBack() {
+        let relay = IndexChangeRelay()
+        let index = FakeIndex([])
+        var heard: [String] = []
+        let a = relay.listen(to: index) { heard.append("tab") }
+        let b = relay.listen(to: index) { heard.append("page") }
+        XCTAssertNotNil(index.onChange)
+        index.onChange?()
+        XCTAssertEqual(heard, ["tab", "page"])
+        relay.stop(a)
+        index.onChange?()
+        XCTAssertEqual(heard, ["tab", "page", "page"])
+        XCTAssertNotNil(index.onChange, "still held for the other listener")
+        relay.stop(b)
+        XCTAssertNil(index.onChange, "given back with the last listener")
+        XCTAssertEqual(relay.listenerCount, 0)
+    }
+}
+
+@MainActor
+final class SearchEnginesPageTests: XCTestCase {
+    func model(_ source: FakeEngines?, confirmer: FakeConfirmer = FakeConfirmer(), opened: Counter = Counter()) -> SearchEnginesPageModel {
+        SearchEnginesPageModel(services: SearchEnginesPageServices(source: { source }, confirmer: confirmer,
+                                                                   openWebSearchSettings: { opened.count += 1 }))
+    }
+
+    func testSwitchesFallbackAndRemoval() {
+        let source = FakeEngines()
+        let page = model(source)
+        XCTAssertEqual(page.engines.map(\.name).prefix(3), ["Google", "Wikipedia", "eBay"])
+        XCTAssertNil(page.selected)
+        page.selection = "ebay"
+        XCTAssertEqual(page.selected?.name, "eBay")
+        XCTAssertFalse(page.selected?.showsSuggestions ?? true, "suggestions are off until turned on")
+
+        page.setEnabled(false, for: "ebay")
+        page.setRemembersSearches(false, for: "ebay")
+        page.setShowsSuggestions(true, for: "google")
+        page.setFallback("wikipedia")
+        XCTAssertEqual(source.calls, ["enabled ebay false", "remember ebay false", "suggest google true", "fallback wikipedia"])
+        XCTAssertEqual(page.fallbackID, "wikipedia")
+        XCTAssertFalse(page.selected?.isEnabled ?? true)
+        page.setFallback(nil)
+        XCTAssertNil(page.fallbackID)
+
+        // A refusal is shown in a sentence and changes nothing.
+        source.refusal = "The saved searches could not be read, so changes are not kept."
+        page.setEnabled(true, for: "ebay")
+        XCTAssertEqual(page.notice, source.refusal)
+        XCTAssertFalse(page.selected?.isEnabled ?? true)
+        source.refusal = nil
+
+        // Arrow keys move through the table.
+        page.moveSelection(by: -1)
+        XCTAssertEqual(page.selection, "wikipedia")
+        page.moveSelection(by: 1)
+        XCTAssertEqual(page.selection, "ebay")
+
+        // Removing moves the selection to the next engine, so − can be pressed again.
+        page.removeSelected()
+        XCTAssertFalse(page.engines.contains { $0.id == "ebay" })
+        XCTAssertEqual(page.selection, "youtube")
+        XCTAssertNil(page.notice)
+
+        // The table changed by itself: the page follows.
+        source.engines.removeAll { $0.id == "youtube" }
+        source.onChange?()
+        XCTAssertNil(page.selection)
+        page.deactivate()
+        XCTAssertNil(source.onChange)
+    }
+
+    func testRestoreAndClearAskFirst() {
+        let source = FakeEngines()
+        let confirmer = FakeConfirmer()
+        let page = model(source, confirmer: confirmer)
+        page.clearHistory()
+        XCTAssertEqual(confirmer.asked.last?.button, "Clear History")
+        XCTAssertEqual(confirmer.asked.last?.detail, "All 23 remembered searches are deleted from this Mac. You can’t undo this.")
+        XCTAssertTrue(confirmer.asked.last?.losesData ?? false)
+        page.restoreDefaults()
+        XCTAssertEqual(confirmer.asked.last, SearchEnginesPageModel.restoreQuestion)
+        XCTAssertEqual(source.calls, [], "a no changes nothing")
+        confirmer.answer = true
+        page.clearHistory()
+        page.restoreDefaults()
+        XCTAssertEqual(source.calls, ["clear", "restore"])
+        XCTAssertEqual(page.historyCount, 0)
+        XCTAssertEqual(SearchEnginesPageModel.historySummary(0), "None")
+        XCTAssertEqual(SearchEnginesPageModel.historySummary(1), "1 search")
+        XCTAssertEqual(SearchEnginesPageModel.historySummary(1200), "1,200 searches")
+    }
+
+    func testTheSheetValidatesAsYouTypeAndSaves() {
+        let source = FakeEngines()
+        let page = model(source)
+        page.addEngine()
+        let editor = try! XCTUnwrap(page.editor)
+        XCTAssertEqual(editor.title, "Add Search Engine")
+        XCTAssertEqual(editor.commitTitle, "Add")
+        XCTAssertFalse(editor.canSave)
+        XCTAssertEqual(editor.shownProblems, [], "nothing is said about fields not typed in yet")
+
+        editor.draft.name = "Kagi"; editor.touch(.name)
+        editor.draft.keyword = "clip"; editor.touch(.keyword)
+        XCTAssertEqual(editor.problem(.keyword), "“clip” is already used by Clipboard History.")
+        editor.draft.keyword = "k"
+        XCTAssertNil(editor.problem(.keyword))
+        editor.draft.urlTemplate = "https://kagi.com/search?q="; editor.touch(.urlTemplate)
+        XCTAssertEqual(editor.problem(.urlTemplate), "The URL needs {searchTerms} where the typed text goes.")
+        XCTAssertNil(editor.previewURL)
+        editor.draft.urlTemplate = "https://kagi.com/search?q={searchTerms}"
+        XCTAssertEqual(editor.previewURL, "https://kagi.com/search?q=lego+bricks")
+        XCTAssertEqual(editor.tile.monogram, "K", "the name's first letter until a monogram is typed")
+        editor.color = Color(.sRGB, red: 1, green: 0.7, blue: 0.1)
+        XCTAssertTrue(editor.draft.colorHex.hasPrefix("#FFB"), editor.draft.colorHex)
+        XCTAssertTrue(editor.tile.darkText, "a light tile gets a dark monogram")
+        XCTAssertTrue(editor.canSave)
+
+        page.commitEditor()
+        XCTAssertNil(page.editor, "the sheet closes once the engine is added")
+        XCTAssertEqual(page.engines.last?.name, "Kagi")
+        XCTAssertEqual(page.selection, page.engines.last?.id)
+
+        // Editing: the sheet starts from the engine; a refusal keeps it open with the reason.
+        page.selection = "ebay"
+        page.editSelected()
+        let edit = try! XCTUnwrap(page.editor)
+        XCTAssertEqual(edit.title, "Edit eBay")
+        XCTAssertEqual(edit.draft.urlTemplate, "https://www.ebay.com/sch/i.html?_nkw={searchTerms}")
+        source.refusal = "The change could not be saved."
+        page.commitEditor()
+        XCTAssertNotNil(page.editor)
+        XCTAssertEqual(edit.problem(.other), "The change could not be saved.")
+        page.cancelEditor()
+        XCTAssertNil(page.editor)
+    }
+
+    func testWithoutTheEngineTable() {
+        let opened = Counter()
+        let page = model(nil, opened: opened)
+        XCTAssertFalse(page.hasSource)
+        page.addEngine()
+        XCTAssertNil(page.editor)
+        page.services.openWebSearchSettings()
+        XCTAssertEqual(opened.count, 1)
+    }
+
+    func testTiles() {
+        XCTAssertEqual(SearchEngineTiles.normalizedHex("#abc"), "#AABBCC")
+        XCTAssertEqual(SearchEngineTiles.normalizedHex("0064d2"), "#0064D2")
+        XCTAssertNil(SearchEngineTiles.normalizedHex("blue"))
+        XCTAssertFalse(SearchEngineTiles.prefersDarkText("#0064D2"))
+        XCTAssertTrue(SearchEngineTiles.prefersDarkText("#F5C518"), "IMDb's yellow")
+        XCTAssertEqual(SearchEngineTiles.tile(for: SearchEngineDraft(name: "duck", colorHex: "nope")).colorHex, "#8E8E93")
+        XCTAssertEqual(SearchEngineTiles.tile(for: SearchEngineDraft(name: "duck")).monogram, "D")
+    }
+}
+
+import SwiftUI
+
+@MainActor
+final class KeywordsPageTests: XCTestCase {
+    func rig() -> (KeywordsPageModel, SettingsStore, FakeConfirmer, StorageRoot) {
+        let (storage, store) = makeStore()
+        let providers = keywordProviders()
+        let confirmer = FakeConfirmer()
+        let model = KeywordsPageModel(services: KeywordsPageServices(
+            catalog: KeywordCatalog(providers: { providers }, settings: store), confirmer: confirmer))
+        model.activate()
+        return (model, store, confirmer, storage)
+    }
+
+    func id(_ model: KeywordsPageModel, _ prefix: String) -> String { model.entries.first { $0.defaultPrefix == prefix }!.id }
+
+    func testEveryKeywordIsListedAndGrouped() {
+        let (model, _, _, storage) = rig()
+        defer { TemporaryStorage.remove(storage) }
+        XCTAssertEqual(model.featureEntries.map(\.defaultPrefix), ["~/", "/", "=", ":", "emoji", "clip", "ask", "claude", "running", "quit"])
+        XCTAssertEqual(model.engineEntries.map(\.defaultPrefix), ["g", "ebay"])
+        XCTAssertFalse(model.entries.first { $0.defaultPrefix == "~/" }!.isEditable)
+        XCTAssertFalse(model.anyChanged)
+    }
+
+    func testRenamingIsCheckedAsYouTypeAndWrittenWhenAccepted() {
+        let (model, store, _, storage) = rig()
+        defer { TemporaryStorage.remove(storage) }
+        let clip = id(model, "clip")
+        model.edit(clip, "claude")
+        XCTAssertEqual(model.problems[clip], "“claude” is already used by Ask Claude.")
+        model.commit(clip)
+        XCTAssertEqual(store.settings.keywordOverrides, [], "a refused keyword is not written")
+        XCTAssertEqual(model.text(for: model.entry(clip)!), "claude", "what was typed stays on screen with the reason")
+        model.edit(clip, "c b")
+        XCTAssertEqual(model.problems[clip], "A keyword can’t contain spaces.")
+        model.edit(clip, "~/x")
+        XCTAssertNotNil(model.problems[clip])
+        model.edit(clip, " cb ")
+        XCTAssertNil(model.problems[clip])
+        model.commit(clip)
+        XCTAssertEqual(store.settings.keywordOverrides, [KeywordOverride(provider: "clipboard", keyword: "clip", change: .rename("cb"))])
+        XCTAssertEqual(model.entry(clip)?.currentPrefix, "cb")
+        XCTAssertNil(model.drafts[clip])
+        XCTAssertTrue(model.anyChanged)
+
+        // Escape puts the stored keyword back.
+        model.edit(clip, "zz")
+        model.discardDraft(clip)
+        XCTAssertEqual(model.text(for: model.entry(clip)!), "cb")
+
+        // Its own Restore Default.
+        model.restoreDefault(clip)
+        XCTAssertEqual(store.settings.keywordOverrides, [])
+        XCTAssertEqual(model.entry(clip)?.currentPrefix, "clip")
+    }
+
+    func testSwitchingOffAndRestoringEverything() {
+        let (model, store, confirmer, storage) = rig()
+        defer { TemporaryStorage.remove(storage) }
+        let quit = id(model, "quit")
+        model.setEnabled(false, for: quit)
+        XCTAssertNil(model.entry(quit)?.currentPrefix)
+        XCTAssertEqual(model.text(for: model.entry(quit)!), "quit", "a switched-off keyword shows what it would be")
+        // The launcher's own prefixes cannot be switched off.
+        let home = id(model, "~/")
+        model.setEnabled(false, for: home)
+        XCTAssertEqual(model.problems[home], "“~/” is used for browsing folders and can’t be changed.")
+        XCTAssertTrue(model.entry(home)!.isEnabled)
+
+        // A change made elsewhere (a hand edit) shows while the page is open.
+        store.update { $0.keywordOverrides.append(KeywordOverride(provider: "calc", keyword: "=", change: .rename("calc"))) }
+        XCTAssertEqual(model.entry(id(model, "="))?.currentPrefix, "calc")
+
+        model.restoreAll()
+        XCTAssertEqual(confirmer.asked, [KeywordsPageModel.restoreAllQuestion])
+        XCTAssertEqual(store.settings.keywordOverrides.count, 2, "no: nothing restored")
+        confirmer.answer = true
+        model.restoreAll()
+        XCTAssertEqual(store.settings.keywordOverrides, [])
+        XCTAssertTrue(model.entry(quit)!.isEnabled)
+        // A keyword typed when the page closes is written if it is accepted, and dropped if not.
+        model.edit(quit, "q")
+        model.edit(id(model, "running"), "claude")
+        model.deactivate()
+        XCTAssertEqual(store.settings.keywordOverrides, [KeywordOverride(provider: "runningApps", keyword: "quit", change: .rename("q"))])
+        store.update { $0.keywordOverrides = [KeywordOverride(provider: "calc", keyword: "=", change: .disable)] }
+        XCTAssertTrue(model.entry(id(model, "="))!.isEnabled, "a closed page no longer follows the store")
+    }
+}

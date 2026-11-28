@@ -15,3 +15,6 @@ archive/
 proto/review-*/
 proto/results/
 dist/
+
+design/launchbar-mockups/.build/
+design/icon/.build/

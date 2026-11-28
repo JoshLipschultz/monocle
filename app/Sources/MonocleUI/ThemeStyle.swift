@@ -111,6 +111,13 @@ public struct ThemeStyle {
 
 /// Row geometry. Rects are row-local with y growing downward.
 public struct RowLayout: Equatable {
+    /// The hint of a row that Tab takes into a search scope, in place of its Command-digit.
+    public static let scopeHintText = "Tab \u{21E5}"
+    /// The hint of a search scope's submit row ("Search eBay for “lego”", SPEC 16): Return
+    /// runs it, whatever is selected around it. Command-1 still runs it too; the rows under it
+    /// keep their own Command-digits, so a hint always names the chord that runs its row.
+    public static let returnHintText = "\u{21A9}"
+
     public var width: CGFloat
     public var height: CGFloat
     public var cornerRadius: CGFloat
@@ -118,6 +125,11 @@ public struct RowLayout: Equatable {
     public var title: CGRect
     public var subtitle: CGRect
     public var hint: CGRect
+    /// The hint column of a row that enters a search scope on Tab ("Tab ⇥", SPEC 16): wider
+    /// than a Command-digit, so that row's title and subtitle end earlier.
+    public var scopeHint: CGRect
+    /// The title and subtitle width in such a row.
+    public var scopeTextWidth: CGFloat
     /// Text baselines, row-local with y down, on a whole device pixel.
     public var titleBaseline: CGFloat
     public var subtitleBaseline: CGFloat
@@ -136,10 +148,13 @@ public struct RowLayout: Equatable {
         let hintWidth = ceil(("\u{2318}8" as NSString).size(withAttributes: [.font: style.shortcut.font]).width) + 4
         hint = CGRect(x: width - r.paddingH - 4 - hintWidth, y: px((r.height - style.shortcut.lineHeight) / 2),
                       width: hintWidth, height: style.shortcut.lineHeight)
+        let tabWidth = ceil((RowLayout.scopeHintText as NSString).size(withAttributes: [.font: style.shortcut.font]).width) + 4
+        scopeHint = CGRect(x: hint.maxX - tabWidth, y: hint.minY, width: tabWidth, height: hint.height)
         let textX = icon.maxX + r.iconPadding
         let block = style.title.lineHeight + r.textSpacing + style.subtitle.lineHeight
         let top = px((r.height - block) / 2)
         let textWidth = max(10, hint.minX - 12 - textX)
+        scopeTextWidth = max(10, min(textWidth, scopeHint.minX - 12 - textX))
         title = CGRect(x: textX, y: top, width: textWidth, height: style.title.lineHeight)
         subtitle = CGRect(x: textX, y: top + style.title.lineHeight + r.textSpacing,
                           width: textWidth, height: style.subtitle.lineHeight)

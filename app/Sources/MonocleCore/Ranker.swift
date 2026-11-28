@@ -78,6 +78,25 @@ public protocol Ranker: AnyObject {
     func hasMemory(of itemID: ItemID, query: String) -> Bool
 }
 
+/// What a learning ranker may keep of a pick, for the rows whose text is private to their
+/// module: a web search on an engine whose "Remember searches" is off must not leave its
+/// terms in the learning store either. Provided by MonocleWebSearch
+/// (`registrar.provide(PickRetention.self, …)`), asked by MonocleLearning once per pick, never
+/// on a keystroke. Without it everything is kept.
+@MainActor
+public protocol PickRetention: AnyObject {
+    func retention(of item: Item) -> PickRetentionKept
+}
+
+public enum PickRetentionKept: Equatable, Sendable {
+    /// The pick with the text it was made under.
+    case textAndItem
+    /// Only that the item was used; the typed text is not stored.
+    case usageOnly
+    /// Nothing: the item's own id carries the private text (a recent search's id is its query).
+    case nothing
+}
+
 /// The ranker used until a learning module registers one: changes nothing.
 @MainActor
 public final class PassthroughRanker: Ranker {

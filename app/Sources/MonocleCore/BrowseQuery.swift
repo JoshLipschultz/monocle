@@ -14,8 +14,8 @@ import Foundation
 public enum BrowseQuery {
     /// "~/" (the home folder) and "/" (an absolute path). Longest first, as the router matches.
     public static let keywords = [
-        ProviderKeyword(prefix: "~/", requiresSpace: false, exclusive: true, title: "Browse the home folder"),
-        ProviderKeyword(prefix: "/", requiresSpace: false, exclusive: true, title: "Browse a folder"),
+        ProviderKeyword(prefix: "~/", requiresSpace: false, exclusive: true, title: "Browse Home Folder"),
+        ProviderKeyword(prefix: "/", requiresSpace: false, exclusive: true, title: "Browse Folder"),
     ]
 
     /// The search-field text that browses into `path`: home-relative when it is

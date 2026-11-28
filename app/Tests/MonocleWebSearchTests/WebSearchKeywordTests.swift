@@ -41,10 +41,19 @@ final class WebSearchKeywordTests: XCTestCase {
     func testOneNonExclusiveKeywordPerEngine() {
         let f = WebSearchFixture()
         defer { f.remove() }
-        XCTAssertEqual(f.provider.keywords.map(\.prefix), ["g", "w", "yt", "maps", "img", "a", "ebay", "ali", "gh", "so", "ddg", "wa", "tr", "imdb", "r"])
+        XCTAssertEqual(f.provider.keywords.map(\.prefix), ["g", "w", "yt", "maps", "img", "a", "ebay", "ali", "gh", "so", "ddg", "wa", "tr", "imdb", "r",
+                                                      "hn", "mdn", "etsy", "bing"])
         XCTAssertTrue(f.provider.keywords.allSatisfy { $0.requiresSpace }, "“wcats” is not a search")
         XCTAssertTrue(f.provider.keywords.allSatisfy { !$0.exclusive }, "a keyword never silences the applications")
         XCTAssertEqual(f.provider.keywords.first?.title, "Search Google")
+        // Each opens its engine's scope: the name, the tile and "Search <Name>".
+        XCTAssertEqual(f.provider.keywords.map { $0.scope?.title }, DefaultEngines.all.map(\.name))
+        XCTAssertTrue(f.provider.keywords.allSatisfy { $0.scope?.placeholder == "Search \($0.scope?.title ?? "")" })
+        XCTAssertTrue(f.provider.keywords.allSatisfy { $0.scope?.entersWhenTyped == true })
+        let ebay = try? XCTUnwrap(f.provider.keywords.first { $0.prefix == "ebay" }?.scope)
+        XCTAssertEqual(ebay?.tile, MonogramTile(colorHex: "#0064D2", monogram: "eB", darkText: false))
+        XCTAssertEqual(f.provider.keywords.first { $0.prefix == "imdb" }?.scope?.tile,
+                       MonogramTile(colorHex: "#F5C518", monogram: "IM", darkText: true))
     }
 
     /// The router reports a clash only between exclusive keywords, so the check here is on the
@@ -118,7 +127,7 @@ final class WebSearchKeywordTests: XCTestCase {
 
         XCTAssertEqual(f.provider.model.blockedEngineIDs, ["askjeeves", "peek"], "one by the fixed list, one by the provider registered")
         XCTAssertFalse(f.provider.keywords.contains { $0.prefix == "ask" || $0.prefix == "peek" })
-        XCTAssertEqual(f.provider.keywords.count, 15)
+        XCTAssertEqual(f.provider.keywords.count, 19)
         XCTAssertEqual(f.own("ask why").map(\.item.title), ["Search Google for “why”"])
         XCTAssertEqual(f.own("peek x").map(\.item.title), ["Search Google for “peek x”"])
         XCTAssertEqual(f.own("ask").map(\.item.title), ["Search Google for “ask”"], "no hint either")
@@ -137,28 +146,28 @@ final class WebSearchKeywordTests: XCTestCase {
         XCTAssertEqual(plain.host.indexChanges, [])
 
         let memory = InMemorySearchStorage()
-        try SearchEngineStore(storage: memory).add(SearchEngine(keyword: "mdn", name: "MDN", urlTemplate: "https://developer.mozilla.org/search?q={searchTerms}"))
+        try SearchEngineStore(storage: memory).add(SearchEngine(keyword: "kagi", name: "Kagi", urlTemplate: "https://kagi.com/search?q={searchTerms}"))
         let edited = WebSearchFixture(memory: memory)
         defer { edited.remove() }
         XCTAssertEqual(edited.host.keywordChanges, ["websearch"])
-        XCTAssertEqual(url(edited.own("mdn fetch").first), "https://developer.mozilla.org/search?q=fetch")
+        XCTAssertEqual(url(edited.own("kagi fetch").first), "https://kagi.com/search?q=fetch")
     }
 
     func testRescanReadsAHandEditedTable() throws {
         let f = WebSearchFixture()
         defer { f.remove() }
-        XCTAssertEqual(f.own("mdn fetch").map(\.item.title), ["Search Google for “mdn fetch”"])
+        XCTAssertEqual(f.own("kagi fetch").map(\.item.title), ["Search Google for “kagi fetch”"])
         // Another writer on the same storage, as a hand edit of the file would be.
-        try SearchEngineStore(storage: f.memory).add(SearchEngine(keyword: "mdn", name: "MDN", urlTemplate: "https://developer.mozilla.org/search?q={searchTerms}"))
+        try SearchEngineStore(storage: f.memory).add(SearchEngine(keyword: "kagi", name: "Kagi", urlTemplate: "https://kagi.com/search?q={searchTerms}"))
         var paneChanges: [String] = []
         let token = f.registrar.observeSettingsPanes { paneChanges.append($0) }
         defer { f.registrar.removeSettingsPaneObserver(token) }
         f.registrar.reindexAll()
-        XCTAssertEqual(url(f.own("mdn fetch").first), "https://developer.mozilla.org/search?q=fetch")
+        XCTAssertEqual(url(f.own("kagi fetch").first), "https://kagi.com/search?q=fetch")
         XCTAssertEqual(f.host.keywordChanges, ["websearch"])
         XCTAssertEqual(f.host.indexChanges, ["websearch"])
         XCTAssertEqual(paneChanges, ["WebSearch"], "the settings page is read again")
-        XCTAssertEqual(f.tableRows().last, ["mdn", "MDN", "https://developer.mozilla.org/search?q={searchTerms}"])
+        XCTAssertEqual(f.tableRows().last, ["kagi", "Kagi", "https://kagi.com/search?q={searchTerms}"])
         // Nothing changed: nothing announced.
         f.registrar.reindexAll()
         XCTAssertEqual(f.host.keywordChanges, ["websearch"])

@@ -9,7 +9,7 @@ import SearchKit
 @MainActor
 final class WebSearchSettingsTests: XCTestCase {
     private var f: WebSearchFixture!
-    static let mdn = ["mdn", "MDN", "https://developer.mozilla.org/search?q={searchTerms}"]
+    static let kagi = ["kagi", "Kagi", "https://kagi.com/search?q={searchTerms}"]
 
     override func setUp() async throws { f = WebSearchFixture() }
     override func tearDown() async throws { f.remove() }
@@ -18,19 +18,19 @@ final class WebSearchSettingsTests: XCTestCase {
     private func saved() -> SearchTable { SearchEngineStore(storage: f.memory).table }
 
     func testThePage() {
-        XCTAssertEqual(f.pane.title, "Web Searches")
+        XCTAssertEqual(f.pane.title, "Search Engines")
         XCTAssertEqual(f.pane.symbol, "magnifyingglass")
         let fields = f.pane.fields()
         // No status line while nothing needs attention.
-        XCTAssertEqual(fields.map(\.id), ["engines", "fallbacks", "restoreDefaults"])
+        XCTAssertEqual(fields.map(\.id), ["engines", "fallbacks", "restoreDefaults", "history", "clearHistory", "suggestions"])
         // Restore Defaults discards edits, so it asks first (the window's alert); nothing is lost for good.
         XCTAssertEqual(fields[2].confirmation?.message, "Restore the default web searches?")
         XCTAssertEqual(fields[2].confirmation?.button, "Restore Defaults", "the alert's button has no ellipsis")
         XCTAssertEqual(fields[2].confirmation?.losesData, false)
         XCTAssertTrue(fields[2].confirmation?.detail.contains("Searches you added are kept.") ?? false)
         XCTAssertEqual(fields.map(\.kind), [.table(columns: ["Keyword", "Name", "URL"]), .text(placeholder: "None"),
-                                            .button(title: "Restore Defaults…")])
-        XCTAssertEqual(f.tableRows().count, 15)
+                                            .button(title: "Restore Defaults…"), .toggle, .button(title: "Clear Search History…"), .info])
+        XCTAssertEqual(f.tableRows().count, 19)
         XCTAssertEqual(f.tableRows()[1], ["w", "Wikipedia", "https://en.wikipedia.org/w/index.php?search={searchTerms}"])
         XCTAssertEqual(f.status, "", "no line while all is well")
         XCTAssertEqual(f.field("fallbacks").get(), .string("Google"))
@@ -45,34 +45,34 @@ final class WebSearchSettingsTests: XCTestCase {
         rows.append(["", "", ""])
         f.setTable(rows)                               // the plus button
         XCTAssertEqual(f.status, "", "an empty new row is not a mistake")
-        rows[15][0] = "mdn"
+        rows[19][0] = "kagi"
         f.setTable(rows)
-        XCTAssertEqual(f.status, "Row 16: Enter a name")
-        rows[15][1] = "MDN"
+        XCTAssertEqual(f.status, "Row 20: Enter a name")
+        rows[19][1] = "Kagi"
         f.setTable(rows)
-        XCTAssertEqual(f.status, "Row 16: Enter a URL containing {searchTerms}")
+        XCTAssertEqual(f.status, "Row 20: Enter a URL containing {searchTerms}")
         XCTAssertNil(f.memory.current, "nothing is saved until the row is whole")
-        XCTAssertEqual(f.own("mdn fetch").map(\.item.title), ["Search Google for “mdn fetch”"])
-        rows[15][2] = WebSearchSettingsTests.mdn[2]
+        XCTAssertEqual(f.own("kagi fetch").map(\.item.title), ["Search Google for “kagi fetch”"])
+        rows[19][2] = WebSearchSettingsTests.kagi[2]
         f.setTable(rows)
         XCTAssertEqual(f.status, "", "no line while all is well")
         XCTAssertEqual(f.tableRows(), rows)
         XCTAssertEqual(f.field("engines").id, "engines", "typed as stored: the page is not built again")
 
-        XCTAssertEqual(saved().engine(forKeyword: "mdn")?.name, "MDN")
-        XCTAssertEqual(url(f.own("mdn fetch api").first), "https://developer.mozilla.org/search?q=fetch+api")
-        XCTAssertEqual(f.provider.keywords.last?.prefix, "mdn")
+        XCTAssertEqual(saved().engine(forKeyword: "kagi")?.name, "Kagi")
+        XCTAssertEqual(url(f.own("kagi fetch api").first), "https://kagi.com/search?q=fetch+api")
+        XCTAssertEqual(f.provider.keywords.last?.prefix, "kagi")
         XCTAssertEqual(f.host.keywordChanges.last, "websearch")
     }
 
     func testWhatTheStoreRewritesIsShownAgain() {
         var rows = f.tableRows()
-        rows.append(["MDN ", " MDN", "https://developer.mozilla.org/search?q=%s"])
+        rows.append(["KAGI ", " Kagi", "https://kagi.com/search?q=%s"])
         f.setTable(rows)
-        XCTAssertEqual(f.tableRows().last, WebSearchSettingsTests.mdn, "lowercased keyword, %s as {searchTerms}")
+        XCTAssertEqual(f.tableRows().last, WebSearchSettingsTests.kagi, "lowercased keyword, %s as {searchTerms}")
         XCTAssertEqual(f.field("engines").id, "engines-1", "a new id: the settings window builds the table again")
-        XCTAssertEqual(f.pane.fields().map(\.id), ["engines-1", "fallbacks", "restoreDefaults"])
-        XCTAssertEqual(url(f.own("mdn css").first), "https://developer.mozilla.org/search?q=css")
+        XCTAssertEqual(f.pane.fields().map(\.id), ["engines-1", "fallbacks", "restoreDefaults", "history", "clearHistory", "suggestions"])
+        XCTAssertEqual(url(f.own("kagi css").first), "https://kagi.com/search?q=css")
     }
 
     /// The settings window reads a page again after its other controls changed, but not after a
@@ -88,12 +88,12 @@ final class WebSearchSettingsTests: XCTestCase {
         // Not a table at all: ignored, nothing removed.
         f.field("engines").set(.null)
         f.field("engines").set(.string("x"))
-        XCTAssertEqual(f.provider.model.table.engines.count, 15)
+        XCTAssertEqual(f.provider.model.table.engines.count, 19)
         XCTAssertEqual(announced, ["WebSearch"])
         f.setTable([])
         XCTAssertEqual(f.provider.model.table.engines.count, 0, "an empty table is one: every row was removed")
         f.field("restoreDefaults").set(.null)
-        XCTAssertEqual(f.provider.model.table.engines.count, 15)
+        XCTAssertEqual(f.provider.model.table.engines.count, 19)
     }
 
     // MARK: Edit
@@ -135,13 +135,13 @@ final class WebSearchSettingsTests: XCTestCase {
         for (row, message) in cases {
             f.setTable(shipped + [["", "", ""]])
             f.setTable(shipped + [row])
-            XCTAssertEqual(f.status, "Row 16: \(message)", "\(row)")
+            XCTAssertEqual(f.status, "Row 20: \(message)", "\(row)")
             XCTAssertEqual(f.tableRows().last, row, "what was typed stays on screen")
             f.setTable(shipped)                        // the minus button on the draft
             XCTAssertEqual(f.status, "", "no line while all is well")
         }
         XCTAssertNil(f.memory.current, "nothing the store refused was saved")
-        XCTAssertEqual(f.provider.keywords.count, 15)
+        XCTAssertEqual(f.provider.keywords.count, 19)
     }
 
     func testARefusedEditLeavesTheEngineAsItWas() {
@@ -189,7 +189,7 @@ final class WebSearchSettingsTests: XCTestCase {
         XCTAssertFalse(f.provider.keywords.contains { $0.prefix == "a" })
         XCTAssertEqual(f.own("a cable").map(\.item.title), ["Search Google for “a cable”"])
         XCTAssertNil(saved().engine(id: "amazon"))
-        XCTAssertEqual(saved().engines.count, 14)
+        XCTAssertEqual(saved().engines.count, 18)
     }
 
     func testRemovingTheFallbackEngineLeavesNoFallback() {
@@ -208,7 +208,7 @@ final class WebSearchSettingsTests: XCTestCase {
         f.setTable(rows)
         rows[1][0] = "wiki"
         f.setTable(rows)
-        rows.append(WebSearchSettingsTests.mdn)
+        rows.append(WebSearchSettingsTests.kagi)
         f.setTable(rows)
         rows.append(["g", "Draft", ""])
         f.setTable(rows)
@@ -216,14 +216,14 @@ final class WebSearchSettingsTests: XCTestCase {
         XCTAssertEqual(f.own("cats").map(\.item.title), ["Search DuckDuckGo for “cats”"])
 
         f.field("restoreDefaults").set(.null)
-        XCTAssertEqual(f.tableRows(), DefaultEngines.all.map { [$0.keyword, $0.name, $0.urlTemplate] } + [WebSearchSettingsTests.mdn],
+        XCTAssertEqual(f.tableRows(), DefaultEngines.all.map { [$0.keyword, $0.name, $0.urlTemplate] } + [WebSearchSettingsTests.kagi],
                        "the shipped table again, the added search kept, the unfinished row gone")
         XCTAssertEqual(f.status, "", "no line while all is well")
         XCTAssertNotEqual(f.field("engines").id, "engines", "the table is built again")
         XCTAssertEqual(f.field("fallbacks").get(), .string("Google"))
         XCTAssertEqual(url(f.own("w cats").first), "https://en.wikipedia.org/w/index.php?search=cats")
         XCTAssertEqual(url(f.own("a cable").first), "https://www.amazon.com/s?k=cable")
-        XCTAssertEqual(saved().engines.count, 16)
+        XCTAssertEqual(saved().engines.count, 20)
     }
 
     // MARK: Fallbacks
@@ -242,8 +242,8 @@ final class WebSearchSettingsTests: XCTestCase {
         XCTAssertEqual(Set(rows.map(\.score)).count, 3)
         XCTAssertEqual(saved().fallbackIDs, ["google", "duckduckgo", "wikipedia"])
 
-        fallbacks.set(.string("Google, Bing"))
-        XCTAssertEqual(f.status, "Fallback searches: no search is called “Bing”")
+        fallbacks.set(.string("Google, Kagi"))
+        XCTAssertEqual(f.status, "Fallback searches: no search is called “Kagi”")
         XCTAssertEqual(fallbacks.get(), .string("Google, DuckDuckGo, Wikipedia"), "left as it was")
 
         fallbacks.set(.string("  "))
@@ -279,7 +279,7 @@ final class WebSearchSettingsTests: XCTestCase {
         XCTAssertEqual(field("status").get(), .string("The saved searches could not be read, so changes are not kept"), "said once, not per row")
         rows.remove(at: 3)
         field("engines").set(.array(rows.map { .array($0.map { .string($0) }) }))
-        XCTAssertEqual(field("engines").get().arrayValue?.count, 15, "the search that could not be removed is back on screen")
+        XCTAssertEqual(field("engines").get().arrayValue?.count, 19, "the search that could not be removed is back on screen")
         field("restoreDefaults").set(.null)
         XCTAssertEqual(field("status").get(), .string("The saved searches could not be read, so changes are not kept"))
         XCTAssertEqual(broken.saves.withLock { $0 }, 0)

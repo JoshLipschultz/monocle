@@ -6,6 +6,9 @@ public enum LauncherKey: Equatable, Sendable {
     case escape
     /// Command-1 ... Command-9: the visible row in that position.
     case commandDigit(Int)
+    /// Backspace with nothing in the field to delete (no text, no selection). Inside a search
+    /// scope it removes the scope's token; anywhere else it does nothing.
+    case deleteBackwardInEmptyField
 }
 
 /// What the controller must do after a key. The reducer has already updated selection and scrolling.
@@ -23,16 +26,26 @@ public enum LauncherEffect: Equatable, Sendable {
     case closeActions
     /// Hide the panel (Escape on the results).
     case hide
+    /// Leave the search scope, back to ordinary text (Escape in a scope; `byBackspace`: Backspace
+    /// in its empty field). The reducer has already cleared `scope`.
+    case leaveScope(byBackspace: Bool)
 }
 
 /// The launcher's navigation state and key handling as a pure reducer, so Tab,
 /// Shift-Tab, Escape-twice, paging and Command-digit on a scrolled list are
 /// tested without a window. The controller owns the text and the items; this
-/// owns where the selection is and which list is showing.
+/// owns where the selection is, which list is showing and which search scope is active.
+///
+/// A search scope (SPEC 16) is a state of the results, not a third list: the field holds only
+/// the query, one provider answers, and Escape and Backspace leave the scope before anything
+/// else happens. Escape goes back one level at a time: from an action list to the results,
+/// from a scope to ordinary text, and only then hides the panel.
 public struct LauncherState: Equatable, Sendable {
     public enum Mode: Equatable, Sendable { case results, actions }
 
     public private(set) var mode = Mode.results
+    /// The active search scope, or nil. Kept while an action list is open on a scoped row.
+    public private(set) var scope: SearchScope?
     public var results: ListViewport
     public var actions: ListViewport
 
@@ -64,9 +77,20 @@ public struct LauncherState: Equatable, Sendable {
         actions.reset(count: 0)
     }
 
-    /// Hidden or reset: results mode, nothing selected below the top.
+    /// Enters a search scope. The controller puts the scope's query in the field and runs it.
+    public mutating func enterScope(_ scope: SearchScope) {
+        self.scope = scope
+    }
+
+    /// Leaves the search scope (the controller decides what the field then holds).
+    public mutating func leaveScope() {
+        scope = nil
+    }
+
+    /// Hidden or reset: results mode, no scope, nothing selected below the top.
     public mutating func resetAll() {
         mode = .results
+        scope = nil
         results.reset(count: 0)
         actions.reset(count: 0)
     }
@@ -92,7 +116,17 @@ public struct LauncherState: Equatable, Sendable {
         case .backTab:
             return mode == .actions ? .closeActions : .none
         case .escape:
-            return mode == .actions ? .closeActions : .hide
+            if mode == .actions { return .closeActions }
+            if scope != nil {
+                scope = nil
+                return .leaveScope(byBackspace: false)
+            }
+            return .hide
+        case .deleteBackwardInEmptyField:
+            // Only in the results: in an action list the field filters the actions.
+            guard mode == .results, scope != nil else { return .none }
+            scope = nil
+            return .leaveScope(byBackspace: true)
         }
     }
 }

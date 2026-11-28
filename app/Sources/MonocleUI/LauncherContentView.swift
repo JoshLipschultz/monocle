@@ -1,21 +1,24 @@
 import AppKit
 import MonocleCore
 
-/// Hosts the panel's own layers (window tint and border, the search box).
+/// Hosts the panel's own layers (window tint and border, the search box, a search scope's token).
 final class ChromeView: NSView {
     let tint = CALayer()
     let searchBox = CALayer()
+    /// The search scope's token at the left of the field; hidden outside a scope.
+    let token = ScopeTokenLayer()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
-        for l in [tint, searchBox] {
+        for l in [tint, searchBox, token] {
             l.cornerCurve = .continuous
-            l.actions = ["position": NSNull(), "bounds": NSNull(), "backgroundColor": NSNull(),
-                         "cornerRadius": NSNull(), "borderColor": NSNull(), "borderWidth": NSNull()]
+            l.actions = ["position": NSNull(), "bounds": NSNull(), "backgroundColor": NSNull(), "contents": NSNull(),
+                         "cornerRadius": NSNull(), "borderColor": NSNull(), "borderWidth": NSNull(), "hidden": NSNull()]
             layer?.addSublayer(l)
         }
+        token.isHidden = true
     }
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -44,6 +47,10 @@ public final class LauncherContentView: NSView {
     /// Called when the content wants another height (the row count changed). With
     /// no handler (tests) the view resizes itself.
     public var onPreferredHeightChange: ((CGFloat) -> Void)?
+
+    /// The search scope whose token is in the field (SPEC 16), or nil.
+    public private(set) var scopeToken: ScopeToken?
+    private var tokenLayout: ScopeTokenLayout?
 
     private let chrome = ChromeView(frame: .zero)
     private var effect: NSVisualEffectView?
@@ -159,7 +166,8 @@ public final class LauncherContentView: NSView {
         chrome.tint.cornerRadius = w.cornerRadius
         chrome.tint.borderWidth = w.borderWidth
         chrome.tint.borderColor = style.border
-        chrome.searchBox.backgroundColor = style.searchBackground
+        // Glass has no field box: the field area is the glass itself (DESIGN 2.6).
+        chrome.searchBox.backgroundColor = style.backdrop == .glass ? nil : style.searchBackground
         chrome.searchBox.cornerRadius = theme.search.cornerRadius
 
         field.font = style.searchFont
@@ -174,15 +182,87 @@ public final class LauncherContentView: NSView {
         let fieldHeight = ceil(max(field.intrinsicContentSize.height, style.searchLineHeight))
         searchHeight = fieldHeight + 2 * theme.search.paddingV
 
+        applyScopeStyle()
         list.apply(style: style, layout: layout, scale: scale)
         setHeight(rows: shownRows, force: true)
     }
 
-    /// Caret and selection colours live on the field editor, which exists only while the field is being edited.
+    /// Caret and selection colours live on the field editor, which exists only while the field
+    /// is being edited. In a search scope the caret takes the engine's colour.
     public func styleFieldEditor() {
         guard let editor = field.currentEditor() as? NSTextView else { return }
-        editor.insertionPointColor = style.caret
+        editor.insertionPointColor = scopeCaret ?? style.caret
         editor.selectedTextAttributes = [.backgroundColor: style.selection]
+    }
+
+    /// The caret's colour while a scope is active: the scope's accent in this theme.
+    public var scopeCaret: NSColor? { scopeAccent?.nsColor }
+    /// The scope's accent in this theme (`ScopeTokenLayout.accent`), or nil outside a scope.
+    public private(set) var scopeAccent: RGBA?
+
+    // MARK: Search scope token
+
+    /// Puts a search scope's token at the left of the field, or takes it away (nil): the token
+    /// (tile, name, "›"), the field's text moved to start 8 pt after it, and the scope's accent
+    /// on the field box's border (on the panel's edge in a glass theme, which has no box) and on
+    /// the caret. Drawn once here, not on each keystroke. The caller sets the placeholder.
+    public func setScope(_ token: ScopeToken?) {
+        guard token != scopeToken else { return }
+        scopeToken = token
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        applyScopeStyle()
+        layoutChildren()
+        CATransaction.commit()
+        styleFieldEditor()
+    }
+
+    private func applyScopeStyle() {
+        let t = style.theme
+        chrome.tint.borderWidth = t.window.borderWidth
+        chrome.tint.borderColor = style.border
+        chrome.searchBox.borderWidth = 0
+        guard let token = scopeToken else {
+            tokenLayout = nil
+            scopeAccent = nil
+            chrome.token.content = nil
+            chrome.token.isHidden = true
+            return
+        }
+        let l = ScopeTokenLayout(token: token, fieldRadius: t.search.cornerRadius, gap: ScopeTokenLayout.inset)
+        tokenLayout = l
+        chrome.token.contentsScale = scale
+        // The name in the theme's primary text colour (a row title's), the chevron in its secondary one.
+        let accentColour = ScopeTokenLayout.accent(token.tile, on: t.resolvedSearchBackground, dark: t.isDark)
+        scopeAccent = accentColour
+        chrome.token.content = .init(token: token, layout: l, accent: accentColour, text: style.title.color, chevron: style.subtitle.color,
+                                     dark: t.isDark)
+        chrome.token.isHidden = false
+        var accent = accentColour
+        accent.a = ScopeTokenLayout.borderAlpha
+        if !hasVisibleFieldBox {
+            // No box to outline (glass, or a field drawn on the panel's own colour, as Claude
+            // Code's): the accent goes on the panel's edge, so no frame appears only in the scope.
+            chrome.tint.borderWidth = max(ScopeTokenLayout.borderWidth, t.window.borderWidth)
+            chrome.tint.borderColor = accent.cgColor
+        } else {
+            chrome.searchBox.borderWidth = ScopeTokenLayout.borderWidth
+            chrome.searchBox.borderColor = accent.cgColor
+        }
+    }
+
+    /// Whether the field sits in a box of its own colour: not in glass, and not where the field
+    /// is the panel's own colour.
+    var hasVisibleFieldBox: Bool {
+        let t = style.theme
+        return style.backdrop != .glass && t.resolvedSearchBackground != t.resolvedWindowBackground
+    }
+
+    /// The token in this view's (flipped) coordinates, or nil outside a scope. For tests.
+    public var scopeTokenFrame: CGRect? {
+        guard !chrome.token.isHidden else { return nil }
+        let f = chrome.token.frame
+        return CGRect(x: f.minX, y: bounds.height - f.maxY, width: f.width, height: f.height)
     }
 
     /// Stretchable mask for the effect view, with rounded corners matching the layers.
@@ -239,8 +319,19 @@ public final class LauncherContentView: NSView {
         chrome.searchBox.frame = CGRect(x: w.paddingH, y: size.height - w.paddingV - searchHeight,
                                         width: boxWidth, height: searchHeight)
         let fieldHeight = searchHeight - 2 * t.search.paddingV
-        let fieldFrame = NSRect(x: w.paddingH + t.search.paddingH, y: w.paddingV + t.search.paddingV,
+        var fieldFrame = NSRect(x: w.paddingH + t.search.paddingH, y: w.paddingV + t.search.paddingV,
                                 width: max(0, boxWidth - 2 * t.search.paddingH), height: fieldHeight)
+        if let l = tokenLayout {
+            // The token sits 8 pt inside the box's leading edge, centred in its height, on whole
+            // device pixels; the text starts 8 pt after it.
+            let box = chrome.searchBox.frame
+            let h = ScopeTokenLayout.height
+            let y = ((box.midY - h / 2) * scale).rounded() / scale
+            chrome.token.frame = CGRect(x: box.minX + ScopeTokenLayout.inset, y: y, width: l.width, height: h)
+            let textX = chrome.token.frame.maxX + ScopeTokenLayout.textGap
+            fieldFrame.size.width = max(0, fieldFrame.maxX - textX)
+            fieldFrame.origin.x = textX
+        }
         field.frame = fieldFrame
         placeholderLabel.frame = fieldFrame
         list.frame = NSRect(x: w.paddingH, y: w.paddingV + searchHeight + t.search.spacing,
@@ -267,6 +358,7 @@ public final class LauncherContentView: NSView {
     public func displayNow() {
         layoutSubtreeIfNeeded()
         list.flushDisplay()
+        chrome.token.displayIfNeeded()
         displayIfNeeded()
     }
 
@@ -284,6 +376,7 @@ public final class LauncherContentView: NSView {
         let s = scale ?? self.scale
         layoutChildren()
         list.flushDisplay()
+        chrome.token.displayIfNeeded()
         let size = bounds.size
         guard size.width > 0, size.height > 0,
               let ctx = CGContext(data: nil, width: Int((size.width * s).rounded()), height: Int((size.height * s).rounded()),

@@ -78,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         icons.prewarm([LauncherController.noResultsIcon])     // after the controller has set the icon size
         panel = PanelController(launcher: launcher, theme: currentTheme, recorder: recorder)
         panel.onShowSettings = { [weak self] in self?.showSettings() }
+        panel.onShowIndexAndKeywords = { [weak self] in self?.showIndexAndKeywords() }
 
         providerHost = AppProviderHost(storage: storage, store: settings, clock: clock)
         // An index change re-asks that one provider and keeps the selected row where it is;
@@ -186,10 +187,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                    moduleCommandStates: self.registrar.menuCommands.map { $0.isChecked?() },
                                    problems: (self.hotkey.problem { KeyNames.display($0, keyName: keyName) }.map { [$0] } ?? [])
                                        + self.settings.settings.problems + self.themes.themeProblems,
-                                   hasIndexManagement: self.registrar.settingsPresenter != nil
-                                       && self.registrar.service(IndexStatusSource.self) != nil)
+                                   // The Index & Keywords window has the search engines and the
+                                   // keywords as well as the folders, so it is offered whenever
+                                   // there is a settings window to show it.
+                                   hasIndexManagement: self.registrar.settingsPresenter != nil)
         }
-        menu.onManageIndex = { [unowned self] in self.registrar.settingsPresenter?.showIndexManagement() }
+        menu.onManageIndex = { [unowned self] in self.showIndexAndKeywords() }
         menu.onShowLauncher = { [unowned self] in self.panel.show(fromHotkey: false) }
         menu.onPickTheme = { [unowned self] name in self.settings.update { $0.themeName = name } }
         menu.onSettings = { [unowned self] in self.showSettings() }
@@ -215,6 +218,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         menu.onQuit = { NSApp.terminate(nil) }
         menu.install()
+    }
+
+    /// Status menu > Index & Keywords… and Option-Command-I in the panel: the window opens on
+    /// the page it showed last.
+    private func showIndexAndKeywords() {
+        registrar.settingsPresenter?.showIndexAndKeywords(page: nil)
     }
 
     private func showSettings() {

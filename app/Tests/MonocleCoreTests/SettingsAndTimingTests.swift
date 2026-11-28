@@ -68,7 +68,7 @@ final class SettingsTests: XCTestCase {
         let bad = load(#"{"hotkey":{"keyCode":-5,"modifiers":0},"visibleRowCount":400,"themeName":7,"indexedFolders":["~/Work"]}"#)
         XCTAssertEqual(bad.hotkey, .optionSpace)
         XCTAssertEqual(bad.visibleRowCount, 20)
-        XCTAssertEqual(bad.themeName, "Claude Dark")
+        XCTAssertEqual(bad.themeName, "System")
         XCTAssertEqual(bad.indexedFolders, ["~/Work"])
         XCTAssertEqual(bad.problems.count, 3)
         XCTAssertTrue(bad.problems.contains { $0.hasPrefix("hotkey:") && $0.contains("-5") })
@@ -76,7 +76,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(shiftOnly.hotkey, .optionSpace)
         XCTAssertEqual(shiftOnly.problems.count, 1)
         XCTAssertEqual(load("not json at all").problems.count, 1)
-        XCTAssertEqual(load("not json at all").themeName, "Claude Dark")
+        XCTAssertEqual(load("not json at all").themeName, "System")
         var s = Settings()
         s.visibleRowCount = -3
         XCTAssertEqual(s.visibleRowCount, 3)

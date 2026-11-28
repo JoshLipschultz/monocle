@@ -2,55 +2,84 @@ import Foundation
 import MonocleCore
 import SearchKit
 
-/// Rows for web searches and typed web addresses. Everything comes from SearchKit's
-/// `SearchTable.results(for:)` on the field as typed; this type places the rows among the others.
+/// Rows for web searches, typed web addresses and the search engines themselves, from SearchKit's
+/// table; this type places them among the others.
+///
+/// **Ordinary text** (no engine keyword, `query.keyword == nil`):
 ///
 /// | Typed | Row | Tier |
 /// |---|---|---|
-/// | `w cats` | Search Wikipedia for “cats” | an ordinary match, scored like a name prefix |
-/// | `example.com`, `localhost:3000` | Open example.com | the same |
-/// | `w`, `w ` | Search Wikipedia, with a hint | fallback tier, above the fallback searches |
-/// | any text that is not maths | Search Google for “…” (each engine of the fallback list) | fallback tier |
+/// | `eba`, `wiki`, `ebay`, `over` | the engine: "eBay", "Search eBay", its tile; Tab ⇥ enters its scope | ordinary, under an app whose name starts with the text |
+/// | `w`, `a`, `g` (one letter) | the first engine whose NAME starts with the letter, one row only | fallback tier, above the fallback searches |
+/// | `example.com`, `localhost:3000` | Open example.com | ordinary, scored like a name prefix |
+/// | any text that is not maths | Search Google for “…” (each engine of the fallback list); Tab enters that engine's scope with the text | fallback tier |
+///
+/// **An engine keyword** (`ebay lego` typed, or `lego` in the eBay scope; the core hands over the
+/// same `Query` either way, SPEC 16): the submit row "Search eBay for “lego”" first, then the
+/// recent searches on that engine that start with the text (only while its history is on), and
+/// nothing else: no fallback, no discovery. An empty scoped field lists the recent searches alone.
+/// Text that reaches this provider without `query.keyword` is never read as a keyword search,
+/// whatever it starts with: the keyword may be switched off.
 ///
 /// **Not maths** means: the calculator does not read the text as maths (`MathsDetecting`), and
 /// the text is not just numbers and signs (`isOnlyNumbers`), unless it is a number of four digits
 /// or more that may be looked up, a ZIP code or a year (`isNumberToLookUp`).
 ///
-/// **Keywords never take the field over.** They are declared non-exclusive, and a keyword row
-/// appears only once the keyword is followed by a space and at least one more character. Its
-/// score is `ScoreScale.prefixMatch` of the whole text: what the engine gives an application whose
-/// name starts with the typed text, and on that tie the application is first (kind rank 0 against
-/// 6). Anything that merely contains the letters scores less and is listed under the search. A
-/// one-letter keyword ("g", "a", "w", "r") scores a little under that, so "g chrome" lists Google
-/// Chrome above the search (`keywordSearchScore`).
+/// **Keywords never take the field over.** They are declared non-exclusive, so while "w cats" is
+/// typed without entering the scope (the pipeline alone, or a scope that is entered only by Tab)
+/// the applications still answer. The submit row scores `ScoreScale.prefixMatch` of the whole
+/// text: what the engine gives an application whose name starts with the typed text, and on that
+/// tie the application is first (kind rank 0 against 6). A one-letter keyword ("g", "a", "w",
+/// "r") scores a little under that, so "g chrome" lists Google Chrome above the search
+/// (`keywordSearchScore`).
 ///
-/// **The fallback searches** search the text as typed, except: none under a search asked for by
-/// keyword ("w cats" does not also offer Google for "w cats"); the question after "ask",
-/// "claude" or "gemini"; none for a launcher keyword alone ("quit ", "clip "). A phrase that
-/// starts with a launcher word ("quit smoking") is searched as typed (`fallbackText`).
-///
-/// **Ids** are SearchKit's: "keyword:<engine id>", "url", "fallback:<engine id>". They are stable
-/// across keystrokes and relaunches; the hint for `w` has the id of the search it becomes.
+/// **Ids**: "keyword:<engine id>", "url", "fallback:<engine id>" (SearchKit's), "engine:<engine
+/// id>" (an engine row), "recent:<engine id>:<query, lowercased>". Stable across keystrokes and
+/// relaunches.
 ///
 /// `query` does no I/O: one dictionary lookup, one address check and, per row, one template
-/// expansion (SearchKit measures 1.6 µs per call in a release build), plus the calculator's
-/// detector for the fallback rows.
+/// expansion (SearchKit measures 1.6 µs per call in a release build); for ordinary text one
+/// discovery pass over the table (about 0.4 µs) and the calculator's detector for the fallback
+/// rows; with a keyword one pass over the stored recent searches (at most 1,000).
 @MainActor
-final class WebSearchProvider: Provider {
+final class WebSearchProvider: Provider, KeywordEditingProvider, PickRetention {
     static let providerID: ProviderID = "websearch"
     let id = WebSearchProvider.providerID
 
     /// Within the fallback tier: under a row asked for by keyword ("ask …" scores a three-letter
-    /// prefix, 88), above the plain ask rows (0).
+    /// prefix, 88), above the plain ask rows (0). The one-letter engine row and the recent
+    /// searches of an empty scope are here; the fallback searches under them.
     static let hintScore: Int32 = 48
     static let firstFallbackScore: Int32 = 32
+
+    /// What a row issued for the latest query is, for the actions.
+    struct Row: Equatable {
+        enum Kind: Equatable {
+            /// "Search eBay for “lego”": by keyword or in the scope.
+            case search
+            /// "Open example.com".
+            case address
+            /// "Search Google for “…”" under ordinary text.
+            case fallback
+            /// "eBay": the engine itself, which Tab (or Return) takes into its scope.
+            case engine
+            /// A recent search on the engine.
+            case recent
+        }
+        var kind: Kind
+        var item: Item
+        var engineID: String?
+        /// The search terms; for an address the typed text; empty for an engine row.
+        var terms: String
+    }
 
     let model: WebSearchModel
     private let isAnsweredByCalculator: @MainActor (Query) -> Bool
     private weak var host: (any ProviderHost)?
     private var buffer: [SearchResult] = []
+    private var matches: [EngineMatch] = []
     /// The rows of the latest query that had any, for `item(for:)` and the actions.
-    private var lastRows: [ItemID: (item: Item, result: SearchResult)] = [:]
+    private var lastRows: [ItemID: Row] = [:]
 
     init(model: WebSearchModel, isAnsweredByCalculator: @escaping @MainActor (Query) -> Bool = { _ in false }) {
         self.model = model
@@ -96,47 +125,90 @@ final class WebSearchProvider: Provider {
     }
 
     private func rows(for query: Query, remember: Bool, into results: inout [Candidate]) {
+        var issued: [(Candidate, Row)] = []
+        if let keyword = query.keyword, let engine = model.engine(forKeyword: keyword.prefix) {
+            engineRows(engine, keyword: keyword.prefix, query: query, into: &issued)
+        } else {
+            ordinaryRows(query, remember: remember, into: &issued)
+        }
+        guard !issued.isEmpty else { return }
+        if remember {
+            lastRows.removeAll(keepingCapacity: true)
+            for (_, row) in issued { lastRows[row.item.id] = row }
+        }
+        for (candidate, _) in issued { results.append(candidate) }
+    }
+
+    /// An engine's keyword: the submit row, then its recent searches.
+    private func engineRows(_ engine: SearchEngine, keyword: String, query: Query, into out: inout [(Candidate, Row)]) {
+        let text = query.text
+        let icon = model.icon(engineID: engine.id)
+        if !text.isEmpty {
+            var buffer: [SearchResult] = []
+            swap(&buffer, &self.buffer)
+            defer { swap(&buffer, &self.buffer) }
+            model.active.results(for: query.raw, into: &buffer)
+            if let result = buffer.first(where: { $0.kind == .keywordSearch && $0.engineID == engine.id && $0.url != nil }) {
+                // Tab outside the scope (typed "w cats" that did not enter it) takes the text in;
+                // inside its own scope the launcher opens the actions instead.
+                let item = Item(id: ItemID(provider: id, key: result.id), kind: .webSearch, title: result.title,
+                                subtitle: WebSearchModel.bareHost(result.subtitle), icon: icon,
+                                payload: result.url.map { .url($0) } ?? .none,
+                                scopeEntry: ScopeEntry(provider: id, keyword: keyword, text: text))
+                out.append((Candidate(item: item, score: keywordSearchScore(engine, raw: query.raw)),
+                            Row(kind: .search, item: item, engineID: engine.id, terms: result.query)))
+            }
+        }
+        // Under it, in the fallback tier (so that, outside the scope, they stay under every real
+        // result): what was searched on this engine before and starts with the text, newest first.
+        var score = WebSearchProvider.hintScore
+        for entry in model.recent(engineID: engine.id, prefix: text) {
+            guard entry.query.caseInsensitiveCompare(text) != .orderedSame,
+                  let url = model.active.searchURL(engineID: engine.id, query: entry.query) else { continue }
+            let item = Item(id: ItemID(provider: id, key: WebSearchProvider.recentPrefix + "\(engine.id):\(entry.query.lowercased())"), kind: .webSearch,
+                            title: entry.query, icon: .symbol(WebSearchProvider.recentSymbol), payload: .url(url))
+            out.append((Candidate(item: item, score: max(1, score), pin: PinLevel.fallback),
+                        Row(kind: .recent, item: item, engineID: engine.id, terms: entry.query)))
+            score -= 1
+        }
+    }
+
+    static let recentSymbol = "clock.arrow.circlepath"
+
+    /// Text without an engine keyword: the engines it names, a typed address, the fallback searches.
+    private func ordinaryRows(_ query: Query, remember: Bool, into out: inout [(Candidate, Row)]) {
+        discoveryRows(query, into: &out)
+
         var buffer: [SearchResult] = []
         if remember { swap(&buffer, &self.buffer) }
         defer { if remember { swap(&buffer, &self.buffer) } }
-        model.table.results(for: query.raw, into: &buffer)
+        model.active.results(for: query.raw, into: &buffer)
         guard !buffer.isEmpty else { return }
         let length = min(WebSearchProvider.trimmed(query.raw).utf8.count, 64)
-        var fresh = true
-        var fallbackIndex: Int32 = 0
-        var isMaths: Bool?
-        // What the fallback searches search for: nothing under a search asked for by keyword
-        // ("w cats" lists Wikipedia, not also Google for "w cats"); the question after "ask " /
-        // "claude " / "gemini "; nothing for a launcher keyword alone ("quit ", "clip ").
-        // (A keyword typed alone, "maps" or "so", is also a word: its hint does not stop the search.)
-        let fallback = fallbackText(for: query.raw, hasKeywordRow: buffer.contains {
-            $0.kind == .keywordSearch && $0.url != nil && !isBlocked($0)
-        })
+        // What the fallback searches search for: the question after "ask " / "claude " /
+        // "gemini "; nothing for a launcher keyword alone ("quit ", "clip "). A keyword row of the
+        // kit is never used here: without `query.keyword` the keyword is not on.
+        let fallback = fallbackText(for: query.raw, hasKeywordRow: false)
         if let text = fallback, text != query.raw {
             var other: [SearchResult] = []
-            model.table.results(for: text, into: &other)
+            model.active.results(for: text, into: &other)
             buffer.removeAll { $0.kind == .fallbackSearch }
             buffer += other.filter { $0.kind == .fallbackSearch }
         }
+        var fallbackIndex: Int32 = 0
+        var isMaths: Bool?
         for result in buffer {
-            let candidate: Candidate
             switch result.kind {
-            case .keywordSearch:
-                guard result.url != nil, !isBlocked(result) else { continue }
-                candidate = Candidate(item: item(result, symbol: "magnifyingglass"),
-                                      score: keywordSearchScore(result, length: length))
-            case .keywordHint:
-                guard !isBlocked(result), let engine = result.engineID.flatMap({ model.table.engine(id: $0) }) else { continue }
-                var row = item(result, symbol: "magnifyingglass")
-                row.subtitle = WebSearchText.hintSubtitle(keyword: engine.keyword, host: model.host(of: engine))
-                row.payload = .none
-                candidate = Candidate(item: row, score: WebSearchProvider.hintScore, pin: PinLevel.fallback)
+            case .keywordSearch, .keywordHint:
+                continue
             case .openURL:
-                guard result.url != nil else { continue }
-                candidate = Candidate(item: item(result, symbol: "globe"),
-                                      score: ScoreScale.prefixMatch(queryLength: length))
+                guard let url = result.url else { continue }
+                let item = Item(id: ItemID(provider: id, key: result.id), kind: .webSearch, title: result.title,
+                                subtitle: result.subtitle, icon: .symbol("globe"), payload: .url(url))
+                out.append((Candidate(item: item, score: ScoreScale.prefixMatch(queryLength: length)),
+                            Row(kind: .address, item: item, engineID: nil, terms: result.query)))
             case .fallbackSearch:
-                guard result.url != nil, let text = fallback else { continue }
+                guard let url = result.url, let text = fallback else { continue }
                 if isMaths == nil {
                     // A bare number long enough to be looked up (a ZIP code, an order number, a
                     // year) is searched; a shorter one, or one with signs, may be a sum on its way.
@@ -145,19 +217,63 @@ final class WebSearchProvider: Provider {
                         : isAnsweredByCalculator(Query(raw: text, text: WebSearchProvider.trimmed(text)))
                 }
                 if isMaths == true { continue }
-                candidate = Candidate(item: item(result, symbol: "magnifyingglass"),
-                                      score: max(1, WebSearchProvider.firstFallbackScore - fallbackIndex),
-                                      pin: PinLevel.fallback)
+                // Tab takes the text into that engine's scope (when its keyword is on).
+                let entry = result.engineID.flatMap { model.keywordByEngine[$0] }
+                    .map { ScopeEntry(provider: id, keyword: $0, text: WebSearchProvider.trimmed(text)) }
+                let item = Item(id: ItemID(provider: id, key: result.id), kind: .webSearch, title: result.title,
+                                subtitle: WebSearchModel.bareHost(result.subtitle), icon: model.icon(engineID: result.engineID),
+                                payload: .url(url),
+                                scopeEntry: entry)
+                out.append((Candidate(item: item, score: max(1, WebSearchProvider.firstFallbackScore - fallbackIndex),
+                                      pin: PinLevel.fallback),
+                            Row(kind: .fallback, item: item, engineID: result.engineID, terms: result.query)))
                 fallbackIndex += 1
             }
-            if remember {
-                if fresh {
-                    lastRows.removeAll(keepingCapacity: true)
-                    fresh = false
-                }
-                lastRows[candidate.item.id] = (candidate.item, result)
+        }
+    }
+
+    /// The engines whose name or keyword the text starts (SearchKit's discovery rules), as rows
+    /// that Tab or Return take into the engine's scope.
+    ///
+    /// - Two characters or more: up to five, in the ordinary tier. A name that starts with the
+    ///   text ("eba", "ebay") scores as a name prefix, so an application whose name starts with
+    ///   the same text ties and is first; a match the title does not show (a keyword, "gh" for
+    ///   GitHub, or its start; a later word of the name, "over" for Stack Overflow) scores under
+    ///   every row whose title starts a word with the text (MODULE_GUIDE, "Wording").
+    /// - One character: only an engine whose name starts with it, only the first, and in the
+    ///   fallback tier, so it shows only under everything that matched better.
+    /// - Only engines that have a keyword (no scope otherwise).
+    private func discoveryRows(_ query: Query, into out: inout [(Candidate, Row)]) {
+        let text = query.text
+        guard !text.isEmpty, text.utf8.count <= SearchTable.maxDiscoveryBytes else { return }
+        let oneCharacter = text.count == 1
+        model.active.engines(matching: text, limit: 5, into: &matches)
+        let length = text.utf8.count
+        for match in matches {
+            let engine = match.engine
+            guard let keyword = model.keywordByEngine[engine.id] else { continue }
+            let score: Int32
+            let pin: Int32
+            if oneCharacter {
+                guard match.field == .name, let first = engine.name.first,
+                      String(first).compare(text, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) == .orderedSame
+                else { continue }
+                score = WebSearchProvider.hintScore
+                pin = PinLevel.fallback
+            } else {
+                let startsName = engine.name.range(of: text, options: [.anchored, .caseInsensitive, .diacriticInsensitive,
+                                                                        .widthInsensitive]) != nil
+                score = startsName
+                    ? ScoreScale.prefixMatch(queryLength: length)
+                    : ScoreScale.wordStartMatch(queryLength: length) - 1
+                pin = PinLevel.none
             }
-            results.append(candidate)
+            let item = Item(id: ItemID(provider: id, key: match.id), kind: .webSearch, title: match.title,
+                            subtitle: match.subtitle, icon: model.icon(engineID: engine.id),
+                            scopeEntry: ScopeEntry(provider: id, keyword: keyword))
+            out.append((Candidate(item: item, score: score, pin: pin),
+                        Row(kind: .engine, item: item, engineID: engine.id, terms: "")))
+            if oneCharacter { break }
         }
     }
 
@@ -171,21 +287,10 @@ final class WebSearchProvider: Provider {
     /// under it.
     static let oneLetterKeywordDeficit = 2 * ScoringConfig.apps.consecutive
 
-    private func keywordSearchScore(_ result: SearchResult, length: Int) -> Int32 {
-        let prefix = ScoreScale.prefixMatch(queryLength: length)
-        guard let engine = result.engineID.flatMap({ model.table.engine(id: $0) }),
-              SearchValidation.normalizedKeyword(engine.keyword).count == 1 else { return prefix }
+    private func keywordSearchScore(_ engine: SearchEngine, raw: String) -> Int32 {
+        let prefix = ScoreScale.prefixMatch(queryLength: min(WebSearchProvider.trimmed(raw).utf8.count, 64))
+        guard SearchValidation.normalizedKeyword(engine.keyword).count == 1 else { return prefix }
         return prefix - WebSearchProvider.oneLetterKeywordDeficit
-    }
-
-    private func isBlocked(_ result: SearchResult) -> Bool {
-        result.engineID.map { model.blockedEngineIDs.contains($0) } ?? false
-    }
-
-    private func item(_ result: SearchResult, symbol: String) -> Item {
-        Item(id: ItemID(provider: id, key: result.id), kind: .webSearch, title: result.title,
-             subtitle: result.subtitle, icon: .symbol(symbol),
-             payload: result.url.map { .url($0) } ?? .none)
     }
 
     func item(for id: ItemID) -> Item? {
@@ -193,10 +298,61 @@ final class WebSearchProvider: Provider {
         id.provider == self.id ? lastRows[id]?.item : nil
     }
 
-    /// What SearchKit said about a row issued for the latest query (the engine, the search terms).
-    func result(for item: Item) -> SearchResult? {
+    /// What a row issued for the latest query is (the engine, the search terms).
+    func row(for item: Item) -> Row? {
         guard item.id.provider == id, let row = lastRows[item.id], row.item == item else { return nil }
-        return row.result
+        return row
+    }
+
+    // MARK: What the learning store may keep of a pick (PickRetention)
+
+    /// A search by keyword or in a scope keeps its terms in the learning store only while its
+    /// engine's Remember searches is on; otherwise only its use is counted. A recent search is
+    /// never learned: its id is its query, and the history is where it is kept (and cleared).
+    func retention(of item: Item) -> PickRetentionKept {
+        guard item.id.provider == id, item.kind == .webSearch else { return .textAndItem }
+        let key = item.id.key
+        if key.hasPrefix(WebSearchProvider.recentPrefix) { return .nothing }
+        guard key.hasPrefix(WebSearchProvider.keywordPrefix) else { return .textAndItem }
+        let engineID = row(for: item)?.engineID ?? String(key.dropFirst(WebSearchProvider.keywordPrefix.count))
+        return model.table.engine(id: engineID)?.isHistoryEnabled == true ? .textAndItem : .usageOnly
+    }
+
+    /// The id of a search row by keyword or in a scope ("keyword:<engine id>", SearchKit's).
+    static let keywordPrefix = "keyword:"
+    static let recentPrefix = "recent:"
+    static func keywordItemID(engineID: String) -> ItemID { ItemID(provider: providerID, key: keywordPrefix + engineID) }
+
+    // MARK: Keywords kept in the engine table (KeywordEditingProvider)
+
+    /// Every keyword this provider declares is an engine's, and lives in SearchKit's table: the
+    /// Keywords table renames it there, so the Search Engines table shows the same keyword.
+    func managesKeyword(_ keyword: ProviderKeyword) -> Bool { model.engine(forKeyword: keyword.prefix) != nil }
+
+    /// The shipped keyword of a shipped engine; a search the user added has no other default.
+    func defaultPrefix(of keyword: ProviderKeyword) -> String {
+        guard let engine = model.engine(forKeyword: keyword.prefix) else { return keyword.prefix }
+        return DefaultEngines.all.first { $0.id == engine.id }?.keyword ?? engine.keyword
+    }
+
+    static func cannotSwitchOff(_ name: String) -> String {
+        "A search keeps its keyword. To stop using \(name), turn it off in Search Engines."
+    }
+
+    func setKeyword(_ keyword: ProviderKeyword, to prefix: String?) -> String? {
+        guard var engine = model.engine(forKeyword: keyword.prefix) else { return "This search no longer exists." }
+        guard let prefix else { return WebSearchProvider.cannotSwitchOff(engine.name) }
+        if let problem = model.keywordProblem(prefix, engineID: engine.id) { return problem }
+        let store = model.load()
+        engine.keyword = prefix
+        do {
+            try store.update(engine)
+        } catch {
+            return WebSearchSettings.message(for: error, name: engine.name) + "."
+        }
+        model.refresh()   // declares the new keyword and calls `host.keywordsDidChange`
+        model.onExternalChange?()   // the Search Engines table shows the new keyword
+        return nil
     }
 
     /// Digits with signs and punctuation and no letter at all: a number or a sum, whole or still
@@ -257,12 +413,6 @@ final class WebSearchProvider: Provider {
 
 /// The module's wording.
 enum WebSearchText {
-    /// Under "Search Wikipedia" when only the keyword has been typed: what the row is, since
-    /// there is nothing to open yet.
-    static func hintSubtitle(keyword: String, host: String) -> String {
-        "Searches \(host.isEmpty ? "the web" : host) for what follows “\(keyword)” and a space"
-    }
-
     /// Search terms as they appear inside another title: one line, at most `limit` characters.
     static func shortened(_ text: String, limit: Int = 40) -> String {
         let oneLine = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")

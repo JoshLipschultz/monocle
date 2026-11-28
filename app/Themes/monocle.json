@@ -8,7 +8,7 @@
     "selectedBackground": "#D6A85AFF", "iconPlaceholder": "#F1ECDF1A",
     "title": { "font": "System Rounded Medium", "size": 17, "color": "#F1ECDFFF", "selectedColor": "#12151AFF" },
     "subtitle": { "font": "System Rounded", "size": 12, "color": "#9299A6FF", "selectedColor": "#12151AD9" },
-    "shortcut": { "font": "System Medium", "size": 12, "color": "#D6A85AFF", "selectedColor": "#12151AFF" }
+    "shortcut": { "font": "System", "size": 12, "color": "#F1ECDF80", "selectedColor": "#12151AFF" }
   },
   "list": { "indicatorColor": "#D6A85A8C", "indicatorWidth": 3 }
 }

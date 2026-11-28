@@ -1,14 +1,14 @@
 {
   "name": "Claude Code",
   "appearance": "dark",
-  "window": { "background": "#141413FF", "borderColor": "#D97757FF", "borderWidth": 2, "cornerRadius": 8, "width": 700, "paddingH": 10, "paddingV": 10 },
+  "window": { "background": "#141413FF", "borderColor": "#D97757FF", "borderWidth": 1, "cornerRadius": 8, "width": 700, "paddingH": 10, "paddingV": 10 },
   "search": { "background": "#141413FF", "text": "#D97757FF", "placeholder": "#9C9A92FF", "selection": "#D9775726", "caret": "#D97757FF", "font": "Menlo", "fontSize": 24, "cornerRadius": 4, "paddingH": 8, "paddingV": 8, "spacing": 6 },
   "row": {
     "height": 48, "cornerRadius": 4, "paddingH": 8, "iconSize": 36, "iconPadding": 10, "textSpacing": 1,
     "selectedBackground": "#D97757FF", "iconPlaceholder": "#D9775733",
     "title": { "font": "Menlo", "size": 16, "color": "#E8E6DCFF", "selectedColor": "#141413FF" },
     "subtitle": { "font": "Menlo", "size": 11, "color": "#9C9A92FF", "selectedColor": "#141413E0" },
-    "shortcut": { "font": "System", "size": 13, "color": "#B0AEA5FF", "selectedColor": "#141413FF" }
+    "shortcut": { "font": "System", "size": 13, "color": "#E8E6DC85", "selectedColor": "#141413FF" }
   },
   "list": { "indicatorColor": "#D97757B3", "indicatorWidth": 3 }
 }

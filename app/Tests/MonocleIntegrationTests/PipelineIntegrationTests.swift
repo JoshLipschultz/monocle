@@ -89,9 +89,10 @@ final class PipelineIntegrationTests: XCTestCase {
         XCTAssertEqual(owners.filter { $0.value.count > 1 }.keys.sorted(), [])
         // "~/" and "/" are file search's (Browse Into), declared only while it is switched on;
         // the one- to four-letter words are the web searches' (none of them exclusive).
-        XCTAssertEqual(owners.keys.sorted(), ["/", ":", "=", "a ", "ali ", "ask ", "claude ", "clip ", "clipboard ", "ddg ", "ebay ",
-                                              "emoji ", "g ", "gemini ", "gh ", "imdb ", "img ", "maps ", "quit ", "r ", "running ",
-                                              "so ", "switch ", "tr ", "w ", "wa ", "yt ", "~/"])
+        // (SearchKit ships bing, etsy, hn and mdn as well since SPEC 16.)
+        XCTAssertEqual(owners.keys.sorted(), ["/", ":", "=", "a ", "ali ", "ask ", "bing ", "claude ", "clip ", "clipboard ", "ddg ",
+                                              "ebay ", "emoji ", "etsy ", "g ", "gemini ", "gh ", "hn ", "imdb ", "img ", "maps ",
+                                              "mdn ", "quit ", "r ", "running ", "so ", "switch ", "tr ", "w ", "wa ", "yt ", "~/"])
         XCTAssertEqual(Set(h.registrar.providers.first { $0.id == "websearch" }!.keywords.map(\.exclusive)), [false],
                        "a one-letter web keyword never takes the field from the applications")
 

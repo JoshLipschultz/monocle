@@ -98,6 +98,72 @@ public struct ExclusionRules: Codable, Equatable, Sendable {
     }
 }
 
+/// The user's change to one keyword a provider declares (SPEC 16, the Keywords table): a
+/// prefix of their own in its place, or the keyword switched off. Stored in
+/// `Settings.keywordOverrides`; applied by the router whenever the keywords are read again.
+/// Change them through `KeywordCatalog`, which checks a new prefix first.
+///
+/// In settings.json: `{"provider": "calc", "keyword": "=", "prefix": "calc"}` to rename,
+/// `{"provider": "calc", "keyword": "=", "disabled": true}` to switch off.
+public struct KeywordOverride: Codable, Equatable, Sendable {
+    public enum Change: Equatable, Sendable {
+        /// Typed in place of the declared prefix.
+        case rename(String)
+        /// The keyword is not recognised at all.
+        case disable
+    }
+    public var provider: ProviderID
+    /// The prefix as the provider declares it (its default), which identifies the keyword.
+    public var keyword: String
+    public var change: Change
+
+    public init(provider: ProviderID, keyword: String, change: Change) {
+        self.provider = provider
+        self.keyword = keyword
+        self.change = change
+    }
+
+    /// The change recorded for one declared keyword, or nil when it is as declared. Keywords
+    /// are compared case-insensitively; the last matching entry wins.
+    public static func change(for provider: ProviderID, prefix: String, in overrides: [KeywordOverride]) -> Change? {
+        guard !overrides.isEmpty else { return nil }
+        return overrides.last { $0.provider == provider && $0.keyword.caseInsensitiveCompare(prefix) == .orderedSame }?.change
+    }
+
+    private enum CodingKeys: String, CodingKey { case provider, keyword, prefix, disabled }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decode(ProviderID.self, forKey: .provider)
+        keyword = try c.decode(String.self, forKey: .keyword)
+        if (try? c.decodeIfPresent(Bool.self, forKey: .disabled)) == true {
+            change = .disable
+        } else if let p = try c.decodeIfPresent(String.self, forKey: .prefix) {
+            // An empty rename (a hand edit, an older build) would switch the keyword off without
+            // saying so while the Keywords table listed it as on; the entry is refused instead,
+            // and `Settings` lists it in `problems`. The catalog never writes one.
+            guard !p.allSatisfy(\.isWhitespace) else {
+                throw DecodingError.dataCorruptedError(forKey: .prefix, in: c,
+                                                       debugDescription: "an empty \"prefix\"; use \"disabled\": true to switch a keyword off")
+            }
+            change = .rename(p)
+        } else {
+            throw DecodingError.dataCorruptedError(forKey: .prefix, in: c,
+                                                   debugDescription: "a keyword override needs \"prefix\" or \"disabled\": true")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(provider, forKey: .provider)
+        try c.encode(keyword, forKey: .keyword)
+        switch change {
+        case .rename(let p): try c.encode(p, forKey: .prefix)
+        case .disable: try c.encode(true, forKey: .disabled)
+        }
+    }
+}
+
 /// User settings, stored as JSON at `<storage>/settings.json`. Decoding is
 /// tolerant: a missing or malformed key takes its default and is reported in
 /// `problems`, so an old or hand-edited file never stops the app.
@@ -110,7 +176,8 @@ public struct Settings: Codable, Equatable, Sendable {
     public static let defaultIndexedFolders = ["~/Desktop", "~/Documents", "~/Downloads"]
 
     public var hotkey = HotkeyChord.optionSpace
-    public var themeName = "Claude Dark"
+    /// "System" follows the Mac's appearance and accent colour (SPEC 18); `ThemeStore` resolves it.
+    public var themeName = "System"
     /// Folders the file index crawls; "~" is the home folder.
     public var indexedFolders = Settings.defaultIndexedFolders
     public var exclusions = ExclusionRules()
@@ -121,6 +188,9 @@ public struct Settings: Codable, Equatable, Sendable {
     /// Changes go through `SettingsStore.update` like any other setting and
     /// reach observers the same way.
     public var modules: [String: JSONValue] = [:]
+    /// The user's renamed and switched-off keywords, in the order they were made. Change them
+    /// through `KeywordCatalog`; the query pipeline reads them again whenever they change.
+    public var keywordOverrides: [KeywordOverride] = []
 
     /// Why saved values were ignored, if any were. Not stored.
     public var problems: [String] = []
@@ -142,7 +212,7 @@ public struct Settings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case hotkey, themeName, indexedFolders, exclusions, visibleRowCount, modules
+        case hotkey, themeName, indexedFolders, exclusions, visibleRowCount, modules, keywordOverrides
     }
     private struct AnyKey: CodingKey {
         var stringValue: String
@@ -161,6 +231,9 @@ public struct Settings: Codable, Equatable, Sendable {
         try c.encode(exclusions, forKey: AnyKey(stringValue: CodingKeys.exclusions.rawValue))
         try c.encode(visibleRowCount, forKey: AnyKey(stringValue: CodingKeys.visibleRowCount.rawValue))
         if !modules.isEmpty { try c.encode(modules, forKey: AnyKey(stringValue: CodingKeys.modules.rawValue)) }
+        if !keywordOverrides.isEmpty {
+            try c.encode(keywordOverrides, forKey: AnyKey(stringValue: CodingKeys.keywordOverrides.rawValue))
+        }
     }
 
     public init(from decoder: Decoder) throws {
@@ -186,6 +259,16 @@ public struct Settings: Codable, Equatable, Sendable {
             visibleRowCount = clamped
         }
         if let v = read(.modules, [String: JSONValue].self, into: &problems) { modules = v }
+        if let list = read(.keywordOverrides, [JSONValue].self, into: &problems) {
+            // One bad entry is dropped on its own; the others still apply.
+            for (i, entry) in list.enumerated() {
+                if let o = entry.decoded(as: KeywordOverride.self) {
+                    keywordOverrides.append(o)
+                } else {
+                    problems.append("keywordOverrides[\(i)]: not a keyword override (provider, keyword, and prefix or disabled); ignored")
+                }
+            }
+        }
         self.problems = problems
         let known = Set(CodingKeys.allCases.map(\.rawValue))
         let all = try decoder.container(keyedBy: AnyKey.self)
@@ -198,7 +281,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public static func == (a: Settings, b: Settings) -> Bool {
         a.hotkey == b.hotkey && a.themeName == b.themeName && a.indexedFolders == b.indexedFolders
             && a.exclusions == b.exclusions && a.visibleRowCount == b.visibleRowCount && a.modules == b.modules
-            && a.unknownKeys == b.unknownKeys
+            && a.keywordOverrides == b.keywordOverrides && a.unknownKeys == b.unknownKeys
     }
 
     /// `indexedFolders` with "~" expanded against `home`.

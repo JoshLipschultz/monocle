@@ -340,3 +340,57 @@ Ground rules for every wave:
 - Agents never execute real system actions.
 - Each wave has at most about ten agents, reviewed by at least one independent reader.
 - Anything only a human can check is listed when the wave hands over.
+
+## 18. Decisions, 28 Nov (from the design audit's open questions)
+
+- **Icon:** concept A, Chain (`design/icon/concepts/A-chain`), with the bead-chain menu-bar glyph.
+- **Settings:** classic toolbar-tab Settings window, plus a separate **Index & Keywords** window on ⌥⌘I (Folders, Search Engines, Keywords). This overrides DESIGN.md 6.1's single sidebar window.
+- **Material:** both. The System themes offer Liquid Glass *and* classic vibrancy as a choice in Settings > General ("Panel material"). Glass is the default if its show latency stays within §3 row 1; otherwise vibrancy is the default.
+- **Default theme:** System (follows light and dark and the accent colour).
+- **Grouped forms (audit H2):** SwiftUI `Form` with `.formStyle(.grouped)` hosted in AppKit, for the most native look (my call).
+- **Metrics (audit H5):** accept DESIGN.md's recalled metrics now (width 680, 22 pt field, 15 pt titles, 44 pt rows) and retune by eye after you've used it (my call).
+
+## 19. Row style: LaunchBar, not Alfred (owner, 28 Nov)
+
+The owner prefers LaunchBar's clean list to Alfred's two-line rows: "I do not want to see the file paths for entries like applications. It is messy." Reference: LaunchBar's panel showing "Chess" for the query "CH".
+
+- **Single-line rows by default:** icon plus title. Apps show no subtitle and no path.
+- **Secondary text only where it carries information,** dimmed and trailing or in place of a subtitle:
+  - a file's parent folder name (not its path), shown only when two results share a name or when the item is a file;
+  - an answer's expression;
+  - an engine's "Search …".
+- **A chevron (›) on rows that can be browsed into** (folders, items with sub-items).
+- **Thin inset separators between rows,** a full-width rounded selection in the accent colour, and a larger icon (about 32 pt) for a calm, airy list.
+- **No ⌘-digit hints drawn on every row.** ⌘1–9 still work; showing the hints becomes an option.
+- **Header: LaunchBar style (owner chose it, 28 Nov).** The top of the panel shows the selected item's large icon and name, with what you typed right-aligned in small capitals ("CH").
+  - Typing still goes to a real, invisible field, so editing, paste, input methods and dictation keep working.
+  - Before anything is typed, or with no results, the header shows the placeholder "Monocle" or "No Results".
+  - In modes that are about the text itself (search-engine scope, ask mode, maths, clipboard filter, browsing a folder) the header turns into a visible text field. The engine token sits at its left and the answer or submit row sits under it.
+  - Arrowing through rows updates the header immediately; it must not add measurable keystroke cost.
+
+This applies in wave 4's design pass. Where DESIGN.md's row anatomy conflicts, this section wins.
+
+## 20. Instant Send: act on what's selected (owner, 28 Nov; LaunchBar's feature)
+
+**Gesture.** In any app, select something, then **press and hold** the Monocle shortcut (about 0.3 s). A short tap still opens the launcher as usual.
+
+**What gets picked up**, in order:
+1. **Finder:** the selected file(s) and folder(s). This uses Apple Events, so macOS asks once, "Monocle wants to control Finder".
+2. **Other apps, opt-in:** the selected text. This needs the Accessibility permission, so it is off until switched on in Settings, which explains why.
+3. **Nothing selected:** the launcher opens normally.
+
+**The panel in Instant Send state** (LaunchBar style, see §19):
+- The header shows the picked-up item (its icon and name, or "3 items", or the first words of the text) with an accent "send" badge on the right.
+- **Tab** lists the item's actions right away: Open, Open With…, Quick Look, Show in Finder, Copy Path, Move to Trash…, Send to Claude…
+- **Typing** searches for where to send it, among apps, folders and actions. "pre" ↩ opens the file in Preview, and a folder moves or copies it there after a confirmation. "claude" ↩ hands it to Claude. "w" plus text-mode searches Wikipedia for selected text.
+- **Escape** drops the item and returns to the normal launcher; Escape again hides the panel.
+
+**Rules**
+- Never read the selection without the hold gesture.
+- Never keep it after the panel closes.
+- Never send it anywhere without a deliberate Return.
+- The hold detection adds nothing to a normal tap's show latency (§3 row 1).
+
+**Build plan**
+- A standalone `SelectionKit` now, in parallel: hold detection, frontmost-app, Finder selection through Apple Events, and Accessibility selected text, all behind protocols with fakes.
+- The panel state and the "send to" target matching in the next app wave, after wave 3's interfaces settle.

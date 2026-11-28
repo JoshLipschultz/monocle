@@ -88,7 +88,7 @@ public final class IconCache {
         switch icon {
         case .symbol: return true
         case .glyph: return monochromeGlyphs.contains(icon)
-        case .none, .fileIcon: return false
+        case .none, .fileIcon, .tile: return false
         }
     }
 
@@ -216,7 +216,7 @@ public final class IconCache {
     }
 
     /// Finder icons, SF Symbols and glyphs. Symbols come back as an alpha mask (drawn in the row's text colour).
-    public static let systemRenderer: Renderer = { icon, px in
+    public nonisolated static let systemRenderer: Renderer = { icon, px in
         guard let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
@@ -230,6 +230,8 @@ public final class IconCache {
             return nil
         case .glyph(let text):
             return IconCache.glyphImage(text, pixels: px)
+        case .tile(let tile):
+            return TileDrawing.rowImage(tile, pixels: px)
         case .fileIcon(let path):
             // Some system apps are symlinks; the link itself would get an alias badge. The link is
             // only followed into system or application folders, never into a user folder.
@@ -237,7 +239,8 @@ public final class IconCache {
             let follow = resolved.hasPrefix("/System/") || resolved.hasPrefix("/Applications/")
             image = NSWorkspace.shared.icon(forFile: follow ? resolved : path)
         case .symbol(let name):
-            let config = NSImage.SymbolConfiguration(pointSize: CGFloat(px) * 0.55, weight: .regular)
+            // DESIGN 2.3: 16 pt in the 32 pt box, Regular, Medium scale.
+            let config = NSImage.SymbolConfiguration(pointSize: CGFloat(px) * 0.5, weight: .regular, scale: .medium)
             guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
                 .withSymbolConfiguration(config) else { return nil }
             image = symbol
@@ -260,4 +263,6 @@ public extension ItemIcon {
     /// character) or not (a colour emoji): that is known only once it is drawn, so ask
     /// `IconCache.isTemplate(_:)` for an icon that may be a glyph.
     var isTemplate: Bool { if case .symbol = self { return true } else { return false } }
+    /// A search engine's generated tile (drawn with a hairline edge in rows).
+    var isTile: Bool { if case .tile = self { return true } else { return false } }
 }

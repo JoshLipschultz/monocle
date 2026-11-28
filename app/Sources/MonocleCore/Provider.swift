@@ -2,6 +2,11 @@ import Foundation
 
 /// A keyword or prefix a provider claims in the search field ("=" for maths,
 /// "w" for Wikipedia). The input parser routes on these (SPEC 8.5).
+///
+/// The prefix is the one the provider DECLARES. The user may rename or switch off a keyword
+/// (`Settings.keywordOverrides`, edited through `KeywordCatalog`); the router then matches the
+/// user's prefix but still hands the provider this value as `Query.keyword`, and spells
+/// `Query.raw` with the declared prefix, so a provider never sees the difference.
 public struct ProviderKeyword: Hashable, Sendable {
     /// What the text must start with. Compared case-insensitively.
     public var prefix: String
@@ -12,12 +17,66 @@ public struct ProviderKeyword: Hashable, Sendable {
     public var exclusive: Bool
     /// Shown by settings and help.
     public var title: String
+    /// The keyword opens a search scope (SPEC 16): typing it and a space puts a token for it at
+    /// the left of the field, and from then on the field holds only the query, which goes to
+    /// this provider alone. Only for keywords that require a space. nil for ordinary keywords.
+    public var scope: ScopeToken?
 
-    public init(prefix: String, requiresSpace: Bool, exclusive: Bool = true, title: String = "") {
+    public init(prefix: String, requiresSpace: Bool, exclusive: Bool = true, title: String = "", scope: ScopeToken? = nil) {
         self.prefix = prefix
         self.requiresSpace = requiresSpace
         self.exclusive = exclusive
         self.title = title
+        self.scope = scope
+    }
+}
+
+/// How a search scope looks while it is active: the token at the left of the field ("eBay ›"
+/// on the engine's tile), the placeholder of the empty field, and the accent of the field's
+/// border and caret (the tile's colour). Declared by a provider on a `ProviderKeyword`.
+public struct ScopeToken: Hashable, Sendable {
+    /// The name on the token ("eBay").
+    public var title: String
+    /// The tile on the token, and the accent colour of the field while the scope is active.
+    public var tile: MonogramTile
+    /// The empty field's placeholder ("Search eBay").
+    public var placeholder: String
+    /// Typing the keyword and a space enters the scope (for a one-letter keyword: the space and
+    /// one more character, so "g" alone and "g " are still ordinary text). false: only Tab on a
+    /// row that names the scope (`Item.scopeEntry`) enters it, for a keyword that application
+    /// names or common words start with.
+    public var entersWhenTyped: Bool
+
+    public init(title: String, tile: MonogramTile, placeholder: String? = nil, entersWhenTyped: Bool = true) {
+        self.title = title
+        self.tile = tile
+        self.placeholder = placeholder ?? "Search \(title)"
+        self.entersWhenTyped = entersWhenTyped
+    }
+}
+
+/// An active, or enterable, search scope: which provider answers, under which of its keywords
+/// (as declared, with `scope` set), and how it looks. Made by the router from the providers'
+/// keywords; the launcher holds one while scoped.
+public struct SearchScope: Hashable, Sendable {
+    public var provider: ProviderID
+    /// The declared keyword. The scoped query reaches the provider as if this keyword, a space
+    /// and the query had been typed: `Query.keyword` is this value, `Query.raw` is
+    /// "<prefix> <query>" and `Query.text` the query, trimmed.
+    public var keyword: ProviderKeyword
+    public var token: ScopeToken
+
+    public init(provider: ProviderID, keyword: ProviderKeyword, token: ScopeToken) {
+        self.provider = provider
+        self.keyword = keyword
+        self.token = token
+    }
+
+    /// The field text the provider is handed for a query typed in the scope.
+    public func raw(for text: String) -> String { keyword.prefix + (keyword.requiresSpace ? " " : "") + text }
+    /// Whether an item's Tab names this scope.
+    public func matches(_ entry: ScopeEntry) -> Bool {
+        entry.provider == provider && entry.keyword.caseInsensitiveCompare(keyword.prefix) == .orderedSame
     }
 }
 
@@ -250,27 +309,53 @@ public struct QueryRouter: Sendable {
         public var exclusive: Route?
     }
 
-    private var entries: [(provider: ProviderID, keyword: ProviderKeyword, order: Int)] = []
+    private struct Entry: Sendable {
+        var provider: ProviderID
+        /// As the provider declared it.
+        var keyword: ProviderKeyword
+        /// What the text must start with: the declared prefix, or the user's own.
+        var match: String
+        var order: Int
+    }
+    private var entries: [Entry] = []
     private var order: [ProviderID] = []
+    /// Scopes by provider and lowercased declared prefix (Tab on an `Item.scopeEntry`).
+    private var scopes: [ProviderID: [String: SearchScope]] = [:]
+    /// Scopes typing can enter, by the lowercased prefix the user types (the user's own if renamed).
+    private var typedScopes: [String: SearchScope] = [:]
     /// One line per exclusive prefix claimed by more than one provider. The
     /// provider registered first wins; the others never see that keyword.
     public private(set) var conflicts: [String] = []
 
     public init() {}
 
-    public mutating func register(provider: ProviderID, keywords: [ProviderKeyword]) {
+    /// Registers a provider's declared keywords. `overrides` are the user's changes
+    /// (`Settings.keywordOverrides`); those for this provider rename or switch off a keyword.
+    public mutating func register(provider: ProviderID, keywords: [ProviderKeyword], overrides: [KeywordOverride] = []) {
         order.append(provider)
         for k in keywords where !k.prefix.isEmpty {
+            let match: String
+            switch KeywordOverride.change(for: provider, prefix: k.prefix, in: overrides) {
+            case nil: match = k.prefix
+            case .rename(let p)?: match = p
+            case .disable?: continue
+            }
+            guard !match.isEmpty else { continue }
             if k.exclusive, let other = entries.first(where: {
                 $0.keyword.exclusive && $0.provider != provider && $0.keyword.requiresSpace == k.requiresSpace
-                    && $0.keyword.prefix.caseInsensitiveCompare(k.prefix) == .orderedSame
+                    && $0.match.caseInsensitiveCompare(match) == .orderedSame
             }) {
-                conflicts.append("keyword \"\(k.prefix)\" is claimed by \(other.provider) and \(provider); \(other.provider) keeps it")
+                conflicts.append("keyword \"\(match)\" is claimed by \(other.provider) and \(provider); \(other.provider) keeps it")
             }
-            entries.append((provider, k, entries.count))
+            entries.append(Entry(provider: provider, keyword: k, match: match, order: entries.count))
+            if let token = k.scope, k.requiresSpace {
+                let scope = SearchScope(provider: provider, keyword: k, token: token)
+                if scopes[provider, default: [:]][k.prefix.lowercased()] == nil { scopes[provider, default: [:]][k.prefix.lowercased()] = scope }
+                if token.entersWhenTyped, typedScopes[match.lowercased()] == nil { typedScopes[match.lowercased()] = scope }
+            }
         }
         // Longest prefix first, so "wiki" wins over "w"; equal lengths keep registration order.
-        entries.sort { ($0.keyword.prefix.count, -$0.order) > ($1.keyword.prefix.count, -$1.order) }
+        entries.sort { ($0.match.count, -$0.order) > ($1.match.count, -$1.order) }
     }
 
     static func trimmed(_ s: String) -> String {
@@ -280,10 +365,14 @@ public struct QueryRouter: Sendable {
 
     /// The text after the keyword if `raw` starts with it, else nil.
     public static func strip(_ keyword: ProviderKeyword, from raw: String) -> String? {
-        guard raw.count >= keyword.prefix.count,
-              raw.prefix(keyword.prefix.count).caseInsensitiveCompare(keyword.prefix) == .orderedSame else { return nil }
-        let rest = raw.dropFirst(keyword.prefix.count)
-        if keyword.requiresSpace {
+        strip(prefix: keyword.prefix, requiresSpace: keyword.requiresSpace, from: raw)
+    }
+
+    static func strip(prefix: String, requiresSpace: Bool, from raw: String) -> String? {
+        guard raw.count >= prefix.count,
+              raw.prefix(prefix.count).caseInsensitiveCompare(prefix) == .orderedSame else { return nil }
+        let rest = raw.dropFirst(prefix.count)
+        if requiresSpace {
             guard rest.first == " " else { return nil }
             return String(rest.dropFirst())
         }
@@ -294,13 +383,17 @@ public struct QueryRouter: Sendable {
     public func routes(for raw: String) -> [Route] { resolve(raw).routes }
 
     /// The routes, and whether an exclusive keyword is active. `Query.text` of
-    /// every route has its leading and trailing whitespace removed.
+    /// every route has its leading and trailing whitespace removed. A keyword the user renamed
+    /// reaches its owner as declared: `Query.keyword` is the declared value and `Query.raw` is
+    /// spelled with the declared prefix ("eb lego" typed, "ebay lego" handed over).
     public func resolve(_ raw: String) -> Resolution {
         var claimed: [ProviderID: Query] = [:]
         var exclusiveOwner: ProviderID?
         for e in entries {
-            guard claimed[e.provider] == nil, let rest = QueryRouter.strip(e.keyword, from: raw) else { continue }
-            claimed[e.provider] = Query(raw: raw, text: QueryRouter.trimmed(rest), keyword: e.keyword)
+            guard claimed[e.provider] == nil,
+                  let rest = QueryRouter.strip(prefix: e.match, requiresSpace: e.keyword.requiresSpace, from: raw) else { continue }
+            let spelled = e.match == e.keyword.prefix ? raw : e.keyword.prefix + (e.keyword.requiresSpace ? " " : "") + rest
+            claimed[e.provider] = Query(raw: spelled, text: QueryRouter.trimmed(rest), keyword: e.keyword)
             if e.keyword.exclusive && exclusiveOwner == nil { exclusiveOwner = e.provider }
         }
         if let owner = exclusiveOwner, let q = claimed[owner] {
@@ -309,5 +402,35 @@ public struct QueryRouter: Sendable {
         }
         let plain = Query(raw: raw, text: QueryRouter.trimmed(raw))
         return Resolution(routes: order.map { Route(provider: $0, query: claimed[$0] ?? plain) }, exclusive: nil)
+    }
+
+    /// The routes for text typed inside a search scope: the scope's provider alone, handed the
+    /// text as if its keyword and a space had been typed before it.
+    public func resolve(_ text: String, in scope: SearchScope) -> Resolution {
+        let route = Route(provider: scope.provider,
+                          query: Query(raw: scope.raw(for: text), text: QueryRouter.trimmed(text), keyword: scope.keyword))
+        return Resolution(routes: [route], exclusive: route)
+    }
+
+    /// The scope a provider declared under this keyword (its declared prefix), if any. Renamed
+    /// keywords keep their scope; a switched-off keyword has none.
+    public func scope(provider: ProviderID, keyword: String) -> SearchScope? {
+        scopes[provider]?[keyword.lowercased()]
+    }
+
+    /// The scope an `Item.scopeEntry` names, if it was declared.
+    public func scope(for entry: ScopeEntry) -> SearchScope? { scope(provider: entry.provider, keyword: entry.keyword) }
+
+    /// Whether typing `raw` enters a scope: it starts with a scope keyword (as the user spells it)
+    /// and a space, and, for a one-letter keyword, at least one more character that is not a
+    /// space ("w c", not "w "). Returns the scope and the text after the keyword and its space,
+    /// with leading spaces dropped. Cheap: nothing is done for text without a space.
+    public func scopeEntered(byTyping raw: String) -> (scope: SearchScope, rest: String)? {
+        guard !typedScopes.isEmpty, let space = raw.firstIndex(of: " ") else { return nil }
+        let word = raw[..<space]
+        guard !word.isEmpty, let scope = typedScopes[word.lowercased()] else { return nil }
+        let rest = raw[raw.index(after: space)...].drop { $0 == " " }
+        if word.count == 1, rest.isEmpty { return nil }
+        return (scope, String(rest))
     }
 }

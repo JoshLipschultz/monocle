@@ -94,7 +94,7 @@ enum IndexPaneModel {
     /// (pane `com.apple.settings.PrivacySecurity.extension`, anchor `Privacy_FilesAndFolders`).
     /// Only ever handed to the presenter's URL hook.
     static let filesAndFoldersURL = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders")!
-    static let openPrivacyTitle = "Open Files & Folders Settings…"
+    static let openPrivacyTitle = "Open Files & Folders Settings"
 
     /// Always shown under the list: why a prompt appears, and where to change the answer.
     static let permissionNote = "macOS asks before Monocle may read some folders, such as Desktop, Documents and Downloads: once for each folder, the first time it is scanned. If you chose Don’t Allow, turn the folder on for Monocle in System Settings > Privacy & Security > Files & Folders, then click Rescan Now."
@@ -205,46 +205,44 @@ enum IndexPaneModel {
     }
 }
 
-/// The Index tab: which folders are crawled, what each holds, what is left out.
-/// It reads `IndexStatusSource` when there is one and still works without it
-/// (the folders and rules are settings; only counts and Rescan need the index).
+/// The File Search tab of Settings: the on/off switch, one line about what is found, and
+/// Manage Folders…, which opens the Folders page of the Index & Keywords window where the
+/// folders, their state and the rules are (SPEC 16, 18).
 @MainActor
 final class IndexPaneViewController: NSViewController {
     /// The tab's name: what it is about (which folders are searched), not how (an index).
     static let tabTitle = "File Search"
+    static let manageTitle = "Manage Folders…"
+    static let manageNote = "Choose the folders to search, see what each holds, and leave out files and folders by name. Option-Command-I opens the same window from the launcher."
 
     struct Services {
         var store: SettingsStore
         /// Looked up each time the tab is shown: the index may register after this module.
         var indexStatus: () -> (any IndexStatusSource)?
-        var chooser: any FolderChooser
-        /// The presenter's hook for opening System Settings. Nothing here opens a URL itself.
-        var openURL: (URL) -> Void
-        var clock: any MonocleClock
-        var home: String
+        var relay: IndexChangeRelay
         var locale: Locale
+        /// Opens the Folders page of the Index & Keywords window.
+        var manageFolders: () -> Void
+
+        init(store: SettingsStore, indexStatus: @escaping () -> (any IndexStatusSource)?, relay: IndexChangeRelay,
+             locale: Locale, manageFolders: @escaping () -> Void) {
+            self.store = store
+            self.indexStatus = indexStatus
+            self.relay = relay
+            self.locale = locale
+            self.manageFolders = manageFolders
+        }
     }
 
     private let services: Services
     private var source: (any IndexStatusSource)?
+    private var relayToken: Int?
     private var observation: SettingsStore.Observation?
     private let form = Form()
 
-    static let listSize = NSSize(width: PaneMetrics.controlColumn, height: 132)
-
     let enableCheckbox = NSButton(checkboxWithTitle: IndexPaneModel.enableTitle, target: nil, action: nil)
-    let folderList = SimpleListView()
-    let addRemove = NSSegmentedControl(images: [], trackingMode: .momentary, target: nil, action: nil)
-    let rescanButton = NSButton(title: "Rescan Now", target: nil, action: nil)
     let summaryLabel = Form.note("", width: PaneMetrics.controlColumn)
-    let permissionLabel = Form.note(IndexPaneModel.permissionNote, width: PaneMetrics.controlColumn)
-    let privacyButton = NSButton(title: IndexPaneModel.openPrivacyTitle, target: nil, action: nil)
-    let suggestionRow = NSStackView()
-    private(set) var suggestionButtons: [NSButton] = []
-    let hiddenCheckbox = NSButton(checkboxWithTitle: "Hidden files and folders", target: nil, action: nil)
-    let packagesCheckbox = NSButton(checkboxWithTitle: "Contents of apps and other packages", target: nil, action: nil)
-    let folderNamesField = NSTextField(string: "")
-    let patternsField = NSTextField(string: "")
+    let manageButton = NSButton(title: IndexPaneViewController.manageTitle, target: nil, action: nil)
 
     init(services: Services) {
         self.services = services
@@ -257,121 +255,13 @@ final class IndexPaneViewController: NSViewController {
     var formLabels: [NSTextField] { form.labels }
 
     override func loadView() {
-        let root = makePaneRoot(height: 520)
-        let width = PaneMetrics.controlColumn
-
-        // The master switch: nothing below is read while it is off.
+        let root = makePaneRoot(height: 200)
         form.onAction(enableCheckbox) { [weak self] c in self?.setFileSearch((c as? NSButton)?.state == .on) }
         form.row("File search", enableCheckbox)
-
-        // Folders
-        folderList.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            folderList.widthAnchor.constraint(equalToConstant: IndexPaneViewController.listSize.width),
-            folderList.heightAnchor.constraint(equalToConstant: IndexPaneViewController.listSize.height),
-        ])
-        folderList.emptyText = "No folders. Click + to add one."
-        folderList.onSelectionChange = { [weak self] _ in self?.refreshButtons() }
-        folderList.onDelete = { [weak self] id in self?.remove(id) }
-        form.row("Folders", folderList, top: true, labelOffset: 8)
-
-        addRemove.segmentCount = 2
-        addRemove.segmentStyle = .smallSquare
-        addRemove.setImage(NSImage(systemSymbolName: "plus", accessibilityDescription: "Add Folder"), forSegment: 0)
-        addRemove.setImage(NSImage(systemSymbolName: "minus", accessibilityDescription: "Remove Folder"), forSegment: 1)
-        addRemove.setWidth(28, forSegment: 0)
-        addRemove.setWidth(28, forSegment: 1)
-        addRemove.setToolTip("Add a folder", forSegment: 0)
-        addRemove.setToolTip("Stop indexing the selected folder", forSegment: 1)
-        form.onAction(addRemove) { [weak self] c in
-            guard let self, let seg = c as? NSSegmentedControl else { return }
-            if seg.selectedSegment == 0 { self.addFolders() } else if let id = self.folderList.selectedID { self.remove(id) }
-        }
-        form.onAction(rescanButton) { [weak self] _ in self?.rescan() }
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [addRemove, spacer, rescanButton])
-        buttons.orientation = .horizontal
-        buttons.alignment = .centerY
-        buttons.translatesAutoresizingMaskIntoConstraints = false
-        buttons.widthAnchor.constraint(equalToConstant: width).isActive = true
-        let buttonRow = form.grid.addRow(with: [NSGridCell.emptyContentView, buttons])
-        buttonRow.rowAlignment = .none
-        buttonRow.topPadding = -2
-
-        suggestionRow.orientation = .horizontal
-        suggestionRow.alignment = .firstBaseline
-        suggestionRow.spacing = 6
-        let suggestionLabel = NSTextField(labelWithString: "Suggestions:")
-        suggestionLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        suggestionLabel.textColor = .secondaryLabelColor
-        suggestionRow.addArrangedSubview(suggestionLabel)
-        for (i, s) in IndexPaneModel.suggestions.enumerated() {
-            let b = NSButton(title: "Add \(s.title)", target: nil, action: nil)
-            b.controlSize = .small
-            b.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-            b.tag = i
-            form.onAction(b) { [weak self] c in self?.addSuggestion(c.tag) }
-            suggestionButtons.append(b)
-            suggestionRow.addArrangedSubview(b)
-        }
-        let suggestionGridRow = form.grid.addRow(with: [NSGridCell.emptyContentView, suggestionRow])
-        suggestionGridRow.rowAlignment = .none
-
         form.noteRow(summaryLabel)
-        form.grid.row(at: form.grid.numberOfRows - 2).bottomPadding = 0
-
-        // Permission: said whether or not a folder was refused, since the prompt comes from macOS unannounced.
-        form.noteRow(permissionLabel)
-        form.grid.row(at: form.grid.numberOfRows - 2).bottomPadding = 0
-        privacyButton.controlSize = .small
-        privacyButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        form.onAction(privacyButton) { [weak self] _ in self?.openPrivacySettings() }
-        let privacyRow = form.grid.addRow(with: [NSGridCell.emptyContentView, privacyButton])
-        privacyRow.rowAlignment = .none
-        form.grid.row(at: form.grid.numberOfRows - 2).bottomPadding = -2
-        form.separator()
-
-        // Exclusions
-        form.onAction(hiddenCheckbox) { [weak self] c in
-            self?.services.store.update { $0.exclusions.hiddenFiles = (c as? NSButton)?.state == .on }
-        }
-        form.onAction(packagesCheckbox) { [weak self] c in
-            self?.services.store.update { $0.exclusions.packageContents = (c as? NSButton)?.state == .on }
-        }
-        form.row("Exclude", hiddenCheckbox)
-        let packagesRow = form.row("", packagesCheckbox)
-        form.grid.row(at: form.grid.index(of: packagesRow) - 1).bottomPadding = -4
-
-        for field in [folderNamesField, patternsField] {
-            field.translatesAutoresizingMaskIntoConstraints = false
-            field.widthAnchor.constraint(equalToConstant: width).isActive = true
-            field.cell?.wraps = true
-            field.cell?.isScrollable = false
-            field.lineBreakMode = .byWordWrapping
-            field.usesSingleLineMode = false
-        }
-        folderNamesField.heightAnchor.constraint(equalToConstant: 56).isActive = true
-        folderNamesField.placeholderString = "node_modules, .git"
-        patternsField.heightAnchor.constraint(equalToConstant: 22).isActive = true
-        patternsField.cell?.wraps = false
-        patternsField.cell?.isScrollable = true
-        patternsField.placeholderString = "*.log, Archive/**/old-*"
-        form.onAction(folderNamesField) { [weak self] c in
-            let names = IndexPaneModel.parseList(c.stringValue)
-            self?.services.store.update { $0.exclusions.folderNames = names }
-            self?.refreshRules()
-        }
-        form.onAction(patternsField) { [weak self] c in
-            let patterns = IndexPaneModel.parseList(c.stringValue)
-            self?.services.store.update { $0.exclusions.patterns = patterns }
-            self?.refreshRules()
-        }
-        form.row("Folders named", folderNamesField, top: true)
-        form.note("Folders with these names are skipped wherever they are. Separate names with commas.")
-        form.row("Names matching", patternsField)
-        form.note("Files and folders whose names match are skipped, for example *.log. Separate patterns with commas; a pattern with a slash is matched against the path inside the folder.")
-
+        form.onAction(manageButton) { [weak self] _ in self?.services.manageFolders() }
+        form.row("Folders", manageButton)
+        form.note(IndexPaneViewController.manageNote)
         form.install(in: root)
         view = root
         refresh()
@@ -387,11 +277,10 @@ final class IndexPaneViewController: NSViewController {
         deactivate()
     }
 
-    /// Starts following the index and the store. The index has one listener slot;
-    /// this tab takes it while it is on screen and gives it back in `deactivate`.
+    /// Starts following the index (through the relay, which the Folders page shares) and the store.
     func activate() {
         source = services.indexStatus()
-        source?.onChange = { [weak self] in self?.refresh() }
+        if relayToken == nil { relayToken = services.relay.listen(to: source) { [weak self] in self?.refresh() } }
         if observation == nil {
             observation = services.store.observe { [weak self] _, _ in self?.refresh() }
         }
@@ -399,104 +288,30 @@ final class IndexPaneViewController: NSViewController {
     }
 
     func deactivate() {
-        source?.onChange = nil
+        if let relayToken { services.relay.stop(relayToken) }
+        relayToken = nil
         source = nil
         observation?.cancel()
         observation = nil
     }
 
-    // MARK: Showing
-
     func refresh() {
         guard isViewLoaded else { return }
-        let settings = services.store.settings
-        let status = source?.indexFolders
-        let enabled = source?.isEnabled ?? false
+        let live = source ?? services.indexStatus()
+        let enabled = live?.isEnabled ?? false
         enableCheckbox.state = enabled ? .on : .off
-        enableCheckbox.isEnabled = source != nil
-        folderList.setRows(IndexPaneModel.rows(folders: settings.indexedFolders, status: status, enabled: enabled,
-                                               now: services.clock.now(), locale: services.locale),
-                           selecting: folderList.selectedID)
-        summaryLabel.stringValue = IndexPaneModel.summary(folders: settings.indexedFolders, status: status, enabled: enabled,
+        enableCheckbox.isEnabled = live != nil
+        let folders = services.store.settings.indexedFolders
+        summaryLabel.stringValue = IndexPaneModel.summary(folders: folders, status: live?.indexFolders, enabled: enabled,
                                                           locale: services.locale)
-        var anySuggestion = false
-        for (i, s) in IndexPaneModel.suggestions.enumerated() {
-            let present = IndexPaneModel.adding([s.path], to: settings.indexedFolders, home: services.home).count == settings.indexedFolders.count
-            suggestionButtons[i].isHidden = present
-            anySuggestion = anySuggestion || !present
-        }
-        suggestionRow.isHidden = !anySuggestion
-        hiddenCheckbox.state = settings.exclusions.hiddenFiles ? .on : .off
-        packagesCheckbox.state = settings.exclusions.packageContents ? .on : .off
-        refreshRules()
-        refreshButtons()
-        // As tall as the form: the line under the list is one to three lines long.
         let size = NSSize(width: PaneMetrics.width, height: form.fittingHeight())
         if size != preferredContentSize { preferredContentSize = size }
     }
 
-    /// The two rule fields, unless one is being typed in.
-    private func refreshRules() {
-        let rules = services.store.settings.exclusions
-        if folderNamesField.currentEditor() == nil { folderNamesField.stringValue = IndexPaneModel.joinList(rules.folderNames) }
-        if patternsField.currentEditor() == nil { patternsField.stringValue = IndexPaneModel.joinList(rules.patterns) }
-    }
-
-    private func refreshButtons() {
-        addRemove.setEnabled(folderList.selectedID != nil, forSegment: 1)
-        rescanButton.isEnabled = source?.isEnabled == true && !services.store.settings.indexedFolders.isEmpty
-    }
-
-    // MARK: Changes
-
     /// The switch. Turning it on is when the index first reads the folders, and so when macOS
-    /// may ask about them; the note under the list says so.
+    /// may ask about them.
     func setFileSearch(_ on: Bool) {
-        source?.setEnabled(on)
-        refresh()
-    }
-
-    func addFolders() {
-        services.chooser.chooseFolders(attachedTo: view.window) { [weak self] urls in
-            guard let self, !urls.isEmpty else { return }
-            self.add(paths: urls.map(\.path))
-        }
-    }
-
-    func add(paths: [String]) {
-        let home = services.home
-        let before = services.store.settings.indexedFolders
-        let after = IndexPaneModel.adding(paths, to: before, home: home)
-        guard after != before else { return }
-        services.store.update { $0.indexedFolders = IndexPaneModel.adding(paths, to: $0.indexedFolders, home: home) }
-        refresh()
-        folderList.select(after.last, notify: false)
-        refreshButtons()
-    }
-
-    func addSuggestion(_ index: Int) {
-        guard IndexPaneModel.suggestions.indices.contains(index) else { return }
-        add(paths: [IndexPaneModel.expand(IndexPaneModel.suggestions[index].path, home: services.home)])
-    }
-
-    /// Stops indexing a folder. Nothing on disk is touched, so there is nothing to confirm.
-    func remove(_ path: String) {
-        let folders = services.store.settings.indexedFolders
-        guard let index = folders.firstIndex(of: path) else { return }
-        services.store.update { $0.indexedFolders.removeAll { $0 == path } }
-        refresh()
-        let rest = services.store.settings.indexedFolders
-        folderList.select(rest.isEmpty ? nil : rest[min(index, rest.count - 1)], notify: false)
-        refreshButtons()
-    }
-
-    /// Asks the presenter to show Privacy & Security > Files & Folders.
-    func openPrivacySettings() {
-        services.openURL(IndexPaneModel.filesAndFoldersURL)
-    }
-
-    func rescan() {
-        source?.rescan()
+        (source ?? services.indexStatus())?.setEnabled(on)
         refresh()
     }
 }

@@ -38,8 +38,8 @@ final class EmojiProvider: Provider {
 
     let id = EmojiProvider.providerID
     let keywords = [
-        ProviderKeyword(prefix: ":", requiresSpace: false, exclusive: true, title: "Emoji and symbols"),
-        ProviderKeyword(prefix: "emoji", requiresSpace: true, exclusive: false, title: "Emoji and symbols"),
+        ProviderKeyword(prefix: ":", requiresSpace: false, exclusive: true, title: "Emoji & Symbols"),
+        ProviderKeyword(prefix: "emoji", requiresSpace: true, exclusive: false, title: "Emoji & Symbols"),
     ]
 
     private let store: EmojiStore

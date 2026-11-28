@@ -2,7 +2,7 @@ import Foundation
 import MonocleCore
 import SearchKit
 
-/// The "Web Searches" settings page: the table of engines, a status line, the fallback list and
+/// The "Search Engines" settings page: the table of engines, a status line, the fallback list and
 /// Restore Defaults. Every change goes through SearchKit's store, which validates it and saves it
 /// at once; what the store refuses stays in the table as typed, with the reason in the status line.
 ///
@@ -43,7 +43,7 @@ final class WebSearchSettings {
     // MARK: The page
 
     func pane() -> SettingsPane {
-        SettingsPane(id: WebSearchModule.moduleName, title: "Web Searches", symbol: "magnifyingglass") { [self] in
+        SettingsPane(id: WebSearchModule.moduleName, title: "Search Engines", symbol: "magnifyingglass") { [self] in
             model.load()
             var fields = [
                 SettingsField(id: tableFieldID, label: "Searches",
@@ -68,6 +68,20 @@ final class WebSearchSettings {
                               kind: .button(title: WebSearchSettings.restoreTitle),
                               confirmation: WebSearchSettings.restoreQuestion,
                               get: { .null }, set: { [self] _ in restoreDefaults() }),
+            ]
+            fields += [
+                SettingsField(id: "history", label: "Recent searches",
+                              help: "Searches made with a keyword or in a search’s own mode are listed there the next time. Kept only on this Mac.",
+                              kind: .toggle,
+                              get: { [self] in .bool(model.isHistoryEnabled) },
+                              set: { [self] value in setHistoryEnabled(value.boolValue ?? true) }),
+                SettingsField(id: "clearHistory", label: WebSearchSettings.clearHistoryTitle,
+                              kind: .button(title: WebSearchSettings.clearHistoryTitle),
+                              confirmation: clearHistoryQuestion,
+                              get: { .null }, set: { [self] _ in clearHistory() }),
+                SettingsField(id: "suggestions", label: "Live suggestions",
+                              help: SearchEngineSettings.suggestionsPrivacyNote,
+                              kind: .info, get: { .string("Off for every search") }),
             ]
             // A line under the table only when something needs attention: a count of the rows
             // just above it is not news.
@@ -185,6 +199,13 @@ final class WebSearchSettings {
         if let suggestions = engine.suggestionsTemplate, (try? SearchTemplate(suggestions)) == nil {
             engine.suggestionsTemplate = nil
         }
+        // Another feature's keyword, as it is spelt now: say whose ("“clip” is already used by Clipboard History").
+        model.readOtherKeywords()
+        if let clash = store.keywordClashes(for: engine.keyword, engineID: existing?.id, reserved: model.features)
+            .first(where: \.isFeatureClash) {
+            slot.problem = WebSearchSettings.fragment(clash.message)
+            return (false, false)
+        }
         if let issue = store.validate(engine).first {
             slot.problem = WebSearchSettings.message(for: issue, engine: engine, table: model.table)
             return (false, false)
@@ -224,6 +245,33 @@ final class WebSearchSettings {
             notice = WebSearchSettings.message(for: error, name: nil)
         }
         generation += 1
+    }
+
+    // MARK: Recent searches
+
+    static let clearHistoryTitle = "Clear Search History…"
+
+    /// Asked before the history goes; it cannot be got back.
+    var clearHistoryQuestion: SettingsConfirmation {
+        let n = model.historyCount
+        let what = n == 0 ? "No searches are stored." : n == 1 ? "1 recent search will be deleted." : "\(n) recent searches will be deleted."
+        return SettingsConfirmation(message: "Clear the recent web searches?", detail: what + " You can’t undo this.",
+                                    button: "Clear History", losesData: true)
+    }
+
+    func setHistoryEnabled(_ enabled: Bool) {
+        notice = nil
+        do { try model.setHistoryEnabled(enabled) } catch {
+            notice = WebSearchSettings.message(for: error, name: nil)
+        }
+    }
+
+    func clearHistory() {
+        notice = nil
+        do { try model.clearHistory() } catch {
+            notice = "The recent searches could not be cleared"
+        }
+        onChange?()
     }
 
     // MARK: Fallbacks
@@ -305,6 +353,11 @@ final class WebSearchSettings {
     }
 
     // MARK: Messages
+
+    /// A sentence of the kit's, as the fragments of this page are written: without its full stop.
+    static func fragment(_ sentence: String) -> String {
+        sentence.hasSuffix(".") ? String(sentence.dropLast()) : sentence
+    }
 
     static func message(for issue: SearchValidationIssue, engine: SearchEngine, table: SearchTable) -> String {
         let keyword = SearchValidation.normalizedKeyword(engine.keyword)

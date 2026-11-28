@@ -26,13 +26,30 @@ public struct MenuCommand {
     }
 }
 
-/// Opens the settings window. Registered by MonocleSettingsUI. The status
-/// menu's "Settings..." and Command-comma in the panel call `showSettings`;
-/// the status menu's "Manage Index..." calls `showIndexManagement`.
+/// A page of the Index & Keywords window (SPEC 16, 18).
+public enum IndexKeywordsPage: String, Sendable, CaseIterable {
+    /// The file index: its switch and folders.
+    case folders
+    /// The search engines' table.
+    case searchEngines
+    /// Every feature keyword in one table (`KeywordCatalog`).
+    case keywords
+}
+
+/// Opens the settings windows. Registered by MonocleSettingsUI. The status
+/// menu's "Settings…" and Command-comma in the panel call `showSettings`;
+/// the status menu's "Index & Keywords…" and Option-Command-I in the panel call
+/// `showIndexAndKeywords(page:)`.
 @MainActor
 public protocol SettingsPresenter: AnyObject {
     func showSettings()
+    /// The file index's settings. Kept for presenters written before the Index & Keywords
+    /// window; `showIndexAndKeywords(page:)` falls back to it.
     func showIndexManagement()
+    /// The Index & Keywords window (Folders, Search Engines, Keywords), on `page`, or on the
+    /// page it showed last when `page` is nil. Brought to the front and made key; the app is
+    /// activated for it. The default calls `showIndexManagement()`.
+    func showIndexAndKeywords(page: IndexKeywordsPage?)
     /// The status menu's "About Monocle". A presenter without an About page shows its settings.
     func showAbout()
     /// The first launch (no settings file yet): the page with the shortcut and the theme, saying
@@ -44,6 +61,7 @@ public protocol SettingsPresenter: AnyObject {
 }
 
 public extension SettingsPresenter {
+    func showIndexAndKeywords(page: IndexKeywordsPage?) { showIndexManagement() }
     func showAbout() { showSettings() }
     func showWelcome() { showSettings() }
 }
@@ -262,6 +280,10 @@ public final class ModuleRegistrar {
     /// Ranks for kinds a module minted (see `setKindRank`). The app copies them into the pipeline.
     public private(set) var kindRanks: [ItemKind: Int] = [:]
     public private(set) var registeredModules: [String] = []
+    /// Every keyword the registered providers declare, with the user's changes, and the way to
+    /// change them (the Keywords page of the Index & Keywords window).
+    public private(set) lazy var keywordCatalog = KeywordCatalog(providers: { [unowned self] in self.providers },
+                                                                  settings: settings)
     private var services: [ObjectIdentifier: Any] = [:]
     private var reindexHandlers: [@MainActor () -> Void] = []
     private var startHandlers: [@MainActor () -> Void] = []
@@ -345,6 +367,8 @@ public final class ModuleRegistrar {
     public func makePipeline(limit: Int = QueryPipeline.defaultLimit) -> QueryPipeline {
         let pipeline = QueryPipeline(providers: providers, ranker: ranker ?? PassthroughRanker(), limit: limit)
         for (kind, rank) in kindRanks { pipeline.kindRank[kind] = rank }
+        // The user's renamed and switched-off keywords, now and whenever they change.
+        pipeline.followKeywordOverrides(of: settings)
         return pipeline
     }
 

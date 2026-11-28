@@ -93,7 +93,7 @@ public struct Theme: Codable, Sendable, Equatable {
                    selectedBackground: "#D97757FF", iconPlaceholder: "#FAF9F51F",
                    title: .init(font: "System", size: 18, color: "#F0EEE6FF", selectedColor: "#141413FF"),
                    subtitle: .init(font: "System", size: 12, color: "#B0AEA5FF", selectedColor: "#141413E0"),
-                   shortcut: .init(font: "System", size: 14, color: "#D97757FF", selectedColor: "#141413FF")),
+                   shortcut: .init(font: "System", size: 14, color: "#FAF9F580", selectedColor: "#141413FF")),
         list: .init(indicatorColor: "#B0AEA599", indicatorWidth: 3))
 }
 
@@ -435,6 +435,9 @@ extension Theme {
 
     /// The window colour as drawn (tint over the nominal backdrop).
     public var resolvedWindowBackground: RGBA { c(window.background).over(nominalBackdrop) }
+
+    /// The search box's colour as drawn (its fill over the window).
+    public var resolvedSearchBackground: RGBA { c(search.background).over(resolvedWindowBackground) }
 
     /// WCAG contrast ratios for every text/background pair the panel draws, plus
     /// the non-text pairs that carry state (caret, selected-row fill).

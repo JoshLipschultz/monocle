@@ -18,9 +18,13 @@ final class ThemeTests: XCTestCase {
             XCTAssertNotNil(theme)
             XCTAssertEqual(report.defaulted.filter { $0 != "material" }, [], "\(report.file) relies on defaults")
         }
-        XCTAssertEqual(store.defaultTheme.name, "Claude Dark")
+        // The default is "System" (SPEC 18): System Light on a light Mac, System Dark on a dark one.
+        XCTAssertEqual(store.defaultTheme.name, "System Light")
         XCTAssertEqual(store.find("claude-light")?.name, "Claude Light")
-        XCTAssertEqual(store.theme(named: "No Such Theme").name, "Claude Dark")
+        XCTAssertEqual(store.theme(named: "No Such Theme").name, "System Light")
+        store.systemIsDark = { true }
+        XCTAssertEqual(store.defaultTheme.name, "System Dark")
+        XCTAssertEqual(store.theme(named: Settings().themeName).name, "System Dark", "a fresh install follows the Mac")
         XCTAssertEqual(store.find("Claude Dark"), Theme.fallback, "the built-in fallback is Claude Dark")
     }
 

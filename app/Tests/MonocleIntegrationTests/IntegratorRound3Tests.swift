@@ -202,4 +202,49 @@ final class StatusGlyphPictureTests: XCTestCase {
         XCTAssertFalse(alphaDark(28, 28 - 0), "the glass is empty")
         XCTAssertTrue((0..<px).contains { alphaDark($0, 72 - 1 - Int(11.0 * 4)) }, "the ring has ink on its middle line")
     }
+
+    /// The glyph the app bundle carries (`Resources/MonocleTemplate.pdf`, concept A's bead chain,
+    /// SPEC 18), loaded as the status item loads it, and the application icon beside it.
+    func testTheBundledGlyphAndIconAreTheDesignsFiles() throws {
+        let resources = packageRoot.appendingPathComponent("Resources")
+        let glyph = try XCTUnwrap(StatusMenuController.glyph(contentsOf: resources.appendingPathComponent("MonocleTemplate.pdf")))
+        XCTAssertTrue(glyph.isTemplate, "the menu bar colours it")
+        XCTAssertEqual(glyph.size, NSSize(width: 18, height: 18))
+        XCTAssertEqual(glyph.accessibilityDescription, "Monocle")
+        XCTAssertNil(StatusMenuController.glyph(contentsOf: resources.appendingPathComponent("Nothing.pdf")))
+        // A bundle without the file (this test runner) gets the glyph drawn in code.
+        XCTAssertTrue(StatusMenuController.glyph(in: Bundle(for: StatusGlyphPictureTests.self)).isTemplate)
+
+        for (name, dark) in [("status-glyph-bundled.png", false), ("status-glyph-bundled-dark.png", true)] {
+            let px = 72
+            let ctx = try XCTUnwrap(CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+            glyph.draw(in: NSRect(x: 0, y: 0, width: px, height: px))
+            NSGraphicsContext.restoreGraphicsState()
+            let ink = try XCTUnwrap(ctx.makeImage())
+            let (inked, touchesEdge) = inkBounds(ink)
+            XCTAssertGreaterThan(inked, 300, "the ring and the beads")
+            XCTAssertFalse(touchesEdge, "inside its 18 pt box")
+            // On a menu bar's colour, as the bar tints a template: black on light, white on dark.
+            let bar = try XCTUnwrap(CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            bar.setFillColor(CGColor(gray: dark ? 0.16 : 0.92, alpha: 1))
+            bar.fill(CGRect(x: 0, y: 0, width: px, height: px))
+            bar.saveGState()
+            bar.clip(to: CGRect(x: 0, y: 0, width: px, height: px), mask: ink)
+            bar.setFillColor(CGColor(gray: dark ? 1 : 0, alpha: 0.85))
+            bar.fill(CGRect(x: 0, y: 0, width: px, height: px))
+            bar.restoreGState()
+            try writeSnapshot(try XCTUnwrap(bar.makeImage()), name)
+        }
+
+        let icon = try XCTUnwrap(NSImage(contentsOf: resources.appendingPathComponent("Monocle.icns")))
+        let sizes = Set(icon.representations.map { "\($0.pixelsWide)" })
+        XCTAssertEqual(sizes, ["16", "32", "64", "128", "256", "512", "1024"], "16 to 512 pt at 1x and 2x")
+        XCTAssertGreaterThanOrEqual(icon.representations.count, 10)
+    }
 }

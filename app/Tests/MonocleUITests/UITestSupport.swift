@@ -80,6 +80,7 @@ func syntheticIcon(_ icon: ItemIcon, _ px: Int) -> CGImage? {
     switch icon {
     case .none: return nil
     case .glyph(let text): return IconCache.glyphImage(text, pixels: px)   // text drawn with Core Text: nothing of this Mac shows
+    case .tile(let tile): return TileDrawing.rowImage(tile, pixels: px)    // generated, as in the app
     case .fileIcon(let path):
         var h: UInt32 = 2166136261
         for b in path.utf8 { h = (h ^ UInt32(b)) &* 16777619 }
@@ -92,10 +93,9 @@ func syntheticIcon(_ icon: ItemIcon, _ px: Int) -> CGImage? {
         ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.85))
         ctx.fillEllipse(in: CGRect(x: p * 0.32, y: p * 0.32, width: p * 0.36, height: p * 0.36))
     case .symbol:
-        ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
-        ctx.setLineWidth(p * 0.1)
-        ctx.setStrokeColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
-        ctx.strokeEllipse(in: CGRect(x: p * 0.2, y: p * 0.2, width: p * 0.6, height: p * 0.6))
+        // The real SF Symbol, drawn as the app draws it: symbols say nothing about this Mac, and
+        // a stand-in shape would hide what the renders are reviewed for (a wrong glyph or size).
+        return IconCache.systemRenderer(icon, px)
     }
     return ctx.makeImage()
 }

@@ -99,7 +99,9 @@ public final class ThemeStore: ThemeCatalog {
         offersAutomatic && ThemeStore.slug(name) == ThemeStore.slug(ThemeStore.automaticName)
     }
 
-    public var defaultTheme: Theme { find("Claude Dark") ?? themes[0] }
+    /// "System" (SPEC 18: follows light and dark and the accent colour), else Claude Dark, else
+    /// the first theme there is.
+    public var defaultTheme: Theme { find(ThemeStore.automaticName) ?? find("Claude Dark") ?? themes[0] }
 
     public func theme(named name: String) -> Theme { find(name) ?? defaultTheme }
 

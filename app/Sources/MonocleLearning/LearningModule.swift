@@ -39,7 +39,11 @@ public enum LearningModule: MonocleModule {
     static func install(in registrar: ModuleRegistrar, scheduler: any LearningScheduler = DispatchScheduler(),
                         tuning: LearningTuning = LearnedRanker.tuning) -> LearnedRanker {
         let ranker = LearnedRanker(storage: registrar.storage, clock: registrar.clock, scheduler: scheduler, tuning: tuning,
-                                   keywords: { [weak registrar] in registrar?.providers.flatMap(\.keywords) ?? [] })
+                                   keywords: { [weak registrar] in registrar?.providers.flatMap(\.keywords) ?? [] },
+                                   retention: { [weak registrar] item in
+                                       // Looked up per pick, by which time every module is registered.
+                                       registrar?.service(PickRetention.self)?.retention(of: item) ?? .textAndItem
+                                   })
         ranker.isEnabled = LearningSettingsPage.isEnabled(in: registrar.settings.settings)
         ranker.settingsObservation = registrar.settings.observe { [weak ranker, weak registrar] old, new in
             let on = LearningSettingsPage.isEnabled(in: new)

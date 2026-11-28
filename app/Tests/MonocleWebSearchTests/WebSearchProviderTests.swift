@@ -21,7 +21,9 @@ final class WebSearchProviderTests: XCTestCase {
         XCTAssertEqual(wiki.item.id, ItemID(provider: "websearch", key: "keyword:wikipedia"))
         XCTAssertEqual(wiki.item.kind, .webSearch)
         XCTAssertEqual(wiki.item.subtitle, "en.wikipedia.org")
-        XCTAssertEqual(wiki.item.icon, .symbol("magnifyingglass"))
+        XCTAssertEqual(wiki.item.icon, .tile(MonogramTile(colorHex: "#3A3A3C", monogram: "W")))
+        XCTAssertEqual(wiki.item.scopeEntry, ScopeEntry(provider: "websearch", keyword: "w", text: "cats"),
+                       "Tab takes the text into the scope when typing did not")
         XCTAssertEqual(url(wiki), "https://en.wikipedia.org/w/index.php?search=cats")
         XCTAssertEqual(wiki.pin, PinLevel.none)
         // A one-letter keyword: a little under a prefix match of the whole text, so the
@@ -50,6 +52,10 @@ final class WebSearchProviderTests: XCTestCase {
             ("tr bonjour", "https://translate.google.com/?sl=auto&tl=en&op=translate&text=bonjour"),
             ("imdb heat", "https://www.imdb.com/find/?q=heat"),
             ("r mechanical keyboards", "https://www.reddit.com/search/?q=mechanical+keyboards"),
+            ("hn rust async", "https://hn.algolia.com/?query=rust+async"),
+            ("mdn flexbox gap", "https://developer.mozilla.org/en-US/search?q=flexbox+gap"),
+            ("etsy linen apron", "https://www.etsy.com/search?q=linen+apron"),
+            ("bing c#", "https://www.bing.com/search?q=c%23"),
         ]
         XCTAssertEqual(expected.count, DefaultEngines.all.count)
         for (typed, address) in expected {
@@ -63,17 +69,23 @@ final class WebSearchProviderTests: XCTestCase {
         XCTAssertEqual(url(f.own("W  Cats ").first), "https://en.wikipedia.org/w/index.php?search=Cats", "keyword in capitals, extra spaces")
     }
 
-    func testAKeywordAloneShowsTheEngineWithAHint() throws {
-        for typed in ["w", "w ", "W"] {
+    /// A one-letter keyword alone is ordinary text: the engine whose name starts with the letter
+    /// is offered once, in the fallback tier, above the fallback search.
+    func testAKeywordAloneOffersTheEngine() throws {
+        for typed in ["w", "W"] {
             let rows = f.own(typed)
-            XCTAssertEqual(rows.map(\.item.title), ["Search Wikipedia", "Search Google for “\(typed.trimmingCharacters(in: .whitespaces))”"], typed)
-            let hint = rows[0]
-            XCTAssertEqual(hint.item.id.key, "keyword:wikipedia", "the id of the search it becomes")
-            XCTAssertEqual(hint.item.subtitle, "Searches en.wikipedia.org for what follows “w” and a space")
-            XCTAssertEqual(hint.item.payload, .none, "nothing to open yet")
-            XCTAssertEqual(hint.pin, PinLevel.fallback, "a keyword alone triggers nothing")
-            XCTAssertGreaterThan(hint.score, rows[1].score)
+            XCTAssertEqual(rows.map(\.item.title), ["Wikipedia", "Search Google for “\(typed)”"], typed)
+            let engine = rows[0]
+            XCTAssertEqual(engine.item.id.key, "engine:wikipedia")
+            XCTAssertEqual(engine.item.subtitle, "Search Wikipedia")
+            XCTAssertEqual(engine.item.payload, .none, "nothing to open yet")
+            XCTAssertEqual(engine.item.scopeEntry, ScopeEntry(provider: "websearch", keyword: "w"))
+            XCTAssertEqual(engine.pin, PinLevel.fallback, "a letter alone triggers nothing")
+            XCTAssertGreaterThan(engine.score, rows[1].score)
         }
+        // The keyword and its space, before a character makes it a search: nothing to offer yet
+        // (no recent searches have been made).
+        XCTAssertEqual(f.own("w "), [])
     }
 
     func testAnUnknownKeywordGivesOnlyTheFallback() {
@@ -163,10 +175,10 @@ final class WebSearchProviderTests: XCTestCase {
             let firstOwn = rows.firstIndex { $0.item.id.provider == "websearch" }!
             XCTAssertTrue(rows[firstOwn...].allSatisfy { $0.item.id.provider == "websearch" }, "every application before the first search row")
         }
-        XCTAssertEqual(f.titles("a").suffix(2), ["Search Amazon", "Search Google for “a”"])
+        XCTAssertEqual(f.titles("a").suffix(2), ["Amazon", "Search Google for “a”"])
         // The keyword and a space: still not a search.
         XCTAssertEqual(f.rows("a ").first?.item.kind, .app)
-        XCTAssertEqual(f.own("a ").map(\.pin), [PinLevel.fallback, PinLevel.fallback])
+        XCTAssertEqual(f.own("a "), [])
     }
 
     func testAnApplicationWhoseNameStartsWithTheTypedTextStaysFirst() {
@@ -194,17 +206,21 @@ final class WebSearchProviderTests: XCTestCase {
 
     func testRowsAreFoundAgainByID() throws {
         let rows = f.own("w cats")
+        // As the router hands it over: the keyword set, the text after it.
+        let routed = Query(raw: "w cats", text: "cats", keyword: f.provider.keywords.first { $0.prefix == "w" })
         for row in rows {
             XCTAssertEqual(f.provider.item(for: row.item.id), row.item)
-            XCTAssertEqual(f.provider.candidate(for: row.item.id, query: Query(raw: "w cats")), row)
+            XCTAssertEqual(f.provider.candidate(for: row.item.id, query: routed), row)
         }
+        XCTAssertNil(f.provider.candidate(for: rows[0].item.id, query: Query(raw: "w cats")),
+                     "without the keyword (switched off) the text is not a Wikipedia search")
         XCTAssertNil(f.provider.item(for: ItemID(provider: "apps", key: "keyword:wikipedia")))
         // The row for the text typed last.
         _ = f.own("w dogs")
         XCTAssertEqual(f.provider.item(for: rows[0].item.id)?.payload.url?.absoluteString,
                        "https://en.wikipedia.org/w/index.php?search=dogs")
         XCTAssertNil(f.provider.candidate(for: rows[0].item.id, query: Query(raw: "zz")), "no keyword row for that text")
-        XCTAssertEqual(f.provider.status.itemCount, 15)
+        XCTAssertEqual(f.provider.status.itemCount, 19)
     }
 
     func testAHugePasteGivesNoRows() {
@@ -216,6 +232,6 @@ final class WebSearchProviderTests: XCTestCase {
         f = WebSearchFixture(start: false)
         XCTAssertNil(f.provider.model.store, "nothing is read at registration")
         XCTAssertEqual(url(f.own("w cats").first), "https://en.wikipedia.org/w/index.php?search=cats")
-        XCTAssertEqual(f.provider.keywords.count, 15)
+        XCTAssertEqual(f.provider.keywords.count, 19)
     }
 }

@@ -42,7 +42,7 @@ final class WebSearchActionsTests: XCTestCase {
         guard case .showActions(let title, let list) = f.run(with, on: row, query: "w cats") else { return XCTFail("no list") }
         XCTAssertEqual(title, "Search for “cats” with")
         XCTAssertEqual(list.map(\.title), DefaultEngines.all.map(\.name).filter { $0 != "Wikipedia" })
-        XCTAssertEqual(Set(list.map(\.id)).count, 14)
+        XCTAssertEqual(Set(list.map(\.id)).count, 18)
         XCTAssertEqual(list.first { $0.title == "DuckDuckGo" }?.subtitle, "duckduckgo.com")
         XCTAssertEqual(f.actionHost.effects, [], "opening the list does nothing yet")
 
@@ -80,16 +80,20 @@ final class WebSearchActionsTests: XCTestCase {
         XCTAssertEqual(f.actionHost.effects.last, .openURL(URL(string: "https://www.google.com/search?q=localhost%3A3000")!))
     }
 
-    func testReturnOnAHintCompletesTheKeyword() throws {
-        let hint = try XCTUnwrap(f.own("yt").first).item
-        XCTAssertEqual(hint.title, "Search YouTube")
-        let actions = f.actions(for: hint, query: "yt")
+    /// Return on an engine row puts its keyword and a space in the field, which the launcher
+    /// reads as typing and enters the scope (Tab enters it directly).
+    func testReturnOnAnEngineRowCompletesTheKeyword() throws {
+        let engine = try XCTUnwrap(f.own("yt").first).item
+        XCTAssertEqual(engine.title, "YouTube")
+        XCTAssertEqual(engine.subtitle, "Search YouTube")
+        let actions = f.actions(for: engine, query: "yt")
         XCTAssertEqual(actions.map(\.title), ["Search YouTube"])
         XCTAssertEqual(actions[0].subtitle, "Puts “yt” and a space in the search field")
         XCTAssertTrue(actions[0].isDefault)
-        XCTAssertFalse(actions[0].countsAsPick, "nothing was searched for")
-        XCTAssertEqual(f.run(actions[0], on: hint, query: "yt"), .setQuery("yt "))
+        XCTAssertTrue(actions[0].countsAsPick, "learning: “eba” comes to mean eBay")
+        XCTAssertEqual(f.run(actions[0], on: engine, query: "yt"), .setQuery("yt "))
         XCTAssertEqual(f.actionHost.effects, [])
+        XCTAssertEqual(f.provider.model.history?.entries, [], "nothing was searched for")
     }
 
     func testOnlyThisModulesRowsGetTheseActions() {

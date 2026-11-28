@@ -20,7 +20,7 @@ final class FileSearchStepViewController: NSViewController {
     static let permissionNote = "When you click Done, macOS asks whether Monocle may access these folders, once for each folder. If you choose Don’t Allow, you can allow it later in System Settings > Privacy & Security > Files & Folders."
     static let offNote = "File search stays off and macOS will not ask for anything. You can turn it on later in Settings > File Search."
     static let noFoldersNote = "No folder is ticked, so file search stays off. You can turn it on later in Settings > File Search."
-    static let laterNote = "Other folders, and what is left out, are in Settings > File Search."
+    static let laterNote = "Other folders, and what is left out, are in Index & Keywords (⌥⌘I)."
 
     private let services: Services
     private let form = Form()

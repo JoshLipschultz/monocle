@@ -50,6 +50,12 @@ let modulesNeedingUI: Set<String> = ["MonocleSettingsUI"]
 
 let swift6: [SwiftSetting] = [.swiftLanguageMode(.v6)]
 
+/// Extra dependencies of a module's test target: the Settings UI's Search Engines renders draw
+/// the shipped engines' tiles, so their fixture is built from SearchKit's table.
+let extraTestDependencies: [String: [Target.Dependency]] = [
+    "MonocleSettingsUI": [.target(name: "MonocleWebSearch"), .product(name: "SearchKit", package: "SearchKit")],
+]
+
 var targets: [Target] = [
     .target(name: "MonocleCore", path: "Sources/MonocleCore", swiftSettings: swift6),
     .target(name: "MonocleUI", dependencies: ["MonocleCore"], path: "Sources/MonocleUI", swiftSettings: swift6),
@@ -58,7 +64,10 @@ var targets: [Target] = [
     // FixtureProvider, TemporaryStorage). Test targets only: the executable does not link it.
     .target(name: "MonocleTestSupport", dependencies: ["MonocleCore"], path: "Sources/MonocleTestSupport", swiftSettings: swift6),
     .testTarget(name: "MonocleCoreTests", dependencies: ["MonocleCore", "MonocleTestSupport"], path: "Tests/MonocleCoreTests", swiftSettings: swift6),
-    .testTarget(name: "MonocleUITests", dependencies: ["MonocleUI", "MonocleCore", "MonocleTestSupport"], path: "Tests/MonocleUITests", swiftSettings: swift6),
+    // MonocleWebSearch and SearchKit only so the search-engine renders draw the shipped engines' tiles.
+    .testTarget(name: "MonocleUITests", dependencies: ["MonocleUI", "MonocleCore", "MonocleTestSupport", "MonocleWebSearch",
+                                                       .product(name: "SearchKit", package: "SearchKit")],
+                path: "Tests/MonocleUITests", swiftSettings: swift6),
     .testTarget(name: "MonocleAppsTests", dependencies: ["MonocleApps", "MonocleCore", "MonocleTestSupport"], path: "Tests/MonocleAppsTests", swiftSettings: swift6),
 ]
 
@@ -67,7 +76,8 @@ for name in featureModules {
     if modulesNeedingUI.contains(name) { deps.append("MonocleUI") }
     for kit in kitProducts[name] ?? [] { deps.append(.product(name: kit.product, package: kit.package)) }
     targets.append(.target(name: name, dependencies: deps, path: "Sources/\(name)", swiftSettings: swift6))
-    targets.append(.testTarget(name: "\(name)Tests", dependencies: [.target(name: name), "MonocleTestSupport"] + deps,
+    targets.append(.testTarget(name: "\(name)Tests", dependencies: [.target(name: name), "MonocleTestSupport"] + deps
+                                   + (extraTestDependencies[name] ?? []),
                                path: "Tests/\(name)Tests", swiftSettings: swift6))
 }
 

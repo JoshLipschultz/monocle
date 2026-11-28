@@ -30,14 +30,13 @@ final class SnapshotTests: XCTestCase {
         return (vc, store)
     }
 
-    func index(source: FakeIndex?, change: (inout Settings) -> Void = { _ in }) -> (IndexPaneViewController, SettingsStore, FakeChooser) {
+    func index(source: FakeIndex?, change: (inout Settings) -> Void = { _ in }) -> (IndexPaneViewController, SettingsStore, Counter) {
         let (storage, store) = makeStore(change)
         storages.append(storage)
-        let chooser = FakeChooser()
-        let vc = IndexPaneViewController(services: .init(store: store, indexStatus: { source }, chooser: chooser, openURL: { _ in },
-                                                         clock: FixedClock(date: fixedNow), home: fixtureHome,
-                                                         locale: Locale(identifier: "en_US")))
-        return (vc, store, chooser)
+        let manage = Counter()
+        let vc = IndexPaneViewController(services: .init(store: store, indexStatus: { source }, relay: IndexChangeRelay(),
+                                                         locale: Locale(identifier: "en_US"), manageFolders: { manage.count += 1 }))
+        return (vc, store, manage)
     }
 
     func testGeneralWithThemePreview() throws {
@@ -49,7 +48,7 @@ final class SnapshotTests: XCTestCase {
         assertNothingClipped(vc.view)
         assertLabelColumn(vc.formLabels, in: vc.view)
         XCTAssertEqual(vc.themePopup.itemTitles, themes.themeNames)
-        XCTAssertEqual(vc.themePopup.titleOfSelectedItem, "Claude Dark")
+        XCTAssertEqual(vc.themePopup.titleOfSelectedItem, "System", "a fresh install's theme (SPEC 18)")
         XCTAssertNotNil(vc.previewView.image)
         XCTAssertEqual(vc.recorder.displayText, "⌥Space")
         XCTAssertEqual(vc.rowsField.integerValue, 9)
@@ -102,106 +101,54 @@ final class SnapshotTests: XCTestCase {
         assertNothingClipped(vc.view)
     }
 
+    /// The File Search tab is the switch, a line about what is found, and Manage Folders….
     func testIndexWithStatus() throws {
-        let folders = ["~/Desktop", "~/Documents", "~/Downloads", "~/Projects/A Rather Long Folder Name/Client Work/2026/Archive", "/Volumes/Fixture"]
+        let folders = ["~/Desktop", "~/Documents", "~/Downloads", "~/Archive"]
         let source = FakeIndex([
             IndexFolderStatus(path: folders[0], entryCount: 412, lastScan: fixedNow.addingTimeInterval(-300)),
             IndexFolderStatus(path: folders[1], entryCount: 48_211, lastScan: fixedNow.addingTimeInterval(-7200)),
             IndexFolderStatus(path: folders[2], entryCount: 1, isScanning: true),
             IndexFolderStatus(path: folders[3], entryCount: 0, accessDenied: true),
         ])
-        let (vc, _, _) = index(source: source) { $0.indexedFolders = folders; $0.exclusions.patterns = ["*.log", "Archive/**/old-*"] }
+        let (vc, _, manage) = index(source: source) { $0.indexedFolders = folders }
         _ = vc.view
         vc.activate()
-        vc.folderList.select(folders[1])
         let r = try render(vc)
         try writeSnapshot(r.image, "settings-index.png")
         assertNothingClipped(vc.view)
         assertLabelColumn(vc.formLabels, in: vc.view)
-        // The status text of every row is shown whole; only the path may be shortened.
-        for row in vc.folderList.rowViews where !row.row.detail.isEmpty {
-            let need = (row.row.detail as NSString).size(withAttributes: [.font: row.detail.font as Any]).width
-            XCTAssertGreaterThanOrEqual(row.detail.frame.width, need, "status cut off: \(row.row.detail)")
-            XCTAssertLessThanOrEqual(row.title.frame.maxX, row.detail.frame.minX, "path runs into the status")
-        }
-        // Badges: whole, inside the row, right of everything else.
-        let badges = vc.folderList.rowViews.compactMap(\.badgeView)
-        XCTAssertEqual(badges.map(\.badge.text), ["Scanning", "No Access"])
-        for row in vc.folderList.rowViews {
-            guard let badge = row.badgeView else { continue }
-            XCTAssertGreaterThanOrEqual(badge.frame.width, badge.label.intrinsicContentSize.width, "badge cut off")
-            XCTAssertTrue(row.bounds.contains(badge.frame))
-            XCTAssertLessThanOrEqual(row.title.frame.maxX, badge.frame.minX, "path runs into the badge")
-            if !row.row.detail.isEmpty { XCTAssertLessThanOrEqual(row.detail.frame.maxX, badge.frame.minX) }
-        }
-        XCTAssertFalse(vc.privacyButton.isHiddenOrHasHiddenAncestor)
-        XCTAssertFalse(vc.permissionLabel.isHiddenOrHasHiddenAncestor)
-        XCTAssertTrue(vc.rescanButton.isEnabled)
-        XCTAssertTrue(vc.addRemove.isEnabled(forSegment: 1))
+        XCTAssertEqual(vc.enableCheckbox.state, .on)
+        XCTAssertEqual(vc.summaryLabel.stringValue, "48,624 items in 4 folders. macOS has not allowed access to 1 folder.")
+        XCTAssertEqual(vc.manageButton.title, "Manage Folders…")
+        vc.manageButton.performClick(nil)
+        XCTAssertEqual(manage.count, 1, "Manage Folders… opens the Folders page")
         XCTAssertNotNil(source.onChange)
-        XCTAssertEqual(vc.folderList.rows.map(\.detail), ["412 items · scanned 5 minutes ago", "48,211 items · scanned 2 hours ago",
-                                                          "1 item", "", "Waiting to be scanned"])
         try writeSnapshot(try render(vc, dark: true).image, "settings-index-dark.png")
         vc.deactivate()
         XCTAssertNil(source.onChange, "the index's one listener slot is given back")
     }
 
-    /// File search switched off (a fresh installation), and a folder with something wrong with it.
-    func testIndexSwitchedOffAndWithAProblem() throws {
+    /// File search switched off (a fresh installation), and no index at all.
+    func testIndexSwitchedOffAndWithoutAnIndex() throws {
         let off = FakeIndex([], enabled: false)
         let (vc, _, _) = index(source: off)
         _ = vc.view
         vc.activate()
         try writeSnapshot(try render(vc).image, "settings-index-off.png")
         assertNothingClipped(vc.view)
-        assertLabelColumn(vc.formLabels, in: vc.view)
         XCTAssertEqual(vc.enableCheckbox.state, .off)
-        XCTAssertFalse(vc.rescanButton.isEnabled)
+        XCTAssertEqual(vc.summaryLabel.stringValue, IndexPaneModel.offMessage)
+        vc.enableCheckbox.performClick(nil)
+        XCTAssertEqual(off.switched, [true])
         vc.deactivate()
 
-        let folders = ["~/Documents", "~/Gone", "/Volumes/Fixture"]
-        let source = FakeIndex([
-            IndexFolderStatus(path: folders[0], entryCount: 9_302, lastScan: fixedNow.addingTimeInterval(-60)),
-            IndexFolderStatus(path: folders[1], entryCount: 0, problem: "Folder not found"),
-            IndexFolderStatus(path: folders[2], entryCount: 118, problem: "Scan incomplete"),
-        ])
-        let (troubled, _, _) = index(source: source) { $0.indexedFolders = folders }
-        _ = troubled.view
-        troubled.activate()
-        try writeSnapshot(try render(troubled).image, "settings-index-problem.png")
-        assertNothingClipped(troubled.view)
-        XCTAssertEqual(troubled.folderList.rowViews.compactMap(\.badgeView).map(\.badge.text), ["Not Found", "Incomplete"])
-        for row in troubled.folderList.rowViews where !row.row.detail.isEmpty {
-            let need = (row.row.detail as NSString).size(withAttributes: [.font: row.detail.font as Any]).width
-            XCTAssertGreaterThanOrEqual(row.detail.frame.width, need, "status cut off: \(row.row.detail)")
-        }
-        troubled.deactivate()
-    }
-
-    func testIndexWithoutAnIndex() throws {
-        let (vc, _, _) = index(source: nil)
-        _ = vc.view
-        vc.activate()
-        let r = try render(vc)
-        try writeSnapshot(r.image, "settings-index-no-source.png")
-        assertNothingClipped(vc.view)
-        XCTAssertFalse(vc.rescanButton.isEnabled)
-        XCTAssertEqual(vc.summaryLabel.stringValue, IndexPaneModel.noIndexMessage)
-        XCTAssertEqual(vc.folderList.rows.map(\.title), Settings.defaultIndexedFolders)
-        XCTAssertEqual(vc.folderList.rows.map(\.detail), ["", "", ""])
-        vc.deactivate()
-    }
-
-    func testIndexWithNoFolders() throws {
-        let (vc, _, _) = index(source: FakeIndex([])) { $0.indexedFolders = []; $0.exclusions.folderNames = [] }
-        _ = vc.view
-        vc.activate()
-        let r = try render(vc)
-        try writeSnapshot(r.image, "settings-index-empty.png")
-        assertNothingClipped(vc.view)
-        XCTAssertFalse(vc.rescanButton.isEnabled)
-        XCTAssertFalse(vc.addRemove.isEnabled(forSegment: 1))
-        vc.deactivate()
+        let (none, _, _) = index(source: nil)
+        _ = none.view
+        none.activate()
+        try writeSnapshot(try render(none).image, "settings-index-no-source.png")
+        XCTAssertFalse(none.enableCheckbox.isEnabled)
+        XCTAssertEqual(none.summaryLabel.stringValue, IndexPaneModel.noIndexMessage)
+        none.deactivate()
     }
 
     func testCommands() throws {

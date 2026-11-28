@@ -78,6 +78,17 @@ public final class QueryPipeline {
     public private(set) var lastTotalSeconds = 0.0
     /// Exclusive keywords claimed by two providers, as found at the last `reloadKeywords`.
     public private(set) var keywordConflicts: [String] = []
+    /// The user's renamed and switched-off keywords (`Settings.keywordOverrides`). Setting a
+    /// different list reads every provider's keywords again. `ModuleRegistrar.makePipeline`
+    /// keeps it equal to the settings.
+    public var keywordOverrides: [KeywordOverride] = [] {
+        didSet { if keywordOverrides != oldValue { reloadKeywords() } }
+    }
+    /// The search scope the last `setQuery` ran in (SPEC 16), or nil.
+    public private(set) var scope: SearchScope?
+    /// The text the last `setQuery` was given (inside a scope: the query alone, without the keyword).
+    public private(set) var typedText = ""
+    private var settingsObservation: SettingsStore.Observation?
 
     private var router = QueryRouter()
     private var byID: [ProviderID: any Provider] = [:]
@@ -114,10 +125,41 @@ public final class QueryPipeline {
     /// logged once; the one registered first keeps it.
     public func reloadKeywords() {
         router = QueryRouter()
-        for p in providers { router.register(provider: p.id, keywords: p.keywords) }
+        for p in providers { router.register(provider: p.id, keywords: p.keywords, overrides: keywordOverrides) }
         for line in router.conflicts where !keywordConflicts.contains(line) { Log.line("keywords: \(line)") }
         keywordConflicts = router.conflicts
-        routes = router.resolve(query.raw).routes
+        routes = resolution(typedText, scope: scope).routes
+    }
+
+    /// Keeps `keywordOverrides` equal to the settings' from now on (the app's pipeline and the
+    /// integration harness both get this from `ModuleRegistrar.makePipeline`).
+    public func followKeywordOverrides(of store: SettingsStore) {
+        keywordOverrides = store.settings.keywordOverrides
+        settingsObservation = store.observe { [weak self] old, new in
+            guard old.keywordOverrides != new.keywordOverrides else { return }
+            self?.keywordOverrides = new.keywordOverrides
+        }
+    }
+
+    private func resolution(_ text: String, scope: SearchScope?) -> QueryRouter.Resolution {
+        if let scope { return router.resolve(text, in: scope) }
+        return router.resolve(text)
+    }
+
+    // MARK: Search scopes (SPEC 16)
+
+    /// The scope an item's Tab names (`Item.scopeEntry`), if its provider declared it.
+    public func scope(for entry: ScopeEntry) -> SearchScope? { router.scope(for: entry) }
+
+    /// The scope a provider declared under its keyword `prefix` (as declared), if any.
+    public func scope(provider: ProviderID, keyword prefix: String) -> SearchScope? {
+        router.scope(provider: provider, keyword: prefix)
+    }
+
+    /// Whether typing `raw` enters a scope (a scope keyword as the user spells it, a space, and
+    /// for a one-letter keyword one more character), with the text after it.
+    public func scopeEntered(byTyping raw: String) -> (scope: SearchScope, rest: String)? {
+        router.scopeEntered(byTyping: raw)
     }
 
     /// Tells every provider the launcher was just shown (`Provider.launcherDidShow`).
@@ -170,7 +212,13 @@ public final class QueryPipeline {
 
     /// The keystroke path. Returns the same-frame rows; `results` holds them too.
     @discardableResult
-    public func setQuery(_ raw: String) -> [Candidate] {
+    public func setQuery(_ raw: String) -> [Candidate] { setQuery(raw, scope: nil) }
+
+    /// The keystroke path inside a search scope: `text` is the field without the keyword and
+    /// goes to the scope's provider alone, as if "<keyword> <text>" had been typed (SPEC 16).
+    /// `scope: nil` is the ordinary path.
+    @discardableResult
+    public func setQuery(_ raw: String, scope: SearchScope?) -> [Candidate] {
         let t0 = DispatchTime.now().uptimeNanoseconds
         generation += 1
         for t in tasks { t.cancel() }
@@ -178,7 +226,9 @@ public final class QueryPipeline {
         pendingStreams = 0
         selectedIndex = 0
         streamed.removeAll(keepingCapacity: true)
-        let resolution = router.resolve(raw)
+        typedText = raw
+        self.scope = scope
+        let resolution = resolution(raw, scope: scope)
         routes = resolution.routes
         // The ranker's view: the exclusive keyword, when one is active, and the text without it.
         query = resolution.exclusive?.query ?? Query(raw: raw, text: QueryRouter.trimmed(raw))
@@ -233,7 +283,7 @@ public final class QueryPipeline {
     /// selection goes back to row 0: for a change of the ranker's memory, not
     /// for an index change (use `refresh(changed:)`).
     @discardableResult
-    public func refresh() -> [Candidate] { setQuery(query.raw) }
+    public func refresh() -> [Candidate] { setQuery(typedText, scope: scope) }
 
     /// A provider's index changed while its rows may be on screen. Only that
     /// provider is asked again, and its answer is folded in under the rule late

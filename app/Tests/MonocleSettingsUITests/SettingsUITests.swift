@@ -59,11 +59,15 @@ final class SettingsUIModuleTests: XCTestCase {
         for tab in tabs { XCTAssertNotNil(NSImage(systemSymbolName: tab.symbol, accessibilityDescription: nil), tab.symbol) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: WindowPlacement.file(in: storage).path))
 
-        // The Index tab's button reaches System Settings through the presenter's hook and no other way.
+        // The File Search tab is the switch and Manage Folders…; the Folders page of the Index &
+        // Keywords window reaches System Settings through the presenter's hook and no other way.
         let index = try XCTUnwrap(tabs[1].controller as? IndexPaneViewController)
         _ = index.view
+        XCTAssertEqual(index.manageButton.title, "Manage Folders…")
+        let services = presenter.indexKeywordsServices(window: { nil })
+        let folders = FoldersPageModel(services: services.folders)
         XCTAssertTrue(opened.isEmpty)
-        index.privacyButton.performClick(nil)
+        folders.openPrivacySettings()
         XCTAssertEqual(opened, [IndexPaneModel.filesAndFoldersURL])
         XCTAssertEqual((tabs[3].controller as? AboutPaneViewController)?.taglineLabel.stringValue, AboutPaneViewController.taglineWithFiles)
 
@@ -358,14 +362,15 @@ final class IndexPaneTests: XCTestCase {
     private var opened: [URL] = []
 
     private func rig(source: FakeIndex?, _ change: (inout Settings) -> Void = { _ in })
-        -> (IndexPaneViewController, SettingsStore, FakeChooser, StorageRoot) {
+        -> (FoldersPageModel, SettingsStore, FakeChooser, StorageRoot) {
         let (storage, store) = makeStore(change)
         let chooser = FakeChooser()
-        let vc = IndexPaneViewController(services: .init(store: store, indexStatus: { source }, chooser: chooser,
-                                                         openURL: { [weak self] in self?.opened.append($0) }, clock: FixedClock(date: fixedNow), home: fixtureHome, locale: Locale(identifier: "en_US")))
-        _ = vc.view
-        vc.activate()
-        return (vc, store, chooser, storage)
+        let model = FoldersPageModel(services: FoldersPageServices(
+            store: store, indexStatus: { source }, relay: IndexChangeRelay(), chooser: chooser,
+            openURL: { [weak self] in self?.opened.append($0) }, clock: FixedClock(date: fixedNow), home: fixtureHome,
+            locale: Locale(identifier: "en_US")))
+        model.activate()
+        return (model, store, chooser, storage)
     }
 
     func testAddRemoveAndRescan() throws {
@@ -381,110 +386,120 @@ final class IndexPaneTests: XCTestCase {
                           URL(fileURLWithPath: "/Volumes/Fixture")]
         vc.addFolders()
         XCTAssertEqual(store.settings.indexedFolders, ["~/Desktop", "~/Documents", "~/Downloads", "~/Projects", "/Volumes/Fixture"])
-        XCTAssertEqual(vc.folderList.selectedID, "/Volumes/Fixture")
+        XCTAssertEqual(vc.selection, "/Volumes/Fixture")
         XCTAssertEqual(SettingsStore(storage: storage).settings.indexedFolders.count, 5, "saved at once")
 
+        // Remove: the next row takes the selection, so − can be pressed again.
+        vc.selection = "~/Projects"
+        XCTAssertTrue(vc.canRemove)
+        vc.removeSelected()
+        XCTAssertEqual(vc.selection, "/Volumes/Fixture")
+        vc.removeSelected()
+        XCTAssertEqual(vc.selection, "~/Downloads")
+        XCTAssertEqual(store.settings.indexedFolders, ["~/Desktop", "~/Documents", "~/Downloads"])
+        XCTAssertEqual(vc.rows.count, 3)
+
+        // Arrow keys move through the list and stop at its ends.
+        vc.selection = nil
+        vc.moveSelection(by: 1)
+        XCTAssertEqual(vc.selection, "~/Desktop")
+        vc.moveSelection(by: -1)
+        XCTAssertEqual(vc.selection, "~/Desktop")
+        vc.moveSelection(by: 5)
+        XCTAssertEqual(vc.selection, "~/Downloads")
+
         // One-click suggestions disappear once used.
-        XCTAssertEqual(vc.suggestionButtons.map(\.isHidden), [false, false])
+        XCTAssertEqual(vc.suggestions.map(\.title), ["Pictures", "Movies"])
         vc.addSuggestion(0)
         XCTAssertEqual(store.settings.indexedFolders.last, "~/Pictures")
-        XCTAssertEqual(vc.suggestionButtons.map(\.isHidden), [true, false])
-        vc.addSuggestion(1)
-        XCTAssertTrue(vc.suggestionRow.isHidden)
+        XCTAssertEqual(vc.suggestions.map(\.title), ["Movies"])
+        vc.selection = "~/Pictures"
+        vc.removeSelected()
 
-        // Remove: the next row takes the selection, so Delete can be pressed again.
-        vc.folderList.select("~/Movies")
-        vc.remove("~/Movies")
-        XCTAssertEqual(vc.folderList.selectedID, "~/Pictures")
-        vc.folderList.onDelete?("~/Pictures")
-        XCTAssertEqual(store.settings.indexedFolders, ["~/Desktop", "~/Documents", "~/Downloads", "~/Projects", "/Volumes/Fixture"])
-        XCTAssertEqual(vc.folderList.rows.count, 5)
-
-        XCTAssertTrue(vc.rescanButton.isEnabled)
+        XCTAssertTrue(vc.canRescan)
         vc.rescan()
         XCTAssertEqual(source.rescans, 1)
         // The index reports progress through its callback; the list follows without polling.
         source.indexFolders = [IndexFolderStatus(path: "~/Desktop", entryCount: 7, isScanning: true)]
         source.onChange?()
-        XCTAssertEqual(vc.folderList.rows[0].detail, "7 items")
-        XCTAssertEqual(vc.folderList.rows[0].badge?.text, "Scanning")
-        XCTAssertEqual(vc.folderList.rowViews[0].badgeView?.badge.style, .progress)
+        XCTAssertEqual(vc.rows[0].detail, "7 items")
+        XCTAssertEqual(vc.rows[0].badge, ListBadge(text: "Scanning", style: .progress))
 
         // The permission button asks the presenter's hook for the Files and Folders pane; nothing else is opened.
-        XCTAssertEqual(vc.permissionLabel.stringValue, IndexPaneModel.permissionNote)
         XCTAssertTrue(opened.isEmpty)
-        vc.privacyButton.performClick(nil)
+        vc.openPrivacySettings()
         XCTAssertEqual(opened, [IndexPaneModel.filesAndFoldersURL])
         vc.deactivate()
+        XCTAssertNil(source.onChange)
     }
 
-    /// The switch at the top of the tab is the index's own: off, nothing is known about the
+    /// The switch at the top of the page is the index's own: off, nothing is known about the
     /// folders and there is nothing to rescan; the folder list stays editable either way, so the
     /// folders can be chosen before anything is read.
     func testTheFileSearchSwitch() throws {
         let source = FakeIndex([], enabled: false)
         let (vc, store, chooser, storage) = rig(source: source)
         defer { TemporaryStorage.remove(storage) }
-        XCTAssertEqual(vc.enableCheckbox.title, "Find files and folders by name")
-        XCTAssertEqual(vc.enableCheckbox.state, .off)
-        XCTAssertTrue(vc.enableCheckbox.isEnabled)
-        XCTAssertFalse(vc.rescanButton.isEnabled)
-        XCTAssertEqual(vc.summaryLabel.stringValue, IndexPaneModel.offMessage)
-        XCTAssertEqual(vc.folderList.rows.map(\.detail), ["", "", ""], "not \"Waiting to be scanned\": nothing will scan them")
+        XCTAssertFalse(vc.isEnabled)
+        XCTAssertTrue(vc.hasIndex)
+        XCTAssertFalse(vc.canRescan)
+        XCTAssertEqual(vc.summary, IndexPaneModel.offMessage)
+        XCTAssertEqual(vc.rows.map(\.detail), ["", "", ""], "not \"Waiting to be scanned\": nothing will scan them")
         chooser.answer = [URL(fileURLWithPath: "/Users/fixture/Projects")]
         vc.addFolders()
         XCTAssertEqual(store.settings.indexedFolders.last, "~/Projects")
         XCTAssertEqual(source.switched, [], "editing the list switches nothing on")
 
-        vc.enableCheckbox.performClick(nil)
+        vc.setFileSearch(true)
         XCTAssertEqual(source.switched, [true])
-        XCTAssertEqual(vc.enableCheckbox.state, .on)
-        XCTAssertTrue(vc.rescanButton.isEnabled)
-        XCTAssertEqual(vc.folderList.rows.map(\.detail), Array(repeating: "Waiting to be scanned", count: 4))
-        // Off again: the folders stay listed.
-        vc.enableCheckbox.performClick(nil)
+        XCTAssertTrue(vc.isEnabled)
+        XCTAssertTrue(vc.canRescan)
+        XCTAssertEqual(vc.rows.map(\.detail), Array(repeating: "Waiting to be scanned", count: 4))
+        vc.setFileSearch(false)
         XCTAssertEqual(source.switched, [true, false])
         XCTAssertEqual(store.settings.indexedFolders.count, 4)
-        XCTAssertEqual(vc.summaryLabel.stringValue, IndexPaneModel.offMessage)
-        // The index changed its mind by itself (a hand-edited settings file): the box follows.
+        // The index changed its mind by itself (a hand-edited settings file): the page follows.
         source.isEnabled = true
         source.onChange?()
-        XCTAssertEqual(vc.enableCheckbox.state, .on)
+        XCTAssertTrue(vc.isEnabled)
         vc.deactivate()
 
         // Without an index there is nothing to switch.
         let (bare, _, _, storage2) = rig(source: nil)
         defer { TemporaryStorage.remove(storage2) }
-        XCTAssertFalse(bare.enableCheckbox.isEnabled)
-        XCTAssertEqual(bare.enableCheckbox.state, .off)
+        XCTAssertFalse(bare.hasIndex)
+        XCTAssertFalse(bare.isEnabled)
+        XCTAssertEqual(bare.summary, IndexPaneModel.noIndexMessage)
         bare.deactivate()
     }
 
     func testExclusionRules() throws {
         let (vc, store, _, storage) = rig(source: nil)
         defer { TemporaryStorage.remove(storage) }
-        XCTAssertEqual(vc.hiddenCheckbox.state, .on)
-        vc.hiddenCheckbox.state = .off
-        _ = vc.hiddenCheckbox.target?.perform(vc.hiddenCheckbox.action, with: vc.hiddenCheckbox)
+        XCTAssertTrue(vc.hiddenFiles)
+        vc.setHiddenFiles(false)
         XCTAssertFalse(store.settings.exclusions.hiddenFiles)
-        vc.packagesCheckbox.state = .off
-        _ = vc.packagesCheckbox.target?.perform(vc.packagesCheckbox.action, with: vc.packagesCheckbox)
+        XCTAssertFalse(vc.hiddenFiles)
+        vc.setPackageContents(false)
         XCTAssertFalse(store.settings.exclusions.packageContents)
 
-        vc.folderNamesField.stringValue = "vendor,  dist ,vendor"
-        _ = vc.folderNamesField.target?.perform(vc.folderNamesField.action, with: vc.folderNamesField)
+        vc.folderNamesText = "vendor,  dist ,vendor"
+        vc.commitFolderNames()
         XCTAssertEqual(store.settings.exclusions.folderNames, ["vendor", "dist"])
-        XCTAssertEqual(vc.folderNamesField.stringValue, "vendor, dist", "tidied after the edit")
-        vc.patternsField.stringValue = "*.log, Archive/**/old-*"
-        _ = vc.patternsField.target?.perform(vc.patternsField.action, with: vc.patternsField)
+        XCTAssertEqual(vc.folderNamesText, "vendor, dist", "tidied after the edit")
+        vc.patternsText = "*.log, Archive/**/old-*"
+        vc.commitPatterns()
         XCTAssertEqual(store.settings.exclusions.patterns, ["*.log", "Archive/**/old-*"])
 
-        // A hand edit of the file shows up while the tab is open.
+        // A hand edit of the file shows up while the page is open, without losing what is being typed.
+        vc.patternsText = "*.tmp"
         store.update { $0.exclusions.hiddenFiles = true }
-        XCTAssertEqual(vc.hiddenCheckbox.state, .on)
+        XCTAssertTrue(vc.hiddenFiles)
+        XCTAssertEqual(vc.patternsText, "*.tmp")
         vc.deactivate()
+        XCTAssertEqual(store.settings.exclusions.patterns, ["*.tmp"], "a rule being typed when the page closes is kept")
         store.update { $0.exclusions.hiddenFiles = false }
-        XCTAssertEqual(vc.hiddenCheckbox.state, .on, "a closed tab no longer follows the store")
+        XCTAssertTrue(vc.hiddenFiles, "a closed page no longer follows the store")
     }
 
     func testListSelectionWithKeys() {

@@ -177,9 +177,13 @@ final class MixedSnapshotTests: XCTestCase {
         c.type("w cats")
         try await shot("27-web-search-keyword")
         XCTAssertEqual(c.results.first?.item.title, "Search Wikipedia for “cats”")
+        XCTAssertEqual(c.scope?.token.title, "Wikipedia", "“w c” entered the scope")
         c.handle(.tab)
         try await shot("28-actions-web-search")
         c.handle(.escape)
+        XCTAssertNotNil(c.scope, "Escape closes the action list first")
+        c.handle(.escape)
+        XCTAssertNil(c.scope, "then leaves the scope")
         c.type("example.com")
         try await shot("29-web-address")
         c.type("w")
@@ -326,7 +330,7 @@ final class MixedSnapshotTests: XCTestCase {
     func testModuleSettingsPages() throws {
         let panes = CommandsModel.panes(settingsPanes: h.registrar.settingsPanes, menuCommands: h.registrar.menuCommands)
         // In the order of use, not of registration; no separate page for the menu's switches.
-        XCTAssertEqual(panes.map(\.title), ["Calculator", "Currency", "Web Searches", "Clipboard History", "Emoji", "Assistants",
+        XCTAssertEqual(panes.map(\.title), ["Calculator", "Currency", "Search Engines", "Clipboard History", "Emoji", "Assistants",
                                             "Running Apps", "System Commands", "System Settings", "Open in Terminal", "Learning"])
         // The pages are drawn over made-up applications (no application of this Mac is looked
         // up), and a button that asks first has nobody to ask.

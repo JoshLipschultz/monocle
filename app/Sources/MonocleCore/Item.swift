@@ -51,6 +51,62 @@ public enum ItemIcon: Hashable, Codable, Sendable {
     /// A character drawn in the icon's place: an emoji ("👍", in its own colours) or a plain
     /// symbol character ("⌘", in the row's text colour).
     case glyph(String)
+    /// A generated tile: a continuous squircle in a colour with a one- or two-letter
+    /// monogram (a search engine's icon, SPEC 16). Drawn locally; nothing is fetched.
+    /// (Indirect, so an icon, and with it every `Item`, stays as small as it was.)
+    indirect case tile(MonogramTile)
+}
+
+/// A rounded tile in a colour with a short monogram on it: how a search engine is pictured
+/// (SPEC 16, DESIGN 4), in a row (32 pt) and in the field's scope token (20 pt). The UI draws
+/// it (`TileDrawing` in MonocleUI); Core only carries the values.
+public struct MonogramTile: Hashable, Codable, Sendable {
+    /// sRGB as "#RRGGBB" (or "#RGB"). A value that does not parse is drawn grey.
+    public var colorHex: String
+    /// One or two characters ("G", "eB"); longer text is cut to two when drawn.
+    public var monogram: String
+    /// The monogram is drawn dark (#1D1D1F) instead of white, for a light tile colour
+    /// (SearchKit's `textStyle`, chosen by contrast).
+    public var darkText: Bool
+
+    public init(colorHex: String, monogram: String, darkText: Bool = false) {
+        self.colorHex = colorHex
+        self.monogram = monogram
+        self.darkText = darkText
+    }
+}
+
+/// A row that can take the launcher into a search scope (SPEC 16) when Tab is pressed on it:
+/// an engine's own row ("eBay", "Search eBay"), a fallback row ("Search Google for “cats”").
+/// It names a scope a provider declared (`ProviderKeyword.scope`) by the provider and the
+/// keyword's DECLARED prefix, and carries the text to put in the scoped field: "" for an
+/// engine row, the typed text for a fallback row. The row shows "Tab ⇥" in its hint column
+/// instead of its Command-digit. A reference that names no declared scope is ignored (Tab
+/// opens the row's actions as usual).
+public final class ScopeEntry: Hashable, Codable, Sendable, CustomStringConvertible {
+    public let provider: ProviderID
+    /// The keyword as the provider declares it ("ebay"), not as the user may have renamed it.
+    public let keyword: String
+    /// What the scoped field starts with.
+    public let text: String
+
+    // A class with constant fields, so that an `Item` (copied many times per keystroke) grows by
+    // one reference and not by three strings; it behaves as a value all the same.
+    public init(provider: ProviderID, keyword: String, text: String = "") {
+        self.provider = provider
+        self.keyword = keyword
+        self.text = text
+    }
+
+    public static func == (a: ScopeEntry, b: ScopeEntry) -> Bool {
+        a === b || (a.provider == b.provider && a.keyword == b.keyword && a.text == b.text)
+    }
+    public func hash(into h: inout Hasher) {
+        h.combine(provider)
+        h.combine(keyword)
+        h.combine(text)
+    }
+    public var description: String { "\(provider.rawValue):\(keyword) “\(text)”" }
 }
 
 public enum ItemPayload: Hashable, Codable, Sendable {
@@ -79,15 +135,19 @@ public struct Item: Identifiable, Hashable, Codable, Sendable {
     public var subtitle: String
     public var icon: ItemIcon
     public var payload: ItemPayload
+    /// Tab on this row enters a search scope instead of opening its actions (SPEC 16). nil
+    /// for nearly every row.
+    public var scopeEntry: ScopeEntry?
 
     public init(id: ItemID, kind: ItemKind, title: String, subtitle: String = "", icon: ItemIcon = .none,
-                payload: ItemPayload = .none) {
+                payload: ItemPayload = .none, scopeEntry: ScopeEntry? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
         self.subtitle = subtitle
         self.icon = icon
         self.payload = payload
+        self.scopeEntry = scopeEntry
     }
 
     public var providerID: ProviderID { id.provider }

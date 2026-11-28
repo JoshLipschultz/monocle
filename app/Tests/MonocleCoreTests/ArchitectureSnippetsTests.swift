@@ -191,8 +191,63 @@ enum NotesModule: MonocleModule {
 
 // --- the examples do what the document says ----------------------------------------------------
 
+// --- section 15: a provider that declares search scopes ------------------------------------
+
+@MainActor
+final class EnginesProvider: Provider {
+    let id: ProviderID = "engines"
+    let ebay = MonogramTile(colorHex: "#0064D2", monogram: "eB")
+
+    var keywords: [ProviderKeyword] {
+        [ProviderKeyword(prefix: "ebay", requiresSpace: true, exclusive: false, title: "Search eBay",
+                         scope: ScopeToken(title: "eBay", tile: ebay))]          // placeholder "Search eBay"
+    }
+
+    func query(_ query: Query, into results: inout [Candidate]) {
+        if query.keyword?.prefix == "ebay" {
+            // Typed "ebay lego", or "lego" inside the eBay scope: the same Query either way.
+            guard !query.text.isEmpty else { return }
+            results.append(Candidate(item: Item(id: ItemID(provider: id, key: "ebay:" + query.text), kind: .webSearch,
+                                                title: "Search eBay for “\(query.text)”", icon: .tile(ebay)),
+                                     score: ScoreScale.prefixMatch(queryLength: query.raw.count)))
+            return
+        }
+        guard !query.text.isEmpty else { return }
+        if "ebay".hasPrefix(query.text.lowercased()) {
+            // The engine itself: Tab enters its scope, and the row shows "Tab ⇥".
+            results.append(Candidate(item: Item(id: ItemID(provider: id, key: "engine:ebay"), kind: "engine", title: "eBay",
+                                                subtitle: "Search eBay", icon: .tile(ebay),
+                                                scopeEntry: ScopeEntry(provider: id, keyword: "ebay")),
+                                     score: ScoreScale.prefixMatch(queryLength: query.text.count)))
+        }
+        // A fallback row: Tab enters the scope carrying the typed text.
+        results.append(Candidate(item: Item(id: ItemID(provider: id, key: "fallback"), kind: .webSearch,
+                                            title: "Search eBay for “\(query.text)”", icon: .tile(ebay),
+                                            scopeEntry: ScopeEntry(provider: id, keyword: "ebay", text: query.text)),
+                                 score: 0, pin: PinLevel.fallback))
+    }
+}
+
 @MainActor
 final class ArchitectureSnippetsTests: XCTestCase {
+    func testTheScopeExample() throws {
+        let storage = TemporaryStorage.make()
+        defer { TemporaryStorage.remove(storage) }
+        let registrar = ModuleRegistrar(storage: storage, settings: SettingsStore(storage: storage), clock: FixedClock(date: Date()))
+        registrar.add(provider: EnginesProvider())
+        let pipeline = registrar.makePipeline()
+        let entered = try XCTUnwrap(pipeline.scopeEntered(byTyping: "ebay lego"))
+        XCTAssertEqual(entered.rest, "lego")
+        XCTAssertEqual(pipeline.setQuery(entered.rest, scope: entered.scope).map(\.item.title), ["Search eBay for “lego”"])
+        let rows = pipeline.setQuery("eb")
+        XCTAssertEqual(rows.compactMap(\.item.scopeEntry).compactMap { pipeline.scope(for: $0)?.token.title }, ["eBay", "eBay"])
+        // The Keywords table lists it and can rename it.
+        let entry = try XCTUnwrap(registrar.keywordCatalog.entry(provider: "engines", keyword: "ebay"))
+        XCTAssertTrue(entry.opensScope)
+        XCTAssertNil(registrar.keywordCatalog.setPrefix("eb", for: entry))
+        XCTAssertEqual(pipeline.scopeEntered(byTyping: "eb lego")?.scope.keyword.prefix, "ebay")
+    }
+
     func testTheDocumentedExamplesWorkTogether() throws {
         let storage = TemporaryStorage.make("snippets")
         defer { TemporaryStorage.remove(storage) }

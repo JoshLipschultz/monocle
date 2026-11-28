@@ -101,9 +101,12 @@ private func engine(_ id: String, _ keyword: String, _ template: String, name: S
     @Test func userEngineCanStillBeEditedAfterADefaultTableUpdateCollides() throws {
         let storage = InMemorySearchStorage()
         let mdn = engine("mdn", "mdn", "https://developer.mozilla.org/search?q={searchTerms}", name: "MDN")
-        try SearchEngineStore(storage: storage).add(mdn)
+        // Table version 2 ships its own MDN; this scenario is about a table
+        // that did not have one yet, so both sides leave it out.
+        let v1Defaults = DefaultEngines.all.filter { $0.id != "mdn" }
+        try SearchEngineStore(storage: storage, defaults: v1Defaults).add(mdn)
 
-        let v2Defaults = DefaultEngines.all
+        let v2Defaults = v1Defaults
             + [engine("mdn-official", "mdn", "https://mdn.example/?q={searchTerms}", name: "MDN (shipped)")]
         let v2 = SearchEngineStore(storage: storage, defaults: v2Defaults)
         try #require(v2.table.engine(forKeyword: "mdn")?.id == "mdn")

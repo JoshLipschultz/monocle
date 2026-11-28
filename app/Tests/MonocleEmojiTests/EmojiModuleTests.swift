@@ -125,7 +125,11 @@ final class EmojiModuleTests: XCTestCase {
         let f = makeFixture(); defer { TemporaryStorage.remove(f.storage) }
         let popular = f.pipeline.setQuery(":")
         XCTAssertEqual(popular.count, 50)
-        XCTAssertEqual(popular.map(\.item), f.pipeline.setQuery("emoji ").map(\.item))
+        // The word keyword lets others answer, so it lists fewer, pinned above them.
+        let word = f.pipeline.setQuery("emoji ")
+        XCTAssertEqual(Array(popular.prefix(EmojiProvider.wordKeywordLimit).map(\.item)),
+                       word.filter { $0.item.kind == EmojiProvider.kind }.map(\.item))
+        XCTAssertTrue(word.filter { $0.item.kind == EmojiProvider.kind }.allSatisfy { $0.pin == PinLevel.answer })
         XCTAssertFalse(popular.contains { $0.item.subtitle.hasPrefix("Recently Used") })
         XCTAssertFalse(popular.prefix(10).contains { $0.item.id.key == "🦖" })
 

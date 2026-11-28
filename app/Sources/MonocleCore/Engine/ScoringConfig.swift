@@ -27,10 +27,16 @@ public struct ScoringConfig: Sendable, Equatable {
     public var consecutive: Int32
     public var gapOpen: Int32
     public var gapExtend: Int32
+    /// Names and queries with non-ASCII characters are matched through
+    /// `MatchEngine.searchKey`: one normal form, accents removed, letters lowercased, so
+    /// "e" and "é" find "École" however it is stored. false compares the UTF-8 bytes as
+    /// they are (ASCII A-Z still folded), which is the benchmark's definition: only `bench`
+    /// turns it off. A text of ASCII alone is handled the same either way.
+    public var foldsAccents: Bool
 
     public init(matchBase: Int32, bonusNameStart: UInt8, bonusAfterDelimiter: UInt8, bonusCamel: UInt8,
                 bonusDigitStart: UInt8, bonusAfterDigit: UInt8, firstCharMultiplier: Int32,
-                consecutive: Int32, gapOpen: Int32, gapExtend: Int32) {
+                consecutive: Int32, gapOpen: Int32, gapExtend: Int32, foldsAccents: Bool = true) {
         self.matchBase = matchBase
         self.bonusNameStart = bonusNameStart
         self.bonusAfterDelimiter = bonusAfterDelimiter
@@ -41,12 +47,13 @@ public struct ScoringConfig: Sendable, Equatable {
         self.consecutive = consecutive
         self.gapOpen = gapOpen
         self.gapExtend = gapExtend
+        self.foldsAccents = foldsAccents
     }
 
     /// bench/BENCH.md, unchanged. Used to prove the port against the verified scorer.
     public static let bench = ScoringConfig(
         matchBase: 16, bonusNameStart: 10, bonusAfterDelimiter: 8, bonusCamel: 7, bonusDigitStart: 6,
-        bonusAfterDigit: 0, firstCharMultiplier: 1, consecutive: 6, gapOpen: 3, gapExtend: 1)
+        bonusAfterDigit: 0, firstCharMultiplier: 1, consecutive: 6, gapOpen: 3, gapExtend: 1, foldsAccents: false)
 
     /// Application names: clean word breaks and meaningful capitals.
     public static let apps = ScoringConfig(

@@ -120,8 +120,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The first launch: nothing else tells a new user that Monocle is running or which keys open
-    /// it. The Settings window opens on General, where the shortcut and the theme are, with one
-    /// line saying what the shortcut is; the settings file is written so this happens once.
+    /// it. The Settings window opens on the shortcut and the theme, with one line saying what
+    /// the shortcut is, and then offers file search and its folders. File search is off until
+    /// the user clicks Done there (the modules were started with it off), so nothing of the
+    /// user's has been read and macOS has asked for nothing by the time this window is up. The
+    /// settings file is written so this happens once.
     private func welcome() {
         if !FileManager.default.fileExists(atPath: storage.settingsFile.path) { settings.save() }
         registrar.settingsPresenter?.showWelcome()

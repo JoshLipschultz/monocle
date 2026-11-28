@@ -1,0 +1,491 @@
+import Foundation
+import FileIndexKit
+import MonocleCore
+
+/// Files and folders (SPEC 4): the synchronous, same-frame provider over an in-memory
+/// `MatchEngine`, fed by FileIndexKit.
+///
+/// **Nothing is read until file search is switched on** (`FilesOptions.enabled`, off by
+/// default). Until then no index exists: no folder is listed, no snapshot is loaded, no event
+/// stream is opened, and every entry point of this class returns without touching the disk.
+///
+/// The kit crawls, loads its snapshot and follows FSEvents on its own queue. Its change feed
+/// is copied into plain operations there (`IndexBridge`) and applied here on the main actor in
+/// short time-boxed slices with a pause between them, so a key press never waits behind more
+/// than one slice.
+@MainActor
+public final class FilesProvider: Provider, IndexStatusSource {
+    public static let providerID: ProviderID = "files"
+    public let id = FilesProvider.providerID
+
+    /// One folder of `Settings.indexedFolders`, as the index sees it.
+    struct FolderState: Equatable {
+        var status: IndexFolderStatus
+    }
+
+    /// What applying the change feed cost the main thread.
+    struct ApplyStats: Equatable {
+        var batches = 0
+        var operations = 0
+        var snapshotOperations = 0
+        var slices = 0
+        var totalNanoseconds: UInt64 = 0
+        var longestSliceNanoseconds: UInt64 = 0
+    }
+
+    private let settings: SettingsStore
+    private let storage: StorageRoot
+    private let clock: any MonocleClock
+    private let environment: FilesEnvironment
+    private weak var host: (any ProviderHost)?
+    private var observation: SettingsStore.Observation?
+    private var started = false
+
+    // The index, present only while file search is on.
+    private var backend: (any FileIndexBackend)?
+    private var bridge: IndexBridge?
+    private var generation = 0
+    private var configuration: IndexConfiguration?
+    /// Starts and stops of indexes run here one after another, off the main thread.
+    private let lifecycle = DispatchQueue(label: "app.monocle.personal.files-lifecycle", qos: .utility)
+
+    private var catalog = FileCatalog()
+    private var hits: [Hit] = []
+    private var rootStatuses: [RootStatus] = []
+    private(set) var folderStates: [FolderState] = []
+    /// Spellings of the home folder: as given, and as the index resolved it.
+    private var homes: [String]
+
+    // Changes waiting to be applied.
+    private var pending: [FileOpBatch] = []
+    private var pendingBatch = 0
+    private var pendingOp = 0
+    private var pendingBatchChanged = false
+    private var drainScheduled = false
+    private(set) var applyStats = ApplyStats()
+
+    public var onChange: (@MainActor () -> Void)?
+
+    init(settings: SettingsStore, storage: StorageRoot, clock: any MonocleClock, environment: FilesEnvironment) {
+        self.settings = settings
+        self.storage = storage
+        self.clock = clock
+        self.environment = environment
+        homes = [environment.home]
+        hits.reserveCapacity(MatchEngine.topK)
+    }
+
+    // MARK: State
+
+    /// File search is switched on and an index exists.
+    var isActive: Bool { backend != nil }
+    /// The master switch (`IndexStatusSource`): `Settings.modules["Files"].enabled`.
+    public var isEnabled: Bool { FilesOptions.read(settings.settings).enabled }
+
+    /// The Index tab's switch and the first-run step. The provider follows the store, so
+    /// turning it on here is what makes the index (and so what makes macOS ask).
+    public func setEnabled(_ enabled: Bool) {
+        guard enabled != isEnabled else { return }
+        settings.update { settings in
+            var options = FilesOptions.read(settings)
+            options.enabled = enabled
+            settings.setModuleSettings(FilesModule.moduleName, options)
+        }
+        // Before `start` nothing observes the store: tell the listener ourselves.
+        if !started { onChange?() }
+    }
+    var entryCount: Int { catalog.count }
+    /// Changes received from the index and not applied yet.
+    var hasPendingChanges: Bool { pendingBatch < pending.count || drainScheduled }
+    var snapshotDirectory: URL { storage.moduleDirectory(FilesModule.moduleName) }
+
+    public var keywords: [ProviderKeyword] { isActive ? BrowseQuery.keywords : [] }
+
+    public var status: ProviderStatus {
+        guard isActive else { return ProviderStatus() }
+        let denied = folderStates.filter { $0.status.accessDenied }.count
+        let scanning = folderStates.contains { $0.status.isScanning } || hasPendingChanges
+        let message = denied > 0 ? "macOS denied access to \(FilesText.folders(denied))"
+            : "\(FilesText.count(catalog.count, locale: environment.locale))"
+        return ProviderStatus(itemCount: catalog.count, isIndexing: scanning, message: message)
+    }
+
+    public var indexFolders: [IndexFolderStatus] { folderStates.map(\.status) }
+
+    // MARK: Lifecycle
+
+    public func start(host: any ProviderHost) {
+        self.host = host
+        started = true
+        observation = settings.observe { [weak self] _, _ in self?.reconcile() }
+        reconcile()
+    }
+
+    /// At quit: the index is stopped here and now, so its snapshot and event id are on disk
+    /// before the process ends.
+    public func stop() {
+        observation?.cancel()
+        observation = nil
+        started = false
+        generation += 1
+        pending.removeAll()
+        pendingBatch = 0
+        pendingOp = 0
+        guard let old = backend else { return }
+        backend = nil
+        bridge = nil
+        lifecycle.sync { old.stop() }
+    }
+
+    /// Status menu > Rescan Now, and the Index tab's button: every folder is checked against
+    /// the disk again (a folder macOS denied before is tried again). Entries keep their ids.
+    public func reindex() { backend?.rescan(root: nil) }
+    public func rescan() { reindex() }
+
+    /// Events FSEvents is still holding back are asked for now, so what the panel shows is current.
+    public func launcherDidShow() { backend?.flushEvents() }
+
+    /// Brings the index in line with the settings: made when file search is switched on,
+    /// reconfigured when folders or rules change, torn down when it is switched off.
+    private func reconcile() {
+        guard started else { return }
+        let current = settings.settings
+        guard FilesOptions.read(current).enabled else {
+            if backend != nil { tearDown() }
+            return
+        }
+        let wanted = FilesRules.configuration(for: current, home: environment.home)
+        if let backend {
+            if wanted != configuration {
+                configuration = wanted
+                backend.setConfiguration(wanted)
+            }
+            refreshFolderStates()
+            return
+        }
+        generation += 1
+        let gen = generation
+        let bridge = IndexBridge(
+            generation: gen,
+            deliver: { [weak self] batch in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.receive(batch) } }
+            },
+            deliverStatus: { [weak self] gen, statuses in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.receive(statuses, generation: gen) } }
+            })
+        let index = environment.makeIndex(wanted, snapshotDirectory, IndexClockAdapter(clock: clock))
+        index.consumer = bridge
+        self.bridge = bridge
+        backend = index
+        configuration = wanted
+        rootStatuses = []
+        lifecycle.async { index.start() }
+        refreshFolderStates(force: true)
+        host?.keywordsDidChange(id)
+    }
+
+    /// File search was switched off: the index stops, what it held in memory goes, and so does
+    /// the snapshot on disk, so no list of the user's file names outlives the switch.
+    private func tearDown() {
+        guard let old = backend else { return }
+        generation += 1
+        backend = nil
+        bridge = nil
+        configuration = nil
+        pending.removeAll()
+        pendingBatch = 0
+        pendingOp = 0
+        let discarded = Discarded(catalog)
+        catalog = FileCatalog()
+        rootStatuses = []
+        homes = [environment.home]
+        let directory = snapshotDirectory, remove = environment.removeSnapshot
+        lifecycle.async {
+            old.stop()
+            remove(directory)
+            // Sixty thousand names are let go here, not on the main thread.
+            discarded.release()
+        }
+        refreshFolderStates(force: true)
+        host?.keywordsDidChange(id)
+        host?.indexDidChange(id)
+    }
+
+    // MARK: The change feed
+
+    private func receive(_ batch: FileOpBatch) {
+        guard batch.generation == generation, backend != nil else { return }
+        pending.append(batch)
+        applyStats.batches += 1
+        applyStats.operations += batch.ops.count
+        if batch.isSnapshot { applyStats.snapshotOperations += batch.ops.count }
+        if !drainScheduled { drain() }
+    }
+
+    private func receive(_ statuses: [RootStatus], generation gen: Int) {
+        guard gen == generation, backend != nil else { return }
+        rootStatuses = statuses
+        refreshFolderStates()
+    }
+
+    /// Applies waiting changes until the slice's time is used up, then gives the main thread
+    /// back and continues after a pause. The host hears of each of the kit's batches once.
+    private func drain() {
+        drainScheduled = false
+        let start = DispatchTime.now().uptimeNanoseconds
+        let budget = environment.sliceBudgetNanoseconds
+        var applied = 0
+        var outOfTime = false
+        var notify = false
+        loop: while pendingBatch < pending.count {
+            if pendingOp == 0 { catalog.reserve(pending[pendingBatch].idUpperBound) }
+            let total = pending[pendingBatch].ops.count
+            while pendingOp < total {
+                if catalog.apply(pending[pendingBatch].ops[pendingOp]) { pendingBatchChanged = true }
+                pendingOp += 1
+                applied += 1
+                if applied & 31 == 0, DispatchTime.now().uptimeNanoseconds - start >= budget {
+                    outOfTime = true
+                    if pendingOp < total { break loop }
+                }
+            }
+            pending[pendingBatch].ops = []
+            pendingBatch += 1
+            pendingOp = 0
+            if pendingBatchChanged {
+                // One call per batch; it makes the panel ask again, so the slice ends here.
+                pendingBatchChanged = false
+                notify = true
+                break
+            }
+            if outOfTime { break }
+        }
+        if pendingBatch == pending.count {
+            pending.removeAll(keepingCapacity: true)
+            pendingBatch = 0
+        }
+        let spent = DispatchTime.now().uptimeNanoseconds - start
+        applyStats.slices += 1
+        applyStats.totalNanoseconds += spent
+        applyStats.longestSliceNanoseconds = max(applyStats.longestSliceNanoseconds, spent)
+        if pendingBatch < pending.count {
+            drainScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + environment.slicePause) { [weak self] in
+                MainActor.assumeIsolated { self?.continueDraining() }
+            }
+        }
+        if notify { host?.indexDidChange(id) }
+    }
+
+    private func continueDraining() {
+        guard drainScheduled else { return }
+        drain()
+    }
+
+    // MARK: Folder status
+
+    private func refreshFolderStates(force: Bool = false) {
+        let new = computeFolderStates()
+        updateHomes()
+        guard force || new != folderStates else { return }
+        folderStates = new
+        onChange?()
+    }
+
+    /// One row per folder of the settings, in that order and spelled as it is written there.
+    /// Empty while file search is off.
+    private func computeFolderStates() -> [FolderState] {
+        guard isActive else { return [] }
+        let folders = settings.settings.indexedFolders
+        let expanded = folders.map { FilesRules.expand($0, home: environment.home) }
+        let aligned = rootStatuses.count == folders.count && zip(rootStatuses, expanded).allSatisfy { $0.path == $1 }
+        return folders.indices.map { i in
+            let found = aligned ? rootStatuses[i] : rootStatuses.first { $0.path == expanded[i] }
+            guard let root = found else {
+                return FolderState(status: IndexFolderStatus(path: folders[i], entryCount: 0, isScanning: true))
+            }
+            var status = IndexFolderStatus(path: folders[i], entryCount: root.entryCount, lastScan: root.lastScan)
+            switch root.state {
+            case .pending, .scanning: status.isScanning = true
+            case .idle: break
+            case .accessDenied: status.accessDenied = true
+            case .incomplete: status.problem = FilesText.incomplete
+            case .missing: status.problem = FilesText.missing
+            case .failed: status.problem = FilesText.unreadable
+            case .invalidPath: status.problem = FilesText.invalidPath
+            case .duplicate: status.problem = FilesText.duplicate
+            }
+            return FolderState(status: status)
+        }
+    }
+
+    /// The index resolves symbolic links, so a home folder reached through one comes back
+    /// spelled differently; subtitles and "~/" must know both spellings. Worked out from what
+    /// the index reports; nothing is read here.
+    private func updateHomes() {
+        let home = environment.home
+        var out = [home]
+        for root in rootStatuses where root.canonicalPath != root.path {
+            guard root.path == home || root.path.hasPrefix(home + "/") else { continue }
+            let suffix = root.path.dropFirst(home.count)
+            guard root.canonicalPath.hasSuffix(suffix) else { continue }
+            let resolved = String(root.canonicalPath.dropLast(suffix.count))
+            if !resolved.isEmpty, !out.contains(resolved) { out.append(resolved) }
+        }
+        homes = out
+    }
+
+    // MARK: Rows
+
+    private func makeItem(_ entry: UInt32) -> Item? {
+        guard let name = catalog.displayName(of: entry), let folder = catalog.folderPath(of: entry),
+              let kind = catalog.kind(of: entry) else { return nil }
+        let path = FileCatalog.join(folder, name)
+        // `isDirectory` is given, so making the URL never asks the disk what the path is.
+        return Item(id: ItemID(provider: id, key: path), kind: kind == FileCatalog.folderKind ? .folder : .file,
+                    title: name, subtitle: FilesText.abbreviate(folder, homes: homes), icon: .fileIcon(path: path),
+                    payload: .file(URL(fileURLWithPath: path, isDirectory: kind != FileCatalog.fileKind)))
+    }
+
+    private func tieBreak(_ entry: UInt32) -> Int32 { TieBreak.value(provider: catalog.days(of: entry)) }
+
+    public func query(_ query: Query, into results: inout [Candidate]) {
+        guard isActive else { return }
+        if query.keyword != nil {
+            if let browse = BrowseQuery.parse(query, home: environment.home) {
+                browseRows(folder: browse.folder, filter: browse.filter, into: &results)
+            }
+            return
+        }
+        guard !query.text.isEmpty else { return }
+        _ = catalog.search(query.text, into: &hits)
+        for hit in hits {
+            guard let entry = catalog.entry(ofSlot: hit.id), let item = makeItem(entry) else { continue }
+            results.append(Candidate(item: item, score: hit.score, tieBreak: tieBreak(entry)))
+        }
+    }
+
+    public func item(for id: ItemID) -> Item? {
+        guard isActive, id.provider == self.id, let entry = catalog.entry(forPath: id.key) else { return nil }
+        return makeItem(entry)
+    }
+
+    public func candidate(for id: ItemID, query: Query) -> Candidate? {
+        guard isActive, id.provider == self.id else { return nil }
+        if query.keyword != nil {
+            // Browsing: the text is a path, not a name to score. The row is what browsing shows.
+            var rows: [Candidate] = []
+            self.query(query, into: &rows)
+            return rows.first { $0.item.id == id }
+        }
+        guard !query.text.isEmpty, let entry = catalog.entry(forPath: id.key),
+              let score = catalog.score(query.text, entry: entry), let item = makeItem(entry) else { return nil }
+        return Candidate(item: item, score: score, tieBreak: tieBreak(entry))
+    }
+
+    // MARK: Browse Into
+
+    /// The indexed folder a typed path means, trying the spellings the index may know it by.
+    private func indexedFolder(_ path: String) -> UInt32? {
+        var spellings = [path]
+        for root in rootStatuses where root.canonicalPath != root.path {
+            if FileCatalog.sameIgnoringCase(Substring(path), Substring(root.path)) { spellings.append(root.canonicalPath) }
+            else if FileCatalog.sameIgnoringCase(path.prefix(root.path.count + 1), Substring(root.path + "/")) {
+                spellings.append(root.canonicalPath + path.dropFirst(root.path.count))
+            }
+        }
+        // The spelling as typed first; then the same path in another case ("~/documents/").
+        for ignoringCase in [false, true] {
+            for spelling in spellings {
+                if let entry = catalog.entry(forPath: spelling, ignoringCase: ignoringCase),
+                   catalog.kind(of: entry) == FileCatalog.folderKind { return entry }
+            }
+        }
+        return nil
+    }
+
+    /// What is inside `folder`, from memory. A folder outside the index is never read: it
+    /// shows the indexed folders that lie under it, so "~/" leads to Documents and the rest.
+    private func browseRows(folder: String, filter: String, into results: inout [Candidate]) {
+        var folderPath = folder
+        while folderPath.count > 1, folderPath.hasSuffix("/") { folderPath.removeLast() }
+        var entries: [UInt32] = []
+        if let entry = indexedFolder(folderPath) {
+            catalog.forEachChild(of: entry) { entries.append($0) }
+        } else {
+            let prefix = folderPath == "/" ? "/" : folderPath + "/"
+            let configured = Dictionary(rootStatuses.map { ($0.canonicalPath, $0.path) }, uniquingKeysWith: { a, _ in a })
+            func under(_ path: String) -> Bool { FileCatalog.sameIgnoringCase(path.prefix(prefix.count), Substring(prefix)) }
+            for root in catalog.roots {
+                guard let path = catalog.path(of: root) else { continue }
+                if under(path) || under(configured[path] ?? path) { entries.append(root) }
+            }
+        }
+        let limit = MatchEngine.topK
+        if filter.isEmpty {
+            // Everything, by name: the 50 first names are picked without sorting the folder.
+            var best: [(key: String, entry: UInt32)] = []
+            for entry in entries {
+                guard let name = catalog.displayName(of: entry) else { continue }
+                let key = name.lowercased()
+                if best.count == limit, let last = best.last, key >= last.key { continue }
+                let at = best.firstIndex { key < $0.key } ?? best.count
+                best.insert((key, entry), at: at)
+                if best.count > limit { best.removeLast() }
+            }
+            for (rank, row) in best.enumerated() {
+                guard let item = makeItem(row.entry) else { continue }
+                results.append(Candidate(item: item, score: Int32(limit - rank), tieBreak: tieBreak(row.entry)))
+            }
+        } else {
+            var matches: [(score: Int32, days: UInt16, entry: UInt32)] = []
+            for entry in entries {
+                if let score = catalog.score(filter, entry: entry) { matches.append((score, catalog.days(of: entry), entry)) }
+            }
+            matches.sort { ($0.score, $0.days) > ($1.score, $1.days) }
+            for match in matches.prefix(limit) {
+                guard let item = makeItem(match.entry) else { continue }
+                results.append(Candidate(item: item, score: match.score, tieBreak: TieBreak.value(provider: match.days)))
+            }
+        }
+    }
+
+    // MARK: For tests
+
+    /// Waits until the index has nothing left to do and everything it reported has been applied.
+    func settle() async {
+        if let backend {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                lifecycle.async {
+                    backend.waitUntilIdle()
+                    done.resume()
+                }
+            }
+        }
+        // What the index queue posted before it went idle is ahead of this in the main queue.
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { done.resume() }
+        }
+        while hasPendingChanges { try? await Task.sleep(nanoseconds: 500_000) }
+    }
+
+    func resetApplyStats() { applyStats = ApplyStats() }
+
+    /// The engine alone, without making rows: how many names match.
+    func matchCount(_ text: String) -> Int { catalog.search(text, into: &hits) }
+
+    /// Waits for starts and stops of indexes that are still running in the background.
+    func lifecycleSettled() async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            lifecycle.async { done.resume() }
+        }
+    }
+}
+
+/// Carries the catalogue of an index that was switched off to a background queue, so that its
+/// last reference is dropped there.
+private final class Discarded: @unchecked Sendable {
+    private var catalog: FileCatalog?
+    init(_ catalog: FileCatalog) { self.catalog = catalog }
+    func release() { catalog = nil }
+}

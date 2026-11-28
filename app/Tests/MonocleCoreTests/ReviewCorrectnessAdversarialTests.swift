@@ -5,7 +5,7 @@ import XCTest
 // Nothing here opens a window, registers a hotkey, or reads a user folder. The only
 // file read is bench/data/synth500k.bin (generated names, not the user's) and its
 // expected checksums. The defects these tests documented with XCTExpectFailure have
-// been fixed and are now asserted outright, except the two about non-ASCII folding in
+// been fixed and are now asserted outright, including the two about non-ASCII folding in
 // testNonASCIIMatchingIsByteExact, which are still open and still expected failures.
 
 // MARK: - An oracle that shares no code with the engine or ReferenceScorer
@@ -123,7 +123,19 @@ final class ReviewCorrectnessEngineTests: XCTestCase {
                     for h in hits { got[h.id] = Int(h.score) }
                     var want = 0
                     for (id, name) in names.enumerated() {
-                        let s = Brute.score(Array(name.utf8), q, config)
+                        // The launcher configs match an accented letter as the plain one: the only
+                        // non-ASCII character of this alphabet is é (C3 A9), which is e (65) to
+                        // them. The bench config compares the bytes as they are.
+                        var bytes = Array(name.utf8)
+                        if config.foldsAccents {
+                            var folded: [UInt8] = []
+                            var i = 0
+                            while i < bytes.count {
+                                if bytes[i] == 0xC3, i + 1 < bytes.count, bytes[i + 1] == 0xA9 { folded.append(101); i += 2 } else { folded.append(bytes[i]); i += 1 }
+                            }
+                            bytes = folded
+                        }
+                        let s = Brute.score(bytes, q, config)
                         if s != nil { want += 1 }
                         XCTAssertEqual(got[id], s, "\(label) round \(round): bytes \(Array(name.utf8)) query \(q)")
                         // The builder's own reference must agree with the oracle too, since other tests lean on it.
@@ -181,19 +193,87 @@ final class ReviewCorrectnessEngineTests: XCTestCase {
 
     // MARK: Matching behaviour a launcher user would trip over
 
-    /// Matching is on raw UTF-8 bytes with ASCII-only case folding.
-    func testNonASCIIMatchingIsByteExact() {
+    /// Names and queries with non-ASCII characters meet in one form (`MatchEngine.searchKey`):
+    /// one normalisation, accents removed, letters lowercased. Typed plain or with its accent,
+    /// in either case, precomposed or decomposed, a text finds the name; so does a name stored
+    /// either way. (This was byte-exact, and both cases below were expected failures.)
+    func testAccentsCaseAndNormalFormDoNotMatterWhenMatching() {
         let decomposed = "Cafe\u{301} Menu"       // "é" as e + combining acute (how many file names are stored)
         let precomposed = "Caf\u{E9} Menu"
-        var engine = MatchEngine(config: .files, names: [decomposed, precomposed, "\u{C9}cole"])
+        let names = [decomposed, precomposed, "\u{C9}cole", "Ecole Normale", "E\u{301}cole de Musique", "Echo", "Zo\u{EB} Notes",
+                     "\u{391}\u{3B8}\u{3AE}\u{3BD}\u{3B1}", "Smørrebrød", "Plain"]
+        // The benchmark's own constants keep the benchmark's rule: bytes as they are.
+        var exact = MatchEngine(config: .bench, names: names)
+        var exactHits: [Hit] = []
+        XCTAssertFalse(ScoringConfig.bench.foldsAccents)
+        XCTAssertEqual(exact.query("caf\u{E9}", into: &exactHits), 1)
+        XCTAssertEqual(exact.query("\u{E9}cole", into: &exactHits), 0)
+        XCTAssertEqual(exact.query("ecole", into: &exactHits), 2, "Ecole Normale, and E + combining acute + cole as a subsequence")
+        for (label, config) in EngineTests.configs where config.foldsAccents {
+            var engine = MatchEngine(config: config, names: names)
+            var hits: [Hit] = []
+            func found(_ query: String) -> [String] {
+                _ = engine.query(query, into: &hits)
+                return hits.map { names[$0.id] }.sorted()
+            }
+            XCTAssertEqual(engine.query("caf", into: &hits), 2, label)
+            // A typed precomposed é finds the name stored decomposed, and the other way round.
+            XCTAssertEqual(engine.query("caf\u{E9}", into: &hits), 2, label)
+            XCTAssertEqual(engine.query("cafe\u{301}", into: &hits), 2, label)
+            XCTAssertEqual(engine.query("cafe", into: &hits), 2, "\(label): the plain letter finds the accented one")
+            // é, É and e all find École, however it is stored, and whatever else starts with e.
+            let ecoles = ["E\u{301}cole de Musique", "Ecole Normale", "\u{C9}cole"].sorted()
+            for query in ["\u{E9}cole", "\u{C9}cole", "ecole", "ECOLE", "e\u{301}cole", "E\u{301}COLE"] {
+                XCTAssertEqual(found(query), ecoles, "\(label): \(query.unicodeScalars.map { String($0.value, radix: 16) })")
+            }
+            XCTAssertTrue(found("e").contains("\u{C9}cole") && found("e").contains("Echo"))
+            XCTAssertTrue(found("\u{E9}").contains("\u{C9}cole") && found("\u{E9}").contains("Echo"), "é is e to the matcher")
+            XCTAssertEqual(found("zoe"), ["Zo\u{EB} Notes"])
+            XCTAssertEqual(found("smorrebrod"), ["Smørrebrød"], "ø has no decomposition; it is still an o to someone typing")
+            // Other scripts: case is folded, the letters themselves are not touched.
+            XCTAssertEqual(found("\u{3B1}\u{3B8}"), ["\u{391}\u{3B8}\u{3AE}\u{3BD}\u{3B1}"], "a lowercase alpha finds the capital")
+            XCTAssertEqual(found("\u{3B7}"), ["\u{391}\u{3B8}\u{3AE}\u{3BD}\u{3B1}"], "eta without its tonos finds eta with it")
+            // The accented capital at a name start counts as the capital it is: École ranks with Ecole.
+            _ = engine.query("ec", into: &hits)
+            let scores = Dictionary(uniqueKeysWithValues: hits.map { (names[$0.id], $0.score) })
+            XCTAssertEqual(scores["\u{C9}cole"], scores["Ecole Normale"], label)
+            XCTAssertEqual(scores["\u{C9}cole"], scores["Echo"], label)
+            // The fast scorer and the plain reference agree on all of it.
+            for query in ["e", "\u{E9}", "\u{C9}c", "cafe", "caf\u{E9} m", "\u{3B1}", "zo\u{EB}", "ø", "o", "plain", "\u{E9}\u{E9}"] {
+                let want = ReferenceScorer.ranked(names: names, query: query, config: config)
+                XCTAssertEqual(engine.query(query, into: &hits), want.count, "\(label) count")
+                XCTAssertEqual(hits, want, "\(label) order")
+                for id in names.indices {
+                    XCTAssertEqual(engine.score(query, slot: id), ReferenceScorer.score(name: names[id], query: query, config: config))
+                }
+            }
+            // Incremental updates go through the same key.
+            let slot = engine.add("Re\u{301}sume\u{301}.pdf", priority: 0)
+            XCTAssertEqual(engine.query("resume", into: &hits), 1, label)
+            XCTAssertEqual(hits.first?.id, slot)
+            engine.rename(slot, to: "R\u{E9}sum\u{E9} v2.pdf")
+            XCTAssertEqual(engine.query("re\u{301}sume\u{301} v2", into: &hits), 1, label)
+        }
+    }
+
+    /// The search key itself: what it changes and what it leaves alone.
+    func testSearchKey() {
+        XCTAssertEqual(MatchEngine.searchKey("E\u{301}cole"), "Ecole")
+        XCTAssertEqual(MatchEngine.searchKey("\u{C9}cole"), "Ecole")
+        XCTAssertEqual(MatchEngine.searchKey("na\u{EF}ve Ångström"), "naive Angstrom")
+        XCTAssertEqual(MatchEngine.searchKey("Łódź"), "Lodz")
+        XCTAssertEqual(MatchEngine.searchKey("plain ASCII 123"), "plain ASCII 123")
+        // Marks that are part of the letter stay: a voiced kana (precomposed or not) comes out composed.
+        XCTAssertEqual(MatchEngine.searchKey("\u{304B}\u{3099}"), "\u{304C}")
+        XCTAssertEqual(MatchEngine.searchKey("\u{304C}"), "\u{304C}")
+        XCTAssertEqual(MatchEngine.searchKey("\u{D55C}\u{AE00}"), "\u{D55C}\u{AE00}", "Hangul syllables come back composed")
+        // An emoji sequence is not taken apart.
+        XCTAssertEqual(MatchEngine.searchKey("\u{1F44D}\u{1F3FD}"), "\u{1F44D}\u{1F3FD}")
+        // The query limit counts the bytes of the key: 64 accented letters are 64 bytes, not 128.
+        var engine = MatchEngine(config: .files, names: [String(repeating: "e", count: 70)])
         var hits: [Hit] = []
-        XCTAssertEqual(engine.query("caf", into: &hits), 2)
-        XCTExpectFailure("REVIEW: a typed precomposed é does not find a name stored decomposed (no normalisation)") {
-            XCTAssertEqual(engine.query("caf\u{E9}", into: &hits), 2)
-        }
-        XCTExpectFailure("REVIEW: non-ASCII letters are not case-folded: é does not find École") {
-            XCTAssertEqual(engine.query("\u{E9}cole", into: &hits), 1)
-        }
+        XCTAssertEqual(engine.query(String(repeating: "\u{E9}", count: 64), into: &hits), 1)
+        XCTAssertEqual(engine.query(String(repeating: "\u{E9}", count: 65), into: &hits), 0)
     }
 
     /// Fixed where the text enters: the router hands providers the text without leading or trailing

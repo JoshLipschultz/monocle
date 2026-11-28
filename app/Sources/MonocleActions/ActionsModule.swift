@@ -45,22 +45,30 @@ public enum ActionsModule: MonocleModule {
     }
 
     public static func register(in registrar: ModuleRegistrar) {
+        register(in: registrar, home: NSHomeDirectory(), exists: { FileManager.default.fileExists(atPath: $0) })
+    }
+
+    /// `register` with the home folder (for "~" in subtitles and in the Browse Into text) and
+    /// the "is this application there" question given, so a test names its own made-up home
+    /// folder and never looks at the disk.
+    @MainActor
+    static func register(in registrar: ModuleRegistrar, home: String, exists: @escaping @MainActor (String) -> Bool) {
         let settings = registrar.settings
         func options() -> Options { settings.settings.moduleSettings(moduleName, as: Options.self) ?? Options() }
 
-        let provider = ContextualActions(
-            terminalApplication: { options().resolvedTerminal { FileManager.default.fileExists(atPath: $0) } })
+        let provider = ContextualActions(terminalApplication: { options().resolvedTerminal { exists($0) } }, home: home)
         registrar.add(actions: provider, for: [.file, .folder, .app])
 
         // The page's one setting is about folder rows, which come from the file index. Until a
         // module provides one (`IndexStatusSource`) the page has no fields, and the settings
         // window leaves a page without fields out.
-        registrar.add(settingsPane: SettingsPane(id: moduleName, title: settingsTitle, symbol: "folder") { [weak registrar] in
+        registrar.add(settingsPane: SettingsPane(id: moduleName, title: settingsTitle, symbol: "terminal") { [weak registrar] in
             guard registrar?.service(IndexStatusSource.self) != nil else { return [] }
-            return [SettingsField(id: "terminalApplication", label: "Terminal app",
-                           help: "Used by Open in Terminal: the path of the app a folder is handed to. Leave empty to use Terminal.",
-                           kind: .text(placeholder: "Terminal"),      // the name: the path does not fit the field
-                           // Terminal itself is shown as an empty field, so the placeholder says what is used.
+            return [SettingsField(id: "terminalApplication", label: "Open folders in",
+                           help: "The app that Open in Terminal uses.",
+                           // The default's path: the control shows that app, as itself, while none is chosen.
+                           kind: .application(placeholder: Options.defaultTerminal),
+                           // Terminal itself is "none chosen", so the control shows the placeholder and no Use Default.
                            get: { .string(shownTerminal(options())) },
                            set: { value in
                                var edited = options()
@@ -71,10 +79,11 @@ public enum ActionsModule: MonocleModule {
         })
     }
 
-    /// The page's name in the settings window: what its one setting is about (folder rows).
-    static let settingsTitle = "Files & Folders"
+    /// The page's name in the settings window: the action its one setting is for. (Not "Files &
+    /// Folders": file search is on its own tab, and that is the name of a macOS privacy pane.)
+    static let settingsTitle = "Open in Terminal"
 
-    /// What the Terminal field shows: nothing while the default is in use.
+    /// The path the Terminal control shows: none while the default is in use.
     static func shownTerminal(_ options: Options) -> String {
         options.terminalApplication == Options.defaultTerminal ? "" : options.terminalApplication
     }

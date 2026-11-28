@@ -10,7 +10,7 @@ final class PartialInputTests: XCTestCase {
 
     func testDanglingOperatorGivesValueSoFar() {
         check("2+", "2"); check("2+3*", "5"); check("2*3+", "6"); check("2^", "2"); check("2*-", "2")
-        check("10/", "10"); check("2+3 -", "5"); check("5 mod", "5"); check("20% of", "0.2")
+        check("10/", "10"); check("2+3 -", "5"); check("5 mod", "5"); check("20% of", nil)   // a share of nothing yet: no answer
         check("2 sqrt", "2"); check("2+sqrt", "2"); check("2+sqrt(", "2"); check("2 + (", "2")
     }
 
@@ -104,7 +104,7 @@ final class KeystrokeTests: XCTestCase {
 
     func testTypingASumWithAnExponent() {
         type([
-            ("2", .hidden("2")), ("2e", .shown("5.436563657")),   // 2 x e until the exponent arrives (README, "Not verified")
+            ("2", .hidden("2")), ("2e", .none),          // the exponent is still to come: never 2 × e
             ("2e3", .hidden("2,000")), ("2e3+", .hidden("2,000")), ("2e3+1", .shown("2,001")),
         ])
     }

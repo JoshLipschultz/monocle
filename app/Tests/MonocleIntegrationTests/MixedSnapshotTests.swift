@@ -2,8 +2,10 @@ import AppKit
 import XCTest
 import MonocleCore
 import MonocleTestSupport
+@testable import MonocleClipboard
 @testable import MonocleCurrency
 @testable import MonocleEmoji
+@testable import MonocleFiles
 @testable import MonocleRunningApps
 @testable import MonocleSettingsUI
 @testable import MonocleSystemCommands
@@ -37,9 +39,10 @@ final class MixedSnapshotTests: XCTestCase {
             if case .fileIcon(let path) = icon { return fixtureTile(path, px) }
             return system(icon, px)
         })
+        // The pictures show the settled state: "No Results" is drawn at once, not after the delay.
         controller = LauncherController(theme: try theme(slug), visibleRows: 9, scale: 2, pipeline: h.pipeline,
                                         actions: h.registrar.actions, icons: icons, actionHost: h.actionHost,
-                                        clock: FixedClock(date: AppHarness.now))
+                                        clock: FixedClock(date: AppHarness.now), settleDelay: 0)
     }
 
     /// Waits until the icons the visible rows asked for have been drawn and the list redrawn.
@@ -98,7 +101,7 @@ final class MixedSnapshotTests: XCTestCase {
 
         c.type("quit ")
         try await shot("8-running-apps")
-        XCTAssertEqual(c.results.count, 4)
+        XCTAssertEqual(c.results.prefix(4).map(\.item.id.provider.rawValue), Array(repeating: "runningApps", count: 4))
 
         c.type("restart")
         try await shot("9-system-commands")
@@ -111,19 +114,24 @@ final class MixedSnapshotTests: XCTestCase {
         try await shot("18-switch-keyword")
         XCTAssertEqual(c.results.first?.item.kind, RunningAppsProvider.appKind)
 
-        // Text that finds nothing: one line that says so, not selectable.
+        // Text that finds nothing at all still ends with the web search: Return is never dead.
         c.type("zzzzqq")
+        try await shot("19-web-search-fallback")
+        XCTAssertFalse(c.showsNoResults)
+        XCTAssertEqual(c.results.map(\.item.title), ["Search Google for “zzzzqq”"])
+        // Short numbers and a number with a unit are not searched for (a sum or a conversion
+        // being typed must not flash a web search), so they are what still finds nothing: one
+        // line that says so, not selectable. ("90210", four digits or more, is searched.)
+        c.type("5 km")
         try await shot("19-no-results")
         XCTAssertTrue(c.showsNoResults)
         XCTAssertEqual(c.content.list.shownRowCount, 1)
-        // A keyword with nothing after it is not a search that failed; half-typed maths that
-        // has no answer yet and matches nothing else is.
+        // A keyword with nothing after it is not a search that failed; text after an exclusive
+        // keyword that its provider cannot answer is.
         c.type("=")
         XCTAssertFalse(c.showsNoResults)
         XCTAssertEqual(c.content.list.shownRowCount, 0)
         c.type("=zzzzqq")
-        XCTAssertTrue(c.showsNoResults)
-        c.type("1e-")
         XCTAssertTrue(c.showsNoResults)
 
         // The commands whose names are the app's own (the kit's stay as other names).
@@ -133,6 +141,96 @@ final class MixedSnapshotTests: XCTestCase {
         c.type("dark")
         try await shot("21-dark-mode")
         XCTAssertEqual(c.results.first?.item.title, "Turn Dark Mode On or Off")
+    }
+
+    /// The rows of the four modules that came last: files and folders, web searches, the
+    /// clipboard history, and what learning does to a list.
+    func testFilesWebSearchesAndTheClipboard() async throws {
+        try makeLauncher()
+        let c = controller!
+
+        // Files by name, newest first, with the web search under them.
+        c.type("budget")
+        try await shot("22-files")
+        XCTAssertEqual(c.results.prefix(2).map(\.item.kind), [.file, .file])
+        // A file whose name starts with the text, an application with the word in its name, a
+        // file with it inside a word: one list, ordered by how well each matches.
+        c.type("plan")
+        c.handle(.down)
+        try await shot("23-files-and-apps")
+        XCTAssertEqual(c.results.prefix(3).map(\.item.title), ["plan.txt", "Savings Planner", "floorplan.png"])
+        c.type("ecole")
+        try await shot("24-accented-name")
+        XCTAssertEqual(c.results.first?.item.title, "École de Musique.pdf")
+
+        // A folder's actions, then Browse Into.
+        c.type("garden")
+        c.handle(.tab)
+        try await shot("25-actions-folder")
+        XCTAssertEqual(c.shownActions.last?.title, "Move to Trash")
+        c.handle(.escape)
+        c.type("~/Projects/")
+        try await shot("26-browse-into")
+        XCTAssertTrue(c.results.allSatisfy { $0.item.id.provider == FilesProvider.providerID })
+
+        // Web searches: by keyword, a typed address, and the keyword on its own under an application.
+        c.type("w cats")
+        try await shot("27-web-search-keyword")
+        XCTAssertEqual(c.results.first?.item.title, "Search Wikipedia for “cats”")
+        c.handle(.tab)
+        try await shot("28-actions-web-search")
+        c.handle(.escape)
+        c.type("example.com")
+        try await shot("29-web-address")
+        c.type("w")
+        try await shot("30-keyword-alone")
+
+        // The clipboard history, its commands and an item's actions.
+        c.type("clip ")
+        try await shot("31-clipboard-history")
+        XCTAssertEqual(c.results.first?.item.kind, .clipboard)
+        c.handle(.tab)
+        try await shot("32-actions-clipboard")
+        XCTAssertEqual(c.shownActions.first?.title, "Copy Text")
+        c.handle(.escape)
+        c.type("clip")
+        try await shot("33-clipboard-commands")
+        XCTAssertEqual(c.results.first?.item.kind, ClipboardProvider.commandKind)
+
+        // A question: the web search, then the assistants.
+        c.type("how tall is the eiffel tower")
+        try await shot("34-question")
+    }
+
+    /// What learning does to a list, in a light theme: the pick for "ch" on row 0 above Chess,
+    /// and Forget Learned Pick in its Tab list.
+    func testALearnedPick() async throws {
+        // This test's world has Google Chrome in it; it takes the place of the usual harness
+        // (and is removed in its place by tearDown).
+        let world = await AppHarness(appNames: fixtureAppNames + ["Google Chrome", "Charts"])
+        h.remove()
+        h = world
+        try makeLauncher("claude-light")
+        let c = controller!
+        c.onRequestHide = { [weak c] in c?.reset() }
+        for _ in 0..<2 {
+            c.type("ch")
+            while c.selectedItem?.title != "Google Chrome" { c.handle(.down) }
+            c.handle(.returnKey)
+        }
+        c.type("ch")
+        try await shot("35-learned-pick")
+        XCTAssertEqual(c.results.prefix(2).map(\.item.title), ["Google Chrome", "Chess"])
+        c.handle(.tab)
+        try await shot("36-actions-forget")
+        XCTAssertTrue(c.shownActions.contains { $0.title == "Forget Learned Pick" })
+        // The Learning page with something on it.
+        let panes = CommandsModel.panes(settingsPanes: world.registrar.settingsPanes, menuCommands: world.registrar.menuCommands)
+        let vc = CommandsPaneViewController(panes: panes)
+        _ = vc.view
+        vc.sidebar.select("Learning")
+        try writeSnapshot(try renderTab(vc), "settings-module-learning-with-picks.png")
+        assertNothingClipped(vc.view, "Learning")
     }
 
     func testMixedResultListsInALightTheme() async throws {
@@ -209,14 +307,14 @@ final class MixedSnapshotTests: XCTestCase {
         var asked: [(String, String, String, Bool)] = []
         c.confirm = { action, item in
             let text = PanelController.confirmationText(action, item)
-            asked.append((text.message, text.informative, text.button, text.isDestructive))
+            asked.append((text.message, text.informative, text.button, text.losesData))
             return false                 // the user presses Cancel
         }
         c.handle(.returnKey)
         XCTAssertEqual(asked.count, 1)
         XCTAssertEqual(asked.first?.0, "Restart this Mac?")
         XCTAssertEqual(asked.first?.2, "Restart")
-        XCTAssertEqual(asked.first?.3, true)
+        XCTAssertEqual(asked.first?.3, false, "Restart loses nothing for good: the ordinary alert, as the system's own")
         XCTAssertFalse(asked.first?.1.isEmpty ?? true)
         XCTAssertEqual(h.systemControl.actions, [], "cancelled: nothing ran")
         XCTAssertEqual(c.mode, .results, "after Cancel the list is as it was")
@@ -227,10 +325,18 @@ final class MixedSnapshotTests: XCTestCase {
     /// The pages the modules registered, drawn by the settings window's Commands tab.
     func testModuleSettingsPages() throws {
         let panes = CommandsModel.panes(settingsPanes: h.registrar.settingsPanes, menuCommands: h.registrar.menuCommands)
-        // "Files & Folders" (MonocleActions) has nothing to set until there is a file index: left out.
-        XCTAssertEqual(panes.map(\.title), ["Running Apps", "Calculator", "Currency", "Emoji", "System Commands",
-                                            "Settings Panes", "Assistants"])
-        let vc = CommandsPaneViewController(panes: panes)
+        // In the order of use, not of registration; no separate page for the menu's switches.
+        XCTAssertEqual(panes.map(\.title), ["Calculator", "Currency", "Web Searches", "Clipboard History", "Emoji", "Assistants",
+                                            "Running Apps", "System Commands", "System Settings", "Open in Terminal", "Learning"])
+        // The pages are drawn over made-up applications (no application of this Mac is looked
+        // up), and a button that asks first has nobody to ask.
+        h.settings.update { settings in
+            var running = settings.modules["RunningApps"]?.objectValue ?? [:]
+            running["keepRunning"] = .array([.string("fixture.slack"), .string("fixture.notes"), .string("com.fixture.gone")])
+            settings.modules["RunningApps"] = .object(running)
+        }
+        let services = ModuleFieldServices(applications: PictureApplications(), confirmer: RefusingConfirmer())
+        let vc = CommandsPaneViewController(panes: panes, services: services)
         _ = vc.view
         for pane in panes {
             vc.sidebar.select(pane.id)
@@ -241,28 +347,14 @@ final class MixedSnapshotTests: XCTestCase {
             let fields = try XCTUnwrap(vc.fieldsView)
             XCTAssertFalse(fields.currentFields.isEmpty, "\(pane.title) has no settings")
             XCTAssertEqual(Set(fields.currentFields.map(\.id)).count, fields.currentFields.count, "\(pane.title): a field id twice")
+            // A page taller than the tab scrolls: the whole of it, for looking at.
+            if fields.frame.height > CommandsPaneViewController.height - 40 {
+                try writeSnapshot(try renderWhole(fields), "settings-module-\(pane.id.lowercased())-whole.png")
+            }
         }
         // Dark appearance, the page with the most rows.
         vc.sidebar.select("SystemCommands")
         try writeSnapshot(try renderTab(vc, dark: true), "settings-module-systemcommands-dark.png")
-
-        // With a file index (a stand-in here) the folder page joins the list.
-        h.registrar.provide(IndexStatusSource.self, EmptyIndex())
-        let withFiles = CommandsModel.panes(settingsPanes: h.registrar.settingsPanes, menuCommands: h.registrar.menuCommands)
-        XCTAssertEqual(withFiles.map(\.title), ["Running Apps", "Calculator", "Currency", "Emoji", "System Commands",
-                                                "Settings Panes", "Files & Folders", "Assistants"])
-        let files = CommandsPaneViewController(panes: withFiles)
-        _ = files.view
-        files.sidebar.select("Actions")
-        try writeSnapshot(try renderTab(files), "settings-module-actions.png")
-        assertNothingClipped(files.view, "Files & Folders")
-    }
-
-    /// A file index that exists and holds nothing.
-    private final class EmptyIndex: IndexStatusSource {
-        var indexFolders: [IndexFolderStatus] { [] }
-        func rescan() {}
-        var onChange: (@MainActor () -> Void)?
     }
 
     /// A page whose content changes by itself tells the settings window, and the page that is
@@ -309,7 +401,8 @@ final class MixedSnapshotTests: XCTestCase {
         func note(_ icon: ItemIcon) { if case .symbol(let name) = icon { names.insert(name) } }
         let texts = ["s", "lo", "blue", "2+2", ":smile", ":command", "ask why is the sky blue?", "quit ", "running ", "restart",
                      "eject", "sound", "dis", "new gem", "hide", "mute", "dark", "empty", "show desktop", "screen saver",
-                     "shut down", "relaunch", "log out", "switch ",
+                     "shut down", "relaunch", "log out", "switch ", "budget", "garden", "~/Projects/", "w cats", "example.com", "zzzzqq",
+                     "clip ", "clip", "clear clip", "école",
                      "a", "e", "i", "o", "u", "n", "t", "r", "p", "w", "f", "g", "k", "m", "b", "c", "d", "h", "v"]
         for text in texts {
             for row in h.rows(text) {
@@ -325,6 +418,45 @@ final class MixedSnapshotTests: XCTestCase {
 }
 
 // MARK: Support
+
+/// Made-up applications for the pictures of the settings pages: an identifier that starts with
+/// "fixture." is "installed" under a name made from it, with a coloured tile for an icon.
+/// Everything else is not installed. Nothing of this Mac is looked up.
+@MainActor
+final class PictureApplications: ApplicationCatalog {
+    func application(bundleID: String) -> ApplicationInfo? {
+        guard bundleID.hasPrefix("fixture.") else { return nil }
+        let name = bundleID.dropFirst("fixture.".count).capitalized
+        let path = "/Fixtures/Applications/\(name).app"
+        return ApplicationInfo(name: name, bundleID: bundleID, path: path, icon: fixtureTile(path, 36).map { NSImage(cgImage: $0, size: NSSize(width: 18, height: 18)) })
+    }
+    func application(path: String) -> ApplicationInfo? { nil }
+    func chooseApplications(attachedTo window: NSWindow?, allowsMultiple: Bool, completion: @escaping @MainActor ([ApplicationInfo]) -> Void) {
+        completion([])
+    }
+}
+
+/// Draws a whole view (a page that scrolls inside its tab) into a bitmap at 2x, on the window background.
+@MainActor
+func renderWhole(_ view: NSView, dark: Bool = false) throws -> CGImage {
+    let size = view.bounds.size
+    let superview = view.superview
+    let host = TabBackdrop(frame: NSRect(origin: .zero, size: size))
+    host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    let frame = view.frame
+    view.frame = host.bounds
+    host.addSubview(view)
+    host.layoutSubtreeIfNeeded()
+    let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+                                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    rep.size = size
+    host.cacheDisplay(in: host.bounds, to: rep)
+    view.removeFromSuperview()
+    view.frame = frame
+    if let scroll = superview?.enclosingScrollView ?? (superview as? NSClipView)?.enclosingScrollView { scroll.documentView = view }
+    return try XCTUnwrap(rep.cgImage)
+}
 
 /// A generated tile whose hue depends on the path. Never a real application icon.
 func fixtureTile(_ path: String, _ px: Int) -> CGImage? {

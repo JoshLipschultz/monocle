@@ -138,13 +138,24 @@ final class ActionsModuleTests: XCTestCase {
     func testSubtitlesSayWhatTheRowActsOn() throws {
         let folder = try makeFolder()
         let byID = Dictionary(uniqueKeysWithValues: list(folder).map { ($0.id.rawValue, $0.subtitle) })
-        XCTAssertEqual(byID["open"], "Fixture Plans")
+        // What each row does; the item's own name is the list's header, not every subtitle.
+        XCTAssertEqual(byID["open"], "Opens in Finder")
+        XCTAssertEqual(byID["openWith"], "Choose an app")
+        XCTAssertEqual(byID["quickLook"], "Shows a preview")
+        XCTAssertEqual(byID["copyFile"], "Copies the folder, ready to paste in Finder")
+        XCTAssertEqual(byID["copyName"], "Fixture Plans", "the name is what Copy Name copies")
+        XCTAssertEqual(byID["getInfo"], "Opens Finder’s Info window")
         XCTAssertEqual(byID["showInFinder"], "~")
         XCTAssertEqual(byID["copyPath"], url(folder).path)
         XCTAssertEqual(byID["browseInto"], "~/Fixture Plans/")
         XCTAssertEqual(byID["openInTerminal"], "FixtureTerm")
         let app = try makeApp()
         XCTAssertEqual(list(app).first { $0.id == "copyBundleIdentifier" }?.subtitle, "example.fixture.app")
+        // A file opens in its default application, as the host names it.
+        let file = try makeFile()
+        host.applicationsToOpen = [URL(fileURLWithPath: "/Fixtures/Applications/Fixture Editor.app")]
+        XCTAssertEqual(list(file).first { $0.id == .open }?.subtitle, "Opens in Fixture Editor")
+        XCTAssertEqual(list(file).first { $0.id == "copyFile" }?.subtitle, "Copies the file, ready to paste in Finder")
     }
 
     func testOtherKindsAndPayloadsGetNothing() throws {
@@ -268,7 +279,8 @@ final class ActionsModuleTests: XCTestCase {
         let u = url(file)
         XCTAssertEqual(run(.open, on: file), .dismiss)
         XCTAssertEqual(run(.showInFinder, on: file), .dismiss)
-        XCTAssertEqual(run("quickLook", on: file), .keepOpen)
+        // The preview panel takes the keyboard, so the launcher closes rather than claim to stay.
+        XCTAssertEqual(run("quickLook", on: file), .dismiss)
         XCTAssertEqual(run("copyPath", on: file), .dismiss)
         XCTAssertEqual(run("copyFile", on: file), .dismiss)
         XCTAssertEqual(run("copyName", on: file), .dismiss)
@@ -424,14 +436,15 @@ final class ActionsModuleTests: XCTestCase {
                                         clock: FixedClock(date: Date(timeIntervalSince1970: 1_800_000_000)))
         registrar.register(modules: [ActionsModule.self])
         XCTAssertEqual(registrar.settingsPanes.map(\.id), ["Actions"])
-        XCTAssertEqual(registrar.settingsPanes[0].title, "Files & Folders")
+        XCTAssertEqual(registrar.settingsPanes[0].title, "Open in Terminal")
         // The one setting is about folder rows: until there is a file index the page is empty
         // (and the settings window leaves an empty page out).
         XCTAssertTrue(registrar.settingsPanes[0].fields().isEmpty)
         registrar.provide(IndexStatusSource.self, FixtureIndex())
         let field = try XCTUnwrap(registrar.settingsPanes[0].fields().first)
-        XCTAssertEqual(field.get().stringValue, "", "Terminal itself shows as an empty field, so the placeholder says what is used")
-        XCTAssertEqual(field.kind, .text(placeholder: "Terminal"))
+        XCTAssertEqual(field.get().stringValue, "", "Terminal itself is \"none chosen\", so the placeholder says what is used")
+        XCTAssertEqual(field.kind, .application(placeholder: ActionsModule.Options.defaultTerminal),
+                       "chosen with an open panel, not typed as a path; the default is shown as itself")
 
         field.set(.string("  /Fixture/Applications/FixtureTerm.app "))
         XCTAssertEqual(store.settings.moduleSettings("Actions", as: ActionsModule.Options.self)?.terminalApplication,

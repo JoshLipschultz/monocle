@@ -64,6 +64,15 @@ public final class QueryPipeline {
     public var selectedIndex = 0
     /// Called on the main actor each time a streamed batch changed `results`.
     public var onAsyncUpdate: (([Candidate]) -> Void)?
+    /// Streams of the current query that have not ended yet. While this is above zero the
+    /// result set of the query is not fully known: a provider may still answer.
+    public private(set) var pendingStreams = 0
+    /// A provider is still streaming rows for the current query.
+    public var isAwaitingStreams: Bool { pendingStreams > 0 }
+    /// Called on the main actor when the last stream of the current query ended (with or
+    /// without rows): the result set is now complete. Not called for a query whose streams
+    /// were cancelled by the next keystroke.
+    public var onStreamsFinished: (() -> Void)?
     /// Seconds the last `setQuery` spent in providers (the "engine" share) and in total.
     public private(set) var lastProviderSeconds = 0.0
     public private(set) var lastTotalSeconds = 0.0
@@ -166,6 +175,7 @@ public final class QueryPipeline {
         generation += 1
         for t in tasks { t.cancel() }
         tasks.removeAll(keepingCapacity: true)
+        pendingStreams = 0
         selectedIndex = 0
         streamed.removeAll(keepingCapacity: true)
         let resolution = router.resolve(raw)
@@ -201,11 +211,16 @@ public final class QueryPipeline {
         let gen = generation
         for route in routes {
             guard let stream = byID[route.provider]?.queryStream(route.query) else { continue }
+            pendingStreams += 1
             tasks.append(Task { [weak self] in
                 for await batch in stream {
                     guard let self, !Task.isCancelled, gen == self.generation else { return }
                     self.mergeLate(batch)
                 }
+                // The stream ended by itself (not cut off by the next keystroke).
+                guard let self, !Task.isCancelled, gen == self.generation else { return }
+                self.pendingStreams -= 1
+                if self.pendingStreams == 0 { self.onStreamsFinished?() }
             })
         }
         let t2 = DispatchTime.now().uptimeNanoseconds
@@ -292,6 +307,7 @@ public final class QueryPipeline {
         generation += 1
         for t in tasks { t.cancel() }
         tasks.removeAll(keepingCapacity: true)
+        pendingStreams = 0
     }
 
     /// Keeps the first occurrence of each id.

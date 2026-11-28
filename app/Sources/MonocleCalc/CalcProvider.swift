@@ -7,8 +7,9 @@ import CalcKit
 /// **When a row shows.** Plain text ("2+2", "5 km in miles") shows an answer when CalcKit's
 /// detector says it is maths, the evaluation has a value and something was actually computed:
 /// a bare number or quantity ("42", "5 km", "2+") is hidden, so ordinary typing never grows a
-/// row, and so is a number with a half-typed exponent ("1e+", "1e-": the kit would read it as
-/// 1 times e and drop the sign). After the "=" keyword the row shows whenever there is a value ("=42", "=pi"). Anything
+/// row, and so is a number with a half-typed exponent ("1e", "2e", "1e+", "1e-": scientific
+/// notation on its way, which CalcKit gives no answer for) and a percentage of nothing yet
+/// ("50% off"). After the "=" keyword the row shows whenever there is a value ("=42", "=pi"). Anything
 /// that cannot be evaluated, half-typed or wrong, shows nothing: there is no error row.
 ///
 /// **The row.** Title: the formatted result ("1,234.5", "3.106855961 mi", "92.35 EUR").
@@ -36,7 +37,7 @@ import CalcKit
 /// every read, and a set is built from them). All of it is two to three orders of magnitude
 /// under the 4 ms keystroke budget, so nothing is cached between keystrokes.
 @MainActor
-final class CalcProvider: Provider {
+final class CalcProvider: Provider, MathsDetecting {
     static let providerID: ProviderID = "calc"
     static let answerID = ItemID(provider: providerID, key: "answer")
     static let keyword = ProviderKeyword(prefix: "=", requiresSpace: false, exclusive: true, title: "Calculate")
@@ -89,6 +90,12 @@ final class CalcProvider: Provider {
 
     func item(for id: ItemID) -> Item? { id == CalcProvider.answerID ? lastAnswer : nil }
 
+    /// `MathsDetecting`, for the web searches: the text is the calculator's, with or without
+    /// an answer yet. CalcKit's own detector, the gate `answer(for:)` starts with.
+    func readsAsMaths(_ text: String) -> Bool {
+        isEnabled && !text.isEmpty && text.utf8.count <= CalcProvider.maxLength && Calculator.looksLikeMath(text)
+    }
+
     /// The answer row for a query, or nil when there is nothing to show.
     func answer(for query: Query) -> Item? {
         guard isEnabled else { return nil }
@@ -135,9 +142,10 @@ final class CalcProvider: Provider {
     }
 
     /// A digit, "e" and a sign at the very end ("1e+", "2.5E-", "3*1e−"): the start of scientific
-    /// notation, on its way to "1e-3". CalcKit reads it as the number times Euler's number and
-    /// drops the sign, which is an answer to something nobody typed. Nothing else is held back:
-    /// "2e" keeps its reading as 2 times e, as "2pi" has.
+    /// notation, on its way to "1e-3". CalcKit leaves such a number out and answers with the rest
+    /// of the input, if any ("(2+3)*1e-" is 5, partial); here the whole row is held back until
+    /// the exponent has a digit, so the list does not show an answer and take it away again.
+    /// The same text without the sign ("1e", "2e") needs nothing here: the kit has no answer for it.
     static func endsInHalfTypedExponent(_ text: String) -> Bool {
         var tail = text.unicodeScalars.reversed().lazy.filter { !$0.properties.isWhitespace }.makeIterator()
         guard let sign = tail.next(), sign == "+" || sign == "-" || sign == "\u{2212}",

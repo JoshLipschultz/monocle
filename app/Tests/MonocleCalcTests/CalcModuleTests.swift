@@ -8,6 +8,27 @@ import CalcKit
 final class CalcModuleTests: XCTestCase {
     // MARK: Registration
 
+    /// The detector other modules ask (the web searches offer nothing under maths): true for a
+    /// sum with or without an answer yet, false for ordinary text and while switched off.
+    func testTheModulePublishesWhatReadsAsMaths() throws {
+        let storage = TemporaryStorage.make("monocle-calc")
+        defer { TemporaryStorage.remove(storage) }
+        let registrar = ModuleRegistrar(storage: storage, settings: SettingsStore(storage: storage),
+                                        clock: FixedClock(date: Date(timeIntervalSince1970: 1_800_000_000)))
+        registrar.register(modules: [CalcModule.self])
+        registrar.startAll(host: RecordingProviderHost(storage: storage))
+        let maths = try XCTUnwrap(registrar.service(MathsDetecting.self))
+        for text in ["2+2", "12*", "1e", "1e3", "50% off", "5 km", "sqrt(16", "100 usd in"] { XCTAssertTrue(maths.readsAsMaths(text), text) }
+        for text in ["", "safari", "3d printer", "v2", "pi", "10 downing street", String(repeating: "1+", count: 200)] {
+            XCTAssertFalse(maths.readsAsMaths(text), text)
+        }
+        registrar.settings.update { $0.setModuleSettings("Calc", CalcModule.Options(enabled: false)) }
+        XCTAssertFalse(maths.readsAsMaths("2+2"), "switched off: nothing is the calculator's")
+        registrar.settings.update { $0.setModuleSettings("Calc", CalcModule.Options(enabled: true)) }
+        XCTAssertTrue(maths.readsAsMaths("2+2"))
+        registrar.stopAll()
+    }
+
     func testPublicEntryPointRegistersProviderActionsAndPaneAndWritesNothing() throws {
         let storage = TemporaryStorage.make("monocle-calc")
         defer { TemporaryStorage.remove(storage) }
@@ -161,6 +182,27 @@ final class CalcModuleTests: XCTestCase {
             typed.append(ch)
             XCTAssertNotEqual(pipeline.setQuery(typed).first?.item.title, "2.718281828", typed)
         }
+        // Nor does a number and a bare "e": it is an exponent on its way, not the number times e.
+        for typed in ["1e", "2e", "2E", "1.5e", "=2e", "(2+3)*1e-", "3*2e"] {
+            XCTAssertEqual(pipeline.setQuery(typed).count, 0, typed)
+        }
+        // Key by key towards 2e3+1: no row until something is computed, and never 5.436…
+        XCTAssertEqual(["2", "2e", "2e3", "2e3+", "2e3+1"].map { pipeline.setQuery($0).first?.item.title }, [nil, nil, nil, nil, "2,001"])
+        // The constant, written as one, still multiplies.
+        XCTAssertEqual(pipeline.setQuery("2 e").first?.item.title, "5.436563657")
+        XCTAssertEqual(pipeline.setQuery("2e*3").first?.item.title, "16.30969097")
+        XCTAssertEqual(pipeline.setQuery("2pi").first?.item.title, "6.283185307")
+    }
+
+    /// "50% off" is on its way to "50% off 80": 0.5 is not the answer coming, so no row yet.
+    func testAPercentageOfNothingYetShowsNothing() {
+        let f = CalcFixture(); defer { f.tearDown() }
+        let pipeline = f.pipeline()
+        XCTAssertEqual(["5", "50", "50%", "50% ", "50% o", "50% of", "50% off", "50% off ", "50% off 8", "50% off 80"]
+            .map { pipeline.setQuery($0).first?.item.title },
+                       [nil, nil, "0.5", "0.5", nil, nil, nil, nil, "4", "40"])
+        XCTAssertEqual(pipeline.setQuery("20% of").count, 0)
+        XCTAssertEqual(pipeline.setQuery("20% of 150").first?.item.title, "30")
     }
 
     func testEqualsKeywordForcesMathsAndSilencesOtherProviders() {

@@ -14,7 +14,7 @@ final class IntegrationSeamUITests: XCTestCase {
         XCTAssertEqual(a.message, "Move to Trash?")
         XCTAssertEqual(a.informative, "a.txt", "nothing of its own to say: the item's title")
         XCTAssertEqual(a.button, "Move to Trash")
-        XCTAssertFalse(a.isDestructive)
+        XCTAssertFalse(a.losesData)
 
         let full = Action(id: "trash", title: "Move to Trash", needsConfirmation: true,
                           confirmationMessage: "Move “a.txt” to the Trash?",
@@ -24,11 +24,18 @@ final class IntegrationSeamUITests: XCTestCase {
         XCTAssertEqual(b.message, "Move “a.txt” to the Trash?")
         XCTAssertEqual(b.informative, "You can put it back from the Trash in Finder.")
         XCTAssertEqual(b.button, "Move to Trash")
-        XCTAssertTrue(b.isDestructive)
+        XCTAssertFalse(b.losesData, "destructive, but it can be put back: the ordinary alert")
 
         let restart = Action(id: "run", title: "Restart", needsConfirmation: true, confirmationMessage: "Restart this Mac?",
                              confirmationButton: "Restart", isDestructive: true) { _ in .dismiss }
         XCTAssertEqual(PanelController.confirmationText(restart, item).button, "Restart")
+        XCTAssertEqual(PanelController.alertStyle(losesData: PanelController.confirmationText(restart, item).losesData), .warning)
+
+        // Only an action that says what it destroys is gone for good gets the critical alert.
+        let force = Action(id: "forceQuit", title: "Force Quit", needsConfirmation: true, isDestructive: true, losesData: true) { _ in .dismiss }
+        XCTAssertTrue(PanelController.confirmationText(force, item).losesData)
+        XCTAssertEqual(PanelController.alertStyle(losesData: true), .critical)
+        XCTAssertFalse(Action(id: "x", title: "X") { _ in .dismiss }.losesData, "false unless said")
     }
 
     @MainActor

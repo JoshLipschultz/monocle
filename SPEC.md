@@ -272,3 +272,71 @@ Handing a prompt to an AI app is a different act from finding a thing, so the pa
 - **Honest affordance:** the hint line says what Return will do — "Return opens Claude with this prompt filled in" — because Claude prefills and does not send. For Gemini, until a prompt link is confirmed: "Return opens a new Gemini chat; your prompt is on the clipboard".
 - **Recent prompts** appear below the field while it is empty and are searchable.
 - **Later, if wanted:** answers streamed into the panel itself (needs API keys or the command-line tools; held for your say-so).
+
+## 16. Search engines as a mode (designed 28 Nov, to build after wave 2)
+
+Searching a site is the one result where what you type after the name *is* the point, so it gets its own state instead of looking like one more row.
+
+**Discovering it**
+- Typing the start of an engine's name or keyword shows the engine itself as a row ("eBay", subtitle "Search eBay"), with a **Tab ⇥** hint on the right where the ⌘-number usually sits.
+- The "Search Google for “…”" fallback row under every query carries the same Tab hint.
+
+**Entering it**
+- Keyword plus space (`ebay lego`, `w cats`), or Tab on an engine row or a fallback row.
+- The search field gains a **token at its left edge**: the engine's tile and name ("eBay ›"). The rest of the field is the query, and the placeholder reads "Search eBay".
+- A thin accent in the engine's colour on the caret and the field border makes the mode unmistakable. Tab on a fallback row carries the text already typed into the mode.
+
+**In the mode**
+- First row: "Search eBay for “lego”", with a ↩ hint.
+- Below it, recent searches on that engine, stored only on this Mac and clearable.
+- Live suggestions from the site are **off by default**, per engine, because turning them on sends each keystroke to that site; the setting says so.
+- Tab on the submit row: Search with… (another engine, same text), Copy Link.
+
+**Leaving it**
+- Backspace in an empty query removes the token.
+- Escape leaves the mode, and a second Escape hides the panel.
+- Return opens the result in the default browser, records the search and dismisses.
+
+**Tiles**
+- Generated locally: a rounded tile in the engine's colour with a one- or two-letter monogram.
+- No network and no logos. Fetching real site icons may come later as an opt-in.
+
+**Default engines** (keyword in brackets)
+- Google [g], Wikipedia [w], eBay [ebay], Amazon [a], AliExpress [ali]
+- YouTube [yt], Google Maps [maps], Google Images [img], Google Translate [tr]
+- GitHub [gh], Stack Overflow [so], DuckDuckGo [ddg], Wolfram Alpha [wa], IMDb [imdb], Reddit [r]
+- Added: Hacker News [hn], MDN [mdn], Etsy [etsy], Bing [bing]
+
+A single-letter keyword only triggers with a space and at least one more character, and an app whose name starts with the typed text still ranks first.
+
+**Index & Keywords window (⌥⌘I, also "Manage Index…" in the menu bar)**
+- **Folders:** the file index (wave 2).
+- **Search Engines:** table of enabled, tile, name, keyword, URL template with `{searchTerms}`.
+  - Add and Edit open a sheet that previews the URL for a sample query and validates it.
+  - Restore Defaults, choice of fallback engine(s) (default Google), per-engine suggestions switch.
+  - Clear Search History.
+- **Keywords:** every feature keyword in one table, editable: `:` emoji, `=` maths, `ask` / `claude` / `gemini`, `clip`, `running` / `quit` / `switch`, plus engine keywords. Clashes are shown inline and refused.
+  - This needs one Core addition: user keyword overrides in Settings, applied when the router is rebuilt.
+
+## 17. Roadmap to "feels like Apple made it" (28 Nov)
+
+Each stage ends with: clean build, full tests, off-screen renders reviewed against Apple's Human Interface Guidelines, a signed copy in `dist/`, a jj change, and you using it. Your timing log and bug reports feed the next stage.
+
+1. **Finish wave 2 (running).** File search, learning, web search, clipboard history, Unicode matching.
+2. **Wave 3: input and search.**
+   - Fix ⌘, and add ⌥⌘I by catching ⌘-chords as keys arrive.
+   - Search-engine mode (§16) and the Index & Keywords window with editable keywords.
+3. **Wave 4: design pass, one designer's eye over everything.**
+   - **Audit:** every state of the panel and every Settings pane rendered off-screen and compared with system apps: spacing on an 8-pt grid, SF Pro sizes and weights, SF Symbols, concentric corner radii, system materials, light and dark, accent colour.
+   - **Window and Settings:** Settings rebuilt in the macOS Settings style (sidebar or toolbar per pane count, grouped forms, standard controls, sentence-case labels).
+   - **Motion:** short, interruptible animations for show and hide, the search-engine token and the result list.
+   - **Identity:** app icon (Icon Composer), menu-bar glyph, About window.
+   - **First run:** a three-step welcome covering shortcut, folders and theme, done in under a minute.
+4. **Wave 5: ask mode (§15).** Claude and Gemini get their own panel state.
+5. **Living with it.** A week of your real use; fix what you notice; tune ranking from the learning data and latency from the timing log.
+
+Ground rules for every wave:
+- No automated runs that put windows on your screen.
+- Agents never execute real system actions.
+- Each wave has at most about ten agents, reviewed by at least one independent reader.
+- Anything only a human can check is listed when the wave hands over.

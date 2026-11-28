@@ -1,32 +1,160 @@
+import AppKit
 import Foundation
 import MonocleCore
+import ClipboardKit
+import ClipboardKitAppKit
 
-/// STUB. Clipboard history (SPEC 10): polls the pasteboard change count, skips concealed
-/// (password-manager) entries, and offers past entries as `.clipboard` items.
+/// Clipboard history (SPEC 10): what was copied recently, found again under the keywords
+/// "clip" and "clipboard", and put back on the clipboard with Return.
 ///
-/// When filled in, `register` should add a provider with id "clipboard" (a non-exclusive keyword
-/// is a good fit) and the actions for `.clipboard` (this module owns the kind): Copy marked
-/// `isDefault: true`, through `context.host.copyToPasteboard` for text and `copyFile` for a file.
-/// v1 keeps text and file entries only: `ItemPayload` has no image or rich-text case and that is
-/// a decision, not an oversight. Order entries by recency through `Candidate.tieBreak` (0...65535).
+/// **Off until the user turns it on.** `Settings.modules["Clipboard"].enabled` is false by
+/// default. While it is false no pasteboard object exists at all: the adapter over
+/// `NSPasteboard` (`SystemPasteboard`), the timer and the frontmost-app question are made by
+/// factories that run only when the switch goes on, and are dropped when it goes off. Nothing is
+/// written to disk either until then.
 ///
-/// **Off until enabled (SPEC 14).** The switch is a module setting,
-/// `Settings.modules["Clipboard"]` (`{"enabled": false}` by default): nothing is polled or stored
-/// until it is true. Offer it as a `.toggle` in `registrar.add(settingsPane:)` and as a status-menu
-/// switch, `MenuCommand(title: "Clipboard History", isChecked: { enabled }) { toggle }`; start
-/// and stop polling from `registrar.settings.observe`. New entries: `host.indexDidChange(id)`
-/// (it never moves the selected row). Auto-paste needs an Accessibility-class permission and is
-/// held for the user's say-so. Tests inject a pasteboard double and never read the real one.
+/// Registers:
+/// - the provider "clipboard" (`ClipboardProvider`): rows of kind `.clipboard` under the two
+///   keywords (most recent first for an empty text, filtered by what follows), and two commands
+///   of kind `clipboardCommand`, Show Clipboard History and Clear Clipboard History, which answer
+///   to their names only while there is a history;
+/// - the actions of both kinds (`ClipboardActions`): Copy (the default), Copy Path, Pin or Unpin,
+///   Delete from Clipboard History; Clear asks first;
+/// - a settings page that says in plain words what is kept, where, what is skipped and how to
+///   clear it, with the switch, the size, the age limit and the excluded apps;
+/// - the status-menu switch "Clipboard History".
 ///
-/// This file is the module's entry point: the app's composition root already lists
-/// `ClipboardModule` and calls `register(in:)` at launch, so filling the module in needs no
-/// change outside Sources/MonocleClipboard and Tests/MonocleClipboardTests (see docs/MODULE_GUIDE.md).
+/// **What v1 keeps: text and copied files (as paths).** `ActionHost` can put a string or one file
+/// on the clipboard and nothing else (ARCHITECTURE section 12), so formatted text is kept as
+/// plain text, images are not kept, and several files copied together go back as their paths.
+/// See `ClipboardRestore`.
+///
+/// The history itself is ClipboardKit's: `<storage>/Modules/Clipboard/` with mode 0700,
+/// `index.json` and the blobs 0600. See ../kits/ClipboardKit/README.md.
+///
+/// UNVERIFIED (never run: tests use a fake pasteboard and a hand-driven scheduler):
+/// `SystemPasteboard`, the Dispatch timer, the frontmost-application answer, and whether macOS
+/// shows a privacy alert for reading the pasteboard in the background.
 public enum ClipboardModule: MonocleModule {
     public static let moduleName = "Clipboard"
-    /// false until the module is implemented. Flip it when `register` starts doing real work.
-    public static let isImplemented = false
+    public static let isImplemented = true
+
+    /// The status menu's switch. Also the label tests look for.
+    static let menuCommandTitle = "Clipboard History"
 
     public static func register(in registrar: ModuleRegistrar) {
-        // Nothing yet.
+        // The one place the real pasteboard, timer and workspace are named. None of the three
+        // closures runs here: the store calls them when the user has turned the history on.
+        register(in: registrar, environment: ClipboardEnvironment(
+            makePasteboard: { SystemPasteboard() },
+            makeScheduler: { DispatchClipboardScheduler() },
+            sourceApp: {
+                guard let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier else { return nil }
+                return SourceApp(bundleID: id, name: app.localizedName)
+            }))
     }
+
+    /// Everything `register` does, over injected seams. Tests pass a fake pasteboard and a
+    /// scheduler they fire by hand.
+    @MainActor @discardableResult
+    static func register(in registrar: ModuleRegistrar, environment: ClipboardEnvironment) -> ClipboardProvider {
+        let settings = registrar.settings
+        let store = ClipboardStore(directory: registrar.storage.moduleDirectory(moduleName), clock: registrar.clock,
+                                   environment: environment)
+        let provider = ClipboardProvider(store: store, clock: registrar.clock, options: { ClipboardOptions.read(settings.settings) })
+        registrar.add(provider: provider)
+        registrar.setKindRank(3, for: ClipboardProvider.commandKind)        // with the other commands
+        registrar.add(actions: ClipboardActions(store: store), for: [.clipboard, ClipboardProvider.commandKind])
+
+        // A copy arrived, or a row was pinned, deleted or cleared: the rows and the page's count follow.
+        store.onChange = { [weak provider, weak registrar] in
+            provider?.historyDidChange()
+            registrar?.settingsPaneDidChange(moduleName)
+        }
+        // The token is not kept: the observation lasts as long as the settings store, like the provider.
+        settings.observe { [weak store] _, new in
+            let options = ClipboardOptions.read(new)
+            guard let store, store.options != options else { return }
+            store.apply(options)
+        }
+
+        registrar.add(settingsPane: ClipboardSettings.pane(store: store, settings: settings))
+        registrar.add(menuCommand: MenuCommand(title: menuCommandTitle,
+                                               isChecked: { ClipboardOptions.read(settings.settings).enabled }) {
+            ClipboardOptions.change(in: settings) { $0.enabled.toggle() }
+        })
+        return provider
+    }
+}
+
+/// What the module needs from the machine. Each closure is called only while the history is on.
+struct ClipboardEnvironment: Sendable {
+    /// The pasteboard to watch. Called when the history is turned on; the result is dropped when it is turned off.
+    var makePasteboard: @Sendable () -> any ClipboardPasteboard
+    var makeScheduler: @Sendable () -> any ClipboardScheduler
+    /// The application a copy is attributed to (the frontmost one). Asked once per copy.
+    var sourceApp: @Sendable () -> SourceApp?
+    var poller = ClipboardPollerConfiguration()
+}
+
+/// `Settings.modules["Clipboard"]`. A missing or mistyped key takes its default.
+struct ClipboardOptions: Codable, Equatable, Sendable {
+    static let sizeRange = 10...1000
+    static let daysRange = 1...365
+
+    /// Record what is copied. Default off: nothing reads the clipboard until this is true.
+    var enabled = false
+    /// How many unpinned items are kept.
+    var historySize = 200
+    /// Unpinned items older than this many days are deleted.
+    var retentionDays = 30
+    /// Bundle identifiers whose copies are never recorded. Starts as the kit's list of password managers.
+    var excludedApps = ClipboardConfiguration.defaultExcludedBundleIDs.sorted()
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+        if let n = try? c.decodeIfPresent(Int.self, forKey: .historySize) { historySize = Self.clamp(n, Self.sizeRange) }
+        if let n = try? c.decodeIfPresent(Int.self, forKey: .retentionDays) { retentionDays = Self.clamp(n, Self.daysRange) }
+        if let list = try? c.decodeIfPresent([String].self, forKey: .excludedApps) { excludedApps = Self.cleaned(list) }
+    }
+
+    static func clamp(_ n: Int, _ range: ClosedRange<Int>) -> Int { min(max(n, range.lowerBound), range.upperBound) }
+
+    /// Trimmed, without empty lines, each identifier once (compared without case), in the order given.
+    static func cleaned(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        return ids.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+    }
+
+    static func read(_ settings: Settings) -> ClipboardOptions {
+        settings.moduleSettings(ClipboardModule.moduleName, as: ClipboardOptions.self) ?? ClipboardOptions()
+    }
+
+    @MainActor static func change(in store: SettingsStore, _ edit: (inout ClipboardOptions) -> Void) {
+        var options = read(store.settings)
+        edit(&options)
+        options.historySize = clamp(options.historySize, sizeRange)
+        options.retentionDays = clamp(options.retentionDays, daysRange)
+        options.excludedApps = cleaned(options.excludedApps)
+        guard options != read(store.settings) else { return }
+        store.update { $0.setModuleSettings(ClipboardModule.moduleName, options) }
+    }
+
+    /// The kit's configuration for these options. Formatted text and images are not captured:
+    /// the launcher could not give them back (see `ClipboardRestore`).
+    var configuration: ClipboardConfiguration {
+        ClipboardConfiguration(excludedBundleIDs: Set(excludedApps), captureRichText: false, captureFiles: true,
+                               captureImages: false, storeImageBlobs: false, maxItems: historySize,
+                               maxAge: TimeInterval(retentionDays) * 86_400)
+    }
+}
+
+/// Monocle's clock as the kit's, so tests move time through the registrar's clock.
+struct ClipboardClockAdapter: ClipboardClock {
+    let clock: any MonocleClock
+    func now() -> Date { clock.now() }
 }

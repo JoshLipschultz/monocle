@@ -11,6 +11,8 @@ import Testing
             "img": "Google Images", "a": "Amazon", "ebay": "eBay", "ali": "AliExpress",
             "gh": "GitHub", "so": "Stack Overflow", "ddg": "DuckDuckGo", "wa": "Wolfram Alpha",
             "tr": "Google Translate", "imdb": "IMDb", "r": "Reddit",
+            // Table version 2 (SPEC §16).
+            "hn": "Hacker News", "mdn": "MDN", "etsy": "Etsy", "bing": "Bing",
         ]
         #expect(DefaultEngines.all.count == expected.count)
         #expect(table.inactiveEngineIDs.isEmpty)

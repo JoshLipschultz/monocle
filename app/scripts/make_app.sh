@@ -46,6 +46,8 @@ rm -rf "$APP"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources/Themes"
 cp "$BIN" "$CONTENTS/MacOS/Monocle"
 cp "$ROOT"/Themes/*.json "$CONTENTS/Resources/Themes/"
+# The application icon (drawn by scripts/make_icon.swift; the .icns is checked in).
+cp "$ROOT/Assets/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
 
 cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -64,6 +66,10 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <string>Monocle</string>
     <key>CFBundleDisplayName</key>
     <string>Monocle</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © $(date +%Y). All rights reserved.</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -90,6 +96,10 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <string>Monocle indexes the names of files in your Documents folder so you can find and open them from the launcher.</string>
     <key>NSDownloadsFolderUsageDescription</key>
     <string>Monocle indexes the names of files in your Downloads folder so you can find and open them from the launcher.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Monocle indexes the names of files in folders you add on external disks so you can find and open them from the launcher.</string>
+    <key>NSNetworkVolumesUsageDescription</key>
+    <string>Monocle indexes the names of files in folders you add on network volumes so you can find and open them from the launcher.</string>
 </dict>
 </plist>
 PLIST

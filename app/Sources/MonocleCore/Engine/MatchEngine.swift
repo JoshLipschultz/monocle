@@ -1,3 +1,5 @@
+import Foundation
+
 // Matching engine: flat contiguous name arena + 64-bit character-presence
 // prefilter + best-alignment scorer + bounded top-K heap. Ported from
 // bench/swift/Sources/qbench/CoreSafe.swift (the bounds-checked Span flavour);
@@ -9,7 +11,13 @@
 //     slot can be removed, renamed or reused without moving the others;
 //   - every slot carries a 16-bit priority that orders equal scores (a file's
 //     modified date), so the cut to 50 keeps the right survivors;
-//   - a query longer than 64 bytes matches nothing instead of being cut.
+//   - a query longer than 64 bytes matches nothing instead of being cut;
+//   - names and queries that contain non-ASCII characters are matched through a search key
+//     (`MatchEngine.searchKey`): one normal form, Latin, Greek and Cyrillic accents removed,
+//     letters lowercased. So "e" and "é" both find "École", and a name stored decomposed
+//     (as the file system hands it over) matches one typed precomposed. A name or query of
+//     ASCII only never goes near that code: its bytes are used as they are. The `bench`
+//     config turns the key off (`ScoringConfig.foldsAccents`), since the benchmark compares bytes.
 
 public struct Hit: Equatable, Sendable {
     /// The slot id `build`/`add` handed out. Stable until the slot is removed.
@@ -354,7 +362,10 @@ public struct MatchEngine: NameIndex, Sendable {
         var prev: UInt8 = 0
         var mask: UInt64 = 0
         var n = 0
+        var ascii = true
+        let folds = config.foldsAccents
         for c in name.utf8 {
+            if c >= 0x80 && folds { ascii = false; break }
             if n == Self.maxNameBytes { break }
             let lc = (c >= 65 && c <= 90) ? c + 32 : c
             lower.append(lc)
@@ -363,8 +374,67 @@ public struct MatchEngine: NameIndex, Sendable {
             prev = c
             n += 1
         }
+        if !ascii {
+            // A name with other characters: start again and store its search key instead.
+            lower.removeSubrange(start...)
+            bonus.removeSubrange(start...)
+            (n, mask) = appendSearchKey(of: name)
+        }
         precondition(lower.count <= Int(UInt32.max), "name arena exceeds 4 GB")
         return (UInt32(start), UInt8(n), mask)
+    }
+
+    /// The slow path of `appendBytes`: the name in one normal form and without accents
+    /// (`searchKey`), then byte by byte as an ASCII name would be: A-Z lowercased, with the
+    /// capital kept for the bonus (so the "É" of "École" counts as a capital E at a name start);
+    /// any other letter in its lowercase form, with no bonus of its own beyond a word start.
+    private mutating func appendSearchKey(of name: String) -> (Int, UInt64) {
+        var prev: UInt8 = 0
+        var mask: UInt64 = 0
+        var n = 0
+        outer: for scalar in MatchEngine.searchKey(name).unicodeScalars {
+            if scalar.value < 0x80 {
+                if n == Self.maxNameBytes { break }
+                let c = UInt8(scalar.value)
+                let lc = (c >= 65 && c <= 90) ? c + 32 : c
+                lower.append(lc)
+                mask |= charMask(lc)
+                bonus.append(config.bonus(index: n, previous: prev, current: c))
+                prev = c
+                n += 1
+            } else {
+                for b in scalar.properties.lowercaseMapping.utf8 {
+                    if n == Self.maxNameBytes { break outer }
+                    lower.append(b)
+                    mask |= charMask(b)
+                    bonus.append(config.bonus(index: n, previous: prev, current: b))
+                    prev = b
+                    n += 1
+                }
+            }
+        }
+        return (n, mask)
+    }
+
+    /// Letters that have no canonical decomposition but are, to someone typing a name, the
+    /// plain letter with a mark.
+    private static let plainLetters: [UInt32: Unicode.Scalar] = [
+        0x00D8: "O", 0x00F8: "o", 0x0141: "L", 0x0142: "l", 0x0110: "D", 0x0111: "d", 0x0131: "i",
+    ]
+
+    /// The form a name or a query with non-ASCII characters is matched in: canonically
+    /// decomposed, the combining marks of the Latin, Greek and Cyrillic scripts (U+0300 to
+    /// U+036F) removed, and composed again. "École" becomes "Ecole" whether it was stored
+    /// precomposed or as E + combining acute; scripts whose marks are part of the letter (kana,
+    /// Hangul, Indic) come out in their composed form, unchanged. Case is left as it is: the
+    /// engine lowercases afterwards and uses the capitals for its bonuses.
+    public static func searchKey(_ text: String) -> String {
+        var kept = String.UnicodeScalarView()
+        for scalar in text.decomposedStringWithCanonicalMapping.unicodeScalars {
+            if scalar.value >= 0x0300 && scalar.value <= 0x036F { continue }
+            kept.append(plainLetters[scalar.value] ?? scalar)
+        }
+        return String(kept).precomposedStringWithCanonicalMapping
     }
 
     private mutating func appendSlot(_ name: String, _ priority: UInt16) -> Int {
@@ -451,11 +521,36 @@ public struct MatchEngine: NameIndex, Sendable {
     private mutating func loadQuery(_ text: String) -> (m: Int, mask: UInt64) {
         qbuf.removeAll(keepingCapacity: true)
         var mask: UInt64 = 0
+        let folds = config.foldsAccents
         for b in text.utf8 {
+            if b >= 0x80 && folds { return loadQueryKey(text) }
             if qbuf.count == Self.maxQueryBytes { return (0, 0) }
             let c = (b >= 65 && b <= 90) ? b + 32 : b
             qbuf.append(c)
             mask |= charMask(c)
+        }
+        return (qbuf.count, mask)
+    }
+
+    /// The slow path of `loadQuery`, for a query with non-ASCII characters: its search key,
+    /// lowercased, so it meets the names in the form they were stored in.
+    private mutating func loadQueryKey(_ text: String) -> (m: Int, mask: UInt64) {
+        qbuf.removeAll(keepingCapacity: true)
+        var mask: UInt64 = 0
+        for scalar in MatchEngine.searchKey(text).unicodeScalars {
+            if scalar.value < 0x80 {
+                if qbuf.count == Self.maxQueryBytes { return (0, 0) }
+                let b = UInt8(scalar.value)
+                let c = (b >= 65 && b <= 90) ? b + 32 : b
+                qbuf.append(c)
+                mask |= charMask(c)
+            } else {
+                for b in scalar.properties.lowercaseMapping.utf8 {
+                    if qbuf.count == Self.maxQueryBytes { return (0, 0) }
+                    qbuf.append(b)
+                    mask |= charMask(b)
+                }
+            }
         }
         return (qbuf.count, mask)
     }

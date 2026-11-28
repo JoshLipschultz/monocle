@@ -1,6 +1,10 @@
 import XCTest
 import MonocleCore
 import MonocleTestSupport
+@testable import MonocleFiles
+@testable import MonocleLearning
+
+typealias MonocleLearningRanker = LearnedRanker
 
 /// What one keystroke of a plain application query costs in the whole pipeline with every
 /// provider registered, against the same pipeline with the applications alone. Both run over
@@ -11,7 +15,8 @@ import MonocleTestSupport
 ///
 ///     swift test -c release -Xswiftc -enable-testing --filter KeystrokeBenchmarkTests
 ///
-/// The figures of the last release run are in docs/ARCHITECTURE.md, section 11.
+/// The figures of the last release run are in docs/ARCHITECTURE.md, section 11. A second
+/// test does the same over a generated file index of about 60,000 entries (`FULL BENCH`).
 @MainActor
 final class KeystrokeBenchmarkTests: XCTestCase {
     /// Queries as they are typed, one key at a time.
@@ -26,7 +31,7 @@ final class KeystrokeBenchmarkTests: XCTestCase {
         let everything = await AppHarness()
         let appsOnly = await AppHarness(only: ["Apps"])
         defer { everything.remove(); appsOnly.remove() }
-        XCTAssertEqual(everything.registrar.providers.count, 7)
+        XCTAssertEqual(everything.registrar.providers.count, 10)
         XCTAssertEqual(appsOnly.registrar.providers.count, 1)
 
         var keys: [String] = []
@@ -93,6 +98,136 @@ final class KeystrokeBenchmarkTests: XCTestCase {
         #endif
         XCTAssertLessThan(allMedians.max() ?? 0, slowestLimit, "microseconds for the slowest plain keystroke with every provider")
         XCTAssertLessThan(a - b, addedLimit, "microseconds the other providers add to a plain application keystroke")
+    }
+
+    // MARK: With a file index of real size
+
+    nonisolated static let words = ["report", "budget", "invoice", "summary", "notes", "draft", "photo", "holiday", "contract", "minutes",
+                        "readme", "design", "proposal", "receipt", "letter", "agenda", "review", "plan", "sketch", "backup",
+                        "export", "meeting", "travel", "taxes", "project", "archive", "slides", "manual", "chapter", "figure"]
+    nonisolated static let extensions = ["txt", "pdf", "png", "md", "docx", "xlsx", "jpg", "key", "csv", "json"]
+
+    /// `folders` folders of `filesPerFolder` empty files under `root`, with names made of everyday
+    /// words in the four shapes file names come in. Returns how many entries were made.
+    nonisolated static func generate(root: String, folders: Int, filesPerFolder: Int, seed: Int) -> Int {
+        var made = 0
+        let w = words, x = extensions
+        for d in 0..<folders {
+            let top = "\(w[(d + seed) % w.count].capitalized) \(2000 + d % 27)"
+            let dir = "\(root)/\(top)/\(w[(d * 7 + seed) % w.count])-\(d)"
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            made += d < 27 * w.count ? 2 : 1
+            for i in 0..<filesPerFolder {
+                let n = d * filesPerFolder + i
+                let a = w[(n * 13 + seed) % w.count], b = w[(n / 3 + d) % w.count]
+                let name: String
+                switch n % 4 {
+                case 0: name = "\(a)-\(b)-\(n % 97).\(x[n % x.count])"
+                case 1: name = "\(a.capitalized) \(b.capitalized) \(2000 + n % 27).\(x[n % x.count])"
+                case 2: name = "\(a)_\(b)_v\(n % 13).\(x[n % x.count])"
+                default: name = "\(a.capitalized)\(b.capitalized)\(n % 211).\(x[n % x.count])"
+                }
+                let fd = open("\(dir)/\(name)", O_CREAT | O_WRONLY, 0o644)
+                if fd >= 0 { close(fd); made += 1 }
+            }
+        }
+        return made
+    }
+
+    private func percentile(_ sorted: [Double], _ p: Double) -> Double { sorted[min(sorted.count - 1, Int(Double(sorted.count) * p))] }
+
+    /// One keystroke through the whole pipeline with EVERY provider registered and a file index
+    /// of the size of a real home folder (about 60,000 generated entries in the temporary
+    /// directory): applications, running apps, files, calculator, web searches, clipboard
+    /// history, emoji, system commands, settings panes, the assistants, and the learning ranker.
+    /// Typed a key at a time. Prints the median and the worst; a release build is held to
+    /// SPEC 3's keystroke budget.
+    func testKeystrokeCostWithEverythingAndASixtyThousandEntryFileIndex() async throws {
+        #if DEBUG
+        let runs = 4, build = "debug"
+        #else
+        let runs = 200, build = "release"
+        #endif
+        var made = 0
+        let h = await AppHarness(makeTree: { home in
+            home.folder("Documents")
+            home.folder("Downloads")
+            made += Self.generate(root: home.canonical + "/Documents", folders: 2_000, filesPerFolder: 20, seed: 0)
+            made += Self.generate(root: home.canonical + "/Downloads", folders: 1_000, filesPerFolder: 18, seed: 5)
+            return ["~/Documents", "~/Downloads"]
+        })
+        defer { h.remove() }
+        let files = try XCTUnwrap(h.files)
+        XCTAssertEqual(h.registrar.providers.count, 10)
+        XCTAssertGreaterThan(files.entryCount, 59_000)
+        XCTAssertTrue(h.pipeline.ranker is MonocleLearningRanker)
+
+        // What somebody types, a key at a time: applications, files, one and two letters (which
+        // match nearly everything), a sum, a web search, a command, the clipboard, an accent.
+        let typed = ["safari", "report", "budget 20", "inv", "readme", "holiday.png", "meetingnotes", "r", "re", "a", "2+2*3",
+                     "w cats", "lock", "clip me", "résumé", "zqx"]
+        var keys: [String] = []
+        for word in typed { for n in 1...word.count { keys.append(String(word.prefix(n))) } }
+        // The rows are what they should be before anything is timed.
+        XCTAssertEqual(h.top("safari")?.kind, .app)
+        XCTAssertTrue([.file, .folder].contains(h.top("report")?.kind ?? .app), "a file or a folder called Report")
+        XCTAssertEqual(h.rows("2+2*3").map(\.item.title), ["8"])
+
+        var all: [Double] = [], byKey: [String: [Double]] = [:], providerShare: [Double] = []
+        for round in 0..<(runs + 2) {
+            for key in keys {
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                h.pipeline.setQuery(key)
+                let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
+                if round >= 2 {                                   // the first rounds warm up
+                    all.append(ms)
+                    byKey[key, default: []].append(ms)
+                    providerShare.append(h.pipeline.lastProviderSeconds * 1000)
+                }
+            }
+        }
+        all.sort()
+        providerShare.sort()
+        let medians = byKey.mapValues { median($0) }
+        let slowest = medians.max { $0.value < $1.value }!
+        let slowestSamples = byKey[slowest.key]!.sorted()
+        print("FULL BENCH (\(build) build): 10 providers and the learning ranker, \(fixtureAppNames.count) applications, " +
+              "\(files.entryCount) file entries (\(made) generated), \(keys.count) keystrokes x \(runs) runs = \(all.count) samples")
+        print(String(format: "FULL BENCH  whole pipeline per keystroke: median %.3f ms, p99 %.3f ms, worst %.3f ms",
+                     median(all), percentile(all, 0.99), all.last ?? 0))
+        print(String(format: "FULL BENCH  of which inside the providers: median %.3f ms, p99 %.3f ms",
+                     median(providerShare), percentile(providerShare, 0.99)))
+        print(String(format: "FULL BENCH  slowest key \"%@\": median %.3f ms, p99 %.3f ms, worst %.3f ms", slowest.key as NSString,
+                     slowest.value, percentile(slowestSamples, 0.99), slowestSamples.last ?? 0))
+        for key in ["s", "sa", "safari", "r", "re", "report", "b", "budget 20", "2+2*3", "w cats", "clip me", "résumé", "zqx"] {
+            guard let samples = byKey[key]?.sorted() else { continue }
+            print(String(format: "FULL BENCH    %-12@ median %.3f ms  p99 %.3f ms  worst %.3f ms  rows %d", "\"\(key)\"" as NSString,
+                         median(samples), percentile(samples, 0.99), samples.last ?? 0, h.rows(key).count))
+        }
+        // Where the time goes on the slowest key: each provider asked by itself.
+        var shares: [String] = []
+        for provider in h.registrar.providers {
+            var out: [Candidate] = []
+            var times: [Double] = []
+            for _ in 0..<max(runs / 4, 3) {
+                out.removeAll(keepingCapacity: true)
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                provider.query(Query(raw: slowest.key, text: slowest.key), into: &out)
+                times.append(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6)
+            }
+            shares.append(String(format: "%@ %.3f", provider.id.rawValue, median(times)))
+        }
+        print("FULL BENCH  providers alone on \"\(slowest.key)\" (ms, median): " + shares.joined(separator: ", "))
+
+        // SPEC 3: a keystroke has 4 ms at the median and 8 ms at p99 until the results are
+        // committed, drawing included. The pipeline's share is held to half of each in a release
+        // build; a debug build (the kits are not optimised) is only checked for not hanging.
+        #if DEBUG
+        XCTAssertLessThan(median(all), 500, "milliseconds per keystroke (debug build)")
+        #else
+        XCTAssertLessThan(median(all), 2, "milliseconds per keystroke at the median")
+        XCTAssertLessThan(percentile(all, 0.99), 4, "milliseconds per keystroke at p99")
+        #endif
     }
 
     /// Where the added time goes: each provider's own `query(_:into:)` for plain texts, asked

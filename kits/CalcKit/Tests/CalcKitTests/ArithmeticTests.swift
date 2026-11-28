@@ -71,8 +71,41 @@ final class ArithmeticTests: XCTestCase {
             ("2e3", "2,000"), ("1.5e-3", "0.0015"), ("2E3+1", "2,001"), ("1e3*1e3", "1,000,000"),
             ("2e+2", "200"), ("2e−2", "0.02"),
             ("1e21", "1e21"), ("1e-10", "1e-10"), ("1.5e30*2", "3e30"), ("0.000001*0.000001", "1e-12"),
-            ("2e", "5.436563657"),       // 2 × e while the exponent is still to come
             ("1e999", nil), ("1e99999", nil), ("1e-999", "0"),
+        ])
+    }
+
+    /// Digits, a glued "e" (and perhaps a sign) and then nothing: scientific notation on its way
+    /// to "1e3" or "2e-3", not the number times Euler's number. There is no answer to flash.
+    func testANumberWithItsExponentStillToComeHasNoAnswer() {
+        expect([
+            ("1e", nil), ("2e", nil), ("2E", nil), ("1.5e", nil), ("1e+", nil), ("1e-", nil), ("2.5E−", nil),
+            ("=2e", nil), ("2e=", nil), ("-2e", nil), ("(1e", nil), ("sqrt(2e", nil), ("$1e", nil),
+        ])
+        // The number is left out, so the rest stands as it would without it.
+        for (query, display) in [("2+3*1e", "5"), ("(2+3)*1e-", "5"), ("10/2 + 4e", "5")] {
+            let r = en.evaluate(query)
+            XCTAssertEqual(r?.display, display, query)
+            XCTAssertEqual(r?.isPartial, true, query)
+        }
+        XCTAssertEqual(en.evaluate("3*1e")?.isTrivial, true, "3 × (something still to come) computes nothing yet")
+        XCTAssertEqual(en.evaluate("3*1e")?.display, "3", "never 8.15…")
+        // Everything else about e is as it was: the exponent once it has a digit, and the
+        // constant wherever it is written as one.
+        expect([
+            ("1e3", "1,000"), ("2e3", "2,000"), ("1e-3", "0.001"), ("2e+2", "200"), ("3*1e2", "300"),
+            ("2 e", "5.436563657"), ("2*e", "5.436563657"), ("2e*3", "16.30969097"), ("2e+pi", "8.578156311"),
+            ("(2e)", "5.436563657"), ("2e ^ 2", "14.7781122"), ("e^2", "7.389056099"), ("2pi", "6.283185307"),
+            ("e+1", "3.718281828"), ("=e", "2.718281828"),
+        ])
+    }
+
+    /// "50% off" and "20% of" are on their way to "50% off 80": the percentage by itself (0.5)
+    /// is not the answer coming, so nothing is shown until there is something to take it of.
+    func testAPercentageOfNothingYetHasNoAnswer() {
+        expect([
+            ("50% off", nil), ("50% off ", nil), ("20% of", nil), ("50 % off", nil), ("100 + 20% of", nil),
+            ("50% off 80", "40"), ("20% of 150", "30"), ("20% off 150", "120"), ("50%", "0.5"), ("150 - 20%", "120"),
         ])
     }
 

@@ -127,8 +127,13 @@ final class ResyncLog {
 /// and a temporary storage root. Nothing here reads the real machine or has a side effect.
 ///
 /// The public `register(in:)` of a module is used only where it constructs nothing live
-/// (the four stubs, Emoji, Actions); the others go through the internal
-/// registration their own tests use.
+/// (Emoji); the others go through the internal registration their own tests use.
+///
+/// File search and the clipboard history are **on** here, as for a user who has switched
+/// everything on: the file index crawls a made-up home folder in the temporary directory
+/// (`FixtureHome`), and the clipboard is a pasteboard that exists only in the test. Pass
+/// `fileSearch: false` / `clipboardHistory: false` for the state of a fresh installation, in
+/// which neither module may read anything.
 @MainActor
 final class AppHarness {
     static let now = Date(timeIntervalSince1970: TimeInterval(RateDate("2026-11-28")!.daysSinceEpoch) * 86_400 + 36_000)
@@ -157,6 +162,17 @@ final class AppHarness {
     private(set) var runningApps: RunningAppsProvider?
     private(set) var system: SystemCommandsProvider?
     private(set) var currency: CurrencyRatesService?
+    /// The made-up home folder the file index crawls, and the provider over it.
+    let home = FixtureHome()
+    private(set) var files: FilesProvider?
+    private(set) var webSearch: WebSearchProvider?
+    /// The fake pasteboard and its hand-fired timer.
+    let clipboardFakes = FixtureClipboard()
+    private(set) var clipboard: ClipboardProvider?
+    let learningScheduler = FixtureLearningScheduler()
+    private(set) var learning: LearnedRanker?
+    /// What the fake clipboard holds at the start, newest last.
+    static let clipboardCopies = ["Meeting moved to Thursday at 10", "https://example.org/tickets/4711", "0xDEADBEEF"]
     private(set) var registered: [String] = []
 
     static let runningApps: [RunningApp] = [
@@ -172,9 +188,22 @@ final class AppHarness {
     ]
 
     /// - Parameter only: when set, just these modules are registered (for the apps-only baseline).
-    init(only: Set<String>? = nil, appNames: [String] = fixtureAppNames) async {
+    /// - Parameter fileSearch: file search is switched on, over `FixtureHome`'s standard tree
+    ///   (or over what `makeTree` creates under the home folder; it returns the folders to index).
+    /// - Parameter clipboardHistory: the clipboard history is switched on and holds `clipboardCopies`.
+    init(only: Set<String>? = nil, appNames: [String] = fixtureAppNames, fileSearch: Bool = true,
+         clipboardHistory: Bool = true, makeTree: ((FixtureHome) -> [String])? = nil) async {
         storage = TemporaryStorage.make("monocle-integration")
         settings = SettingsStore(storage: storage)
+        if fileSearch, only?.contains("Files") ?? true {
+            let folders: [String]
+            if let makeTree { folders = makeTree(home) } else {
+                home.makeStandardTree(now: AppHarness.now)
+                folders = FixtureHome.standardFolders
+            }
+            enableFileSearch(in: settings, folders: folders)
+        }
+        if clipboardHistory, only?.contains("Clipboard") ?? true { enableClipboardHistory(in: settings) }
         registrar = ModuleRegistrar(storage: storage, settings: settings, clock: clock)
         providerHost = RecordingProviderHost(storage: storage, clock: clock)
 
@@ -192,27 +221,29 @@ final class AppHarness {
                     in: registrar, launcherBundleID: "app.monocle.personal",
                     scheduleResync: { work in resyncs.run(work) },
                     makeModel: { RunningAppsModel(source: source, control: control, configuration: $0) })
-            case "Files": FilesModule.register(in: registrar)
+            case "Files": files = FixtureRegistration.files(in: registrar, home: home)
             case "Calc":
                 CalcModule.register(in: registrar, format: NumberFormat(locale: Locale(identifier: "en_US")),
                                     locale: Locale(identifier: "en_US"))
             case "Currency":
                 currency = CurrencyModule.install(in: registrar, transport: transport, timerInterval: nil,
                                                   locale: Locale(identifier: "en_US"))
-            case "WebSearch": WebSearchModule.register(in: registrar)
-            case "Clipboard": ClipboardModule.register(in: registrar)
+            case "WebSearch": webSearch = FixtureRegistration.webSearch(in: registrar)
+            case "Clipboard": clipboard = FixtureRegistration.clipboard(in: registrar, fakes: clipboardFakes)
             case "Emoji": EmojiModule.register(in: registrar)
             case "SystemCommands":
                 SystemCommandsModule.register(in: registrar, control: systemControl, stateQuery: stateQuery)
                 system = registrar.providers.last as? SystemCommandsProvider
             case "SettingsPanes": SettingsPanesModule.register(in: registrar, scanner: nil)
-            case "Actions": ActionsModule.register(in: registrar)
+            case "Actions":
+                // The made-up home folder, as the file index spells it; Terminal "exists".
+                ActionsModule.register(in: registrar, home: home.canonical, exists: { $0 == ActionsModule.Options.defaultTerminal })
             case "AI":
                 AIModule.register(in: registrar, resolver: FixedAppResolver([
                     HandoffApp.claude.bundleIdentifier: AppHarness.claudeApp,
                     HandoffApp.gemini.bundleIdentifier: AppHarness.geminiApp,
                 ]))
-            case "Learning": LearningModule.register(in: registrar)
+            case "Learning": learning = FixtureRegistration.learning(in: registrar, scheduler: learningScheduler)
             case "SettingsUI":
                 // The settings window registers only its presenter, which builds a window when asked.
                 // The tests draw its tabs from the registrar's panes instead (see SnapshotTests).
@@ -223,7 +254,12 @@ final class AppHarness {
         }
 
         pipeline = registrar.makePipeline()
+        // As in the app: actions reach the ranker in use through the host (Forget Learned Pick).
+        actionHost.ranker = pipeline.ranker
+        // As in the app: a keyword change re-reads the keyword table (file search declares "~/"
+        // and "/" only once it is on; the web-search table can be edited).
         providerHost.onIndexChange = { [weak pipeline] _ in pipeline?.reloadKeywords() }
+        providerHost.onKeywordsChange = { [weak pipeline] _ in pipeline?.reloadKeywords() }
         registrar.startAll(host: providerHost)
         // The apps provider's start asks for a background listing (of no folders); `stop` discards
         // its answer, and the made-up records are applied here instead.
@@ -232,12 +268,25 @@ final class AppHarness {
         // Let what the modules scheduled at start settle: the rates load and fetch, the availability check.
         _ = await currency?.lastScheduledRefresh?.value
         await system?.availabilityTask?.value
+        // The file index crawls the made-up home folder on its own queue and hands the rows over.
+        await files?.settle()
+        // What was on the clipboard before the history was switched on is never recorded; these
+        // are copies made afterwards. (The shared clock is not moved: other tests count on a
+        // harness that has only just started.)
+        if clipboard != nil, ClipboardOptions.read(settings.settings).enabled {
+            for text in AppHarness.clipboardCopies { clipboardFakes.copy(text) }
+        }
+        pipeline.reloadKeywords()
     }
 
     func remove() {
         registrar.stopAll()
         TemporaryStorage.remove(storage)
+        home.remove()
     }
+
+    /// Waits until the file index has applied everything it has found.
+    func settleFiles() async { await files?.settle() }
 
     @discardableResult
     func rows(_ text: String) -> [Candidate] { pipeline.setQuery(text) }

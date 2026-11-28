@@ -429,7 +429,7 @@ final class CurrencyModuleTests: XCTestCase {
         XCTAssertTrue(fields[0].help.contains("api.frankfurter.dev"), "the page says where the request goes")
         XCTAssertEqual(fields[1].kind, .info)
         // Each fact once: the label is not repeated inside its own value.
-        XCTAssertEqual(fields.map(\.label), ["Update exchange rates automatically", "Rates", "Last checked", "Update Now"])
+        XCTAssertEqual(fields.map(\.label), ["Update exchange rates automatically", "Rates", "Status", "Update Now"])
         XCTAssertEqual(fields[1].get(), .string("Nov 27, 2026 (1 day old)"))
         XCTAssertEqual(fields[2].get(), .string("New rates received"))
         // The standalone status keeps its full sentences.

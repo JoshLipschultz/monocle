@@ -189,10 +189,12 @@ final class InterfaceReviewUITests: XCTestCase {
         XCTAssertEqual(host.effects, [.open(chosen.payload.fileURL!)])
     }
 
-    /// A documented limit, not a defect: a provider that answers ONLY by stream leaves the list
-    /// empty on every keystroke until its batch arrives. The file index therefore answers from
-    /// the synchronous path (Provider's doc comment and ARCHITECTURE section 2 say so).
-    func testAStreamOnlyProviderRefillsTheListOnEveryKeystroke() async {
+    /// This was a documented limit: a provider that answers ONLY by stream left the list empty
+    /// (and saying "No Results") on every keystroke until its batch arrived. Now the rows of the
+    /// previous text stay on screen, as a picture nothing can be run on, until the new answer
+    /// is known. (The file index still answers from the synchronous path: a streamed row can
+    /// never be what Return runs on row 0 of rows that are already there.)
+    func testAStreamOnlyProviderNoLongerEmptiesTheListOnEveryKeystroke() async {
         let late = LateProvider()
         let pipeline = QueryPipeline(providers: [late])
         let c = LauncherController(theme: .fallback, visibleRows: 9, scale: 2, pipeline: pipeline, actions: sampleActions(),
@@ -209,11 +211,13 @@ final class InterfaceReviewUITests: XCTestCase {
         XCTAssertEqual(c.content.list.shownRowCount, 9)
         pipeline.onAsyncUpdate = previous
         c.type("re")
-        // The nine rows of "r" are gone at once. Until the stream answers there is nothing to
-        // show, and the list says so with its one unselectable line.
+        // The model is the new text's (empty until the stream answers), so nothing can be run;
+        // the nine rows of "r" stay drawn meanwhile, and nothing claims "No Results".
         XCTAssertTrue(c.results.isEmpty)
-        XCTAssertTrue(c.showsNoResults)
-        XCTAssertEqual(c.content.list.shownRowCount, 1)
+        XCTAssertNil(c.selectedItem)
+        XCTAssertTrue(c.isHoldingPreviousRows)
+        XCTAssertFalse(c.isNoResultsLineShown)
+        XCTAssertEqual(c.content.list.shownRowCount, 9)
         pipeline.cancelStreams()
     }
 
@@ -376,8 +380,8 @@ final class InterfaceReviewUITests: XCTestCase {
         let menu = NSMenu()
         controller.populate(menu)
         let titles = menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
-        XCTAssertEqual(titles, ["Show Launcher", "-", "Theme", "Settings…", "Manage Index…",
-                                "Rescan Now", "Show Timing Summary", "-", "Clipboard History", "Clear Clipboard History", "Learning",
+        XCTAssertEqual(titles, ["Show Launcher", "-", "Theme", "Settings…", "File Search Settings…",
+                                "Rescan Apps and Files", "Show Timing Summary", "-", "Clipboard History", "Clear Clipboard History", "Learning",
                                 "-", "About Monocle", "Quit Monocle"])
         XCTAssertEqual(menu.items[0].keyEquivalent, "", "no shortcut is active: none is shown")
         XCTAssertEqual(menu.items[8...10].map(\.state), [.on, .off, .off])

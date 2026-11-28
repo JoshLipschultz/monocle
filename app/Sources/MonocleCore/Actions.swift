@@ -164,10 +164,17 @@ public struct Action: Identifiable, Sendable {
     /// The label of the button that goes ahead ("Move to Trash", "Restart"). nil: the action's title.
     public var confirmationButton: String?
     /// The action removes, ends or loses something (Move to Trash, Force Quit, Restart).
-    /// The Tab list shows destructive actions last, whichever module added them, and the
-    /// confirmation draws its button in the destructive style. It does not by itself make
-    /// the launcher ask: set `needsConfirmation` for that.
+    /// The Tab list shows destructive actions last, whichever module added them. It does not
+    /// by itself make the launcher ask (set `needsConfirmation` for that), and it does not
+    /// change how the question looks (`losesData` does).
     public var isDestructive: Bool
+    /// What the action destroys cannot be got back: unsaved changes (Force Quit), the contents
+    /// of the Trash (Empty Trash), a history (Clear Clipboard History). The confirmation is
+    /// then shown as a critical alert, the way the system marks its own irreversible questions.
+    /// Not for what can be undone or is merely ended: Move to Trash (Put Back), Quit and
+    /// Restart (apps ask about unsaved changes themselves) leave it false. Set it together
+    /// with `needsConfirmation`; on its own it does nothing.
+    public var losesData: Bool
     /// false for housekeeping actions that should not teach the ranker (Forget, Browse Into).
     public var countsAsPick: Bool
     public var perform: @MainActor @Sendable (ActionContext) -> ActionOutcome
@@ -175,7 +182,7 @@ public struct Action: Identifiable, Sendable {
     public init(id: ActionID, title: String, subtitle: String = "", icon: ItemIcon = .none,
                 isDefault: Bool = false, needsConfirmation: Bool = false, confirmationMessage: String? = nil,
                 confirmationDetail: String? = nil, confirmationButton: String? = nil, isDestructive: Bool = false,
-                countsAsPick: Bool = true,
+                losesData: Bool = false, countsAsPick: Bool = true,
                 perform: @escaping @MainActor @Sendable (ActionContext) -> ActionOutcome) {
         self.id = id
         self.title = title
@@ -187,6 +194,7 @@ public struct Action: Identifiable, Sendable {
         self.confirmationDetail = confirmationDetail
         self.confirmationButton = confirmationButton
         self.isDestructive = isDestructive
+        self.losesData = losesData
         self.countsAsPick = countsAsPick
         self.perform = perform
     }

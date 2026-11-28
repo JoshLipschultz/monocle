@@ -36,13 +36,37 @@ public protocol SettingsPresenter: AnyObject {
     /// The status menu's "About Monocle". A presenter without an About page shows its settings.
     func showAbout()
     /// The first launch (no settings file yet): the page with the shortcut and the theme, saying
-    /// which shortcut opens the launcher. A presenter without such a page shows its settings.
+    /// which shortcut opens the launcher, and, when a module publishes an `IndexStatusSource`, a
+    /// second step that offers file search and the folders to look in (nothing is read, and
+    /// macOS asks for nothing, before the user clicks Done there). A presenter without such
+    /// pages shows its settings.
     func showWelcome()
 }
 
 public extension SettingsPresenter {
     func showAbout() { showSettings() }
     func showWelcome() { showSettings() }
+}
+
+/// The question a settings button asks before it acts (`SettingsField.confirmation`): a button
+/// that deletes or resets something. The settings window shows it as an alert on the window,
+/// with `button` and Cancel; the field's `set` runs only when the user goes ahead.
+public struct SettingsConfirmation: Equatable, Sendable {
+    /// The question ("Clear the clipboard history?").
+    public var message: String
+    /// What will be lost or changed ("All 12 items will be deleted. You can’t undo this.").
+    public var detail: String
+    /// The button that goes ahead ("Clear History").
+    public var button: String
+    /// What is removed cannot be got back: the alert is shown as critical (as `Action.losesData`).
+    public var losesData: Bool
+
+    public init(message: String, detail: String, button: String, losesData: Bool = false) {
+        self.message = message
+        self.detail = detail
+        self.button = button
+        self.losesData = losesData
+    }
 }
 
 /// One control of a module's settings page. Plain data and two closures, so
@@ -61,8 +85,18 @@ public struct SettingsField: Identifiable {
         case choice([String])
         /// An editable table of text cells (a keyword table). Value: `.array` of rows, each an `.array` of `.string`, one per column.
         case table(columns: [String])
-        /// A push button ("Forget Everything Learned"). `set(.null)` is called when it is pressed; `get` is not shown.
+        /// A push button ("Update Now"). `set(.null)` is called when it is pressed; `get` is not
+        /// shown. A button that deletes or resets something sets `SettingsField.confirmation`:
+        /// the window asks first and calls `set` only on a yes.
         case button(title: String)
+        /// One application, shown with its icon and name and a Choose… button over an open panel
+        /// on the Applications folder. Value: `.string`, the path of the application bundle, or
+        /// "" for none, in which case `placeholder` is shown ("Terminal", the default).
+        case application(placeholder: String)
+        /// A list of applications, each with its icon and name, with plus and minus under the
+        /// list (the plus runs the same open panel). Value: `.array` of `.string`, the bundle
+        /// identifiers. An identifier with no application installed is listed as it is written.
+        case applicationList
         /// Read-only text. Value: `.string`.
         case info
     }
@@ -71,15 +105,19 @@ public struct SettingsField: Identifiable {
     /// One line under the control, or empty.
     public var help: String
     public var kind: Kind
+    /// For a `.button` that deletes or resets something: the question asked before `set` runs.
+    /// Read when the button is pressed, so it can count what is about to go. nil: no question.
+    public var confirmation: SettingsConfirmation?
     public var get: @MainActor () -> JSONValue
     public var set: @MainActor (JSONValue) -> Void
 
-    public init(id: String, label: String, help: String = "", kind: Kind,
+    public init(id: String, label: String, help: String = "", kind: Kind, confirmation: SettingsConfirmation? = nil,
                 get: @escaping @MainActor () -> JSONValue, set: @escaping @MainActor (JSONValue) -> Void = { _ in }) {
         self.id = id
         self.label = label
         self.help = help
         self.kind = kind
+        self.confirmation = confirmation
         self.get = get
         self.set = set
     }
@@ -117,25 +155,46 @@ public struct IndexFolderStatus: Sendable, Equatable {
     public var accessDenied: Bool
     public var isScanning: Bool
     public var lastScan: Date?
-    public init(path: String, entryCount: Int, accessDenied: Bool = false, isScanning: Bool = false, lastScan: Date? = nil) {
+    /// Why nothing, or not everything, is indexed for this folder, in a few plain words the
+    /// index window shows in the folder's row ("Folder not found", "Listed twice"). nil when
+    /// there is nothing to say; a refused folder sets `accessDenied` instead.
+    public var problem: String?
+    public init(path: String, entryCount: Int, accessDenied: Bool = false, isScanning: Bool = false, lastScan: Date? = nil,
+                problem: String? = nil) {
         self.path = path
         self.entryCount = entryCount
         self.accessDenied = accessDenied
         self.isScanning = isScanning
         self.lastScan = lastScan
+        self.problem = problem
     }
 }
 
 /// Per-folder index state for the index management window. Registered by MonocleFiles.
 @MainActor
 public protocol IndexStatusSource: AnyObject {
-    /// One entry per folder in `Settings.indexedFolders`, in that order.
+    /// One entry per folder in `Settings.indexedFolders`, in that order. Empty while file
+    /// search is switched off.
     var indexFolders: [IndexFolderStatus] { get }
     func rescan()
+    /// File search is switched on. While it is off the index reads none of the folders (so
+    /// macOS has asked for nothing yet) and `indexFolders` is empty. The default is true, for
+    /// an index without a switch.
+    var isEnabled: Bool { get }
+    /// Switches file search on or off, for the index window and the first-run step. Turning it
+    /// on is the moment the folders are first read, and so the moment macOS may ask for access
+    /// to them. The index keeps the choice (MonocleFiles: `Settings.modules["Files"].enabled`)
+    /// and reports the change through `onChange`. The default does nothing.
+    func setEnabled(_ enabled: Bool)
     /// Called on the main actor whenever `indexFolders` changed (a count, a scan
     /// starting or ending, access denied). One listener: the index window sets
     /// it when it opens and clears it when it closes.
     var onChange: (@MainActor () -> Void)? { get set }
+}
+
+public extension IndexStatusSource {
+    var isEnabled: Bool { true }
+    func setEnabled(_ enabled: Bool) {}
 }
 
 /// Cached daily reference rates. Registered by MonocleCurrency, read by MonocleCalc.
@@ -145,6 +204,19 @@ public protocol CurrencyRateSource: AnyObject {
     func rate(from: String, to: String) -> Double?
     var ratesDate: Date? { get }
     var knownCurrencies: [String] { get }
+}
+
+/// Says whether a text reads as maths. Provided by MonocleCalc; MonocleWebSearch asks it, so
+/// that no "Search the web for …" row is offered under a sum, a conversion or a number in
+/// scientific notation while it is being typed ("1e3", "5 km", "sqrt(2", "100 usd in",
+/// "50% off"), whether or not the calculator has an answer for it yet.
+@MainActor
+public protocol MathsDetecting: AnyObject {
+    /// True when the calculator takes `text` (the field as typed, trimmed) for maths: it
+    /// starts like an expression, has a digit in it, and every word is one the calculator
+    /// knows. False for ordinary text ("safari", "3d printer"), and while the calculator is
+    /// switched off. Cheap: one pass over the text, inside the keystroke.
+    func readsAsMaths(_ text: String) -> Bool
 }
 
 /// The theme list for a settings window. Provided by the app (MonocleUI's theme store).

@@ -6,8 +6,8 @@ import EmojiKit
 /// symbols, Return copies the one shown and remembers it as recently used.
 ///
 /// Registers:
-/// - the provider "emoji" (`EmojiProvider`), which answers only under its two exclusive
-///   keywords, from the synchronous `query(_:into:)`, through EmojiKit's own matcher;
+/// - the provider "emoji" (`EmojiProvider`), which answers only under its two keywords
+///   (":" exclusive, "emoji " not: its rows are pinned above the others'), from the synchronous `query(_:into:)`, through EmojiKit's own matcher;
 /// - the actions for the kind it mints (`EmojiActions`): Copy to Clipboard (the default),
 ///   Choose Skin Tone… (a nested list), Copy Name, Remove from Recently Used;
 /// - a settings page: the default skin tone, and clearing the usage history.

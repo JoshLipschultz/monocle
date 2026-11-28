@@ -4,7 +4,10 @@ import EmojiKit
 
 /// Emoji and text symbols as result rows.
 ///
-/// **Scope.** Keyword only: ":" (":rocket") and "emoji " ("emoji rocket"), both exclusive.
+/// **Scope.** Keyword only: ":" (":rocket", exclusive) and "emoji " ("emoji rocket"). The word
+/// keyword is not exclusive, so "emoji list" still finds a file of that name and "emoji movie"
+/// can still be searched for: under it the emoji are pinned above the other rows
+/// (`PinLevel.answer`) and at most `wordKeywordLimit` are listed, leaving room for those.
 /// Plain text never shows emoji. The keyword alone (":" or "emoji ") lists the recently used
 /// ones, newest first, then the most popular.
 ///
@@ -30,11 +33,13 @@ final class EmojiProvider: Provider {
     static let providerID: ProviderID = "emoji"
     static let kind: ItemKind = "emoji"
     static let limit = 50
+    /// Under the word keyword the other providers answer too: the emoji leave them some rows.
+    static let wordKeywordLimit = 40
 
     let id = EmojiProvider.providerID
     let keywords = [
         ProviderKeyword(prefix: ":", requiresSpace: false, exclusive: true, title: "Emoji and symbols"),
-        ProviderKeyword(prefix: "emoji", requiresSpace: true, exclusive: true, title: "Emoji and symbols"),
+        ProviderKeyword(prefix: "emoji", requiresSpace: true, exclusive: false, title: "Emoji and symbols"),
     ]
 
     private let store: EmojiStore
@@ -62,8 +67,11 @@ final class EmojiProvider: Provider {
     }
 
     func query(_ query: Query, into results: inout [Candidate]) {
-        guard query.keyword != nil, let searcher = store.searcher else { return }
-        let rows = searcher.search(query.text, limit: EmojiProvider.limit)
+        guard let keyword = query.keyword, let searcher = store.searcher else { return }
+        // A keyword that is not exclusive lets every other provider answer the text as typed;
+        // the emoji the keyword asked for stay above those.
+        let pin = keyword.exclusive ? PinLevel.none : PinLevel.answer
+        let rows = searcher.search(query.text, limit: keyword.exclusive ? EmojiProvider.limit : EmojiProvider.wordKeywordLimit)
         guard !rows.isEmpty else { return }
         // Only the bare keyword is labelled: that is where recents lead the list.
         let recents: Set<String> = query.text.isEmpty
@@ -74,7 +82,7 @@ final class EmojiProvider: Provider {
             ceiling = min(ceiling, Int32(clamping: row.score))
             results.append(Candidate(item: EmojiProvider.item(for: row.entry, shown: row.string,
                                                               recent: recents.contains(row.entry.string)),
-                                     score: ceiling, tieBreak: TieBreak.providerMax - Int32(position)))
+                                     score: ceiling, pin: pin, tieBreak: TieBreak.providerMax - Int32(position)))
         }
     }
 
@@ -91,7 +99,8 @@ final class EmojiProvider: Provider {
         let rows = searcher.search(query.text, limit: searcher.index.entries.count)
         guard let row = rows.first(where: { $0.entry.string == id.key }) else { return nil }
         return Candidate(item: EmojiProvider.item(for: row.entry, shown: row.string, recent: false),
-                         score: Int32(clamping: row.score))
+                         score: Int32(clamping: row.score),
+                         pin: query.keyword?.exclusive == false ? PinLevel.answer : PinLevel.none)
     }
 
     // MARK: Rows

@@ -301,7 +301,9 @@ public final class SettingsPaneActions: ActionProvider {
                 ctx.host.openURL(url)
                 return .dismiss
             },
-            Action(id: Self.copyLink, title: "Copy Link", subtitle: url.absoluteString, icon: .symbol("link")) { ctx in
+            // The Copy symbol, as every copy row in the app has; copying is not a choice of this pane.
+            Action(id: Self.copyLink, title: "Copy Link", subtitle: url.absoluteString, icon: .symbol("doc.on.doc"),
+                   countsAsPick: false) { ctx in
                 ctx.host.copyToPasteboard(url.absoluteString)
                 return .dismiss
             },

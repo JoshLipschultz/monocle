@@ -16,7 +16,7 @@ public struct StatusMenuModel {
     /// app, a settings value was bad, a theme file could not be read). Empty when all is well:
     /// the menu then holds commands only.
     public var problems: [String]
-    /// There is a file index to manage: "Manage Index…" is offered.
+    /// There is a file index to manage: "File Search Settings…" is offered.
     public var hasIndexManagement: Bool
 
     public init(launcherShortcut: (key: String, modifiers: NSEvent.ModifierFlags)? = nil, themeNames: [String],
@@ -35,12 +35,15 @@ public struct StatusMenuModel {
 /// Builds the menu and routes its commands to closures.
 ///
 /// Top to bottom: Show Launcher (with the shortcut), any problem lines, then Theme, Settings…,
-/// Manage Index… (when there is an index), Rescan Now, the modules' commands, and About Monocle
-/// and Quit Monocle. Holding Option turns Rescan Now into Show Timing Summary, which is for
+/// File Search Settings… (when there is an index), Rescan Apps and Files, the modules' commands,
+/// About Monocle and Quit Monocle. Holding Option turns the rescan into Show Timing Summary, which is for
 /// measuring, not for every day (`Monocle --timing-report` prints the same).
 @MainActor
 public final class StatusMenuController: NSObject, NSMenuDelegate {
-    public static let rescanTitle = "Rescan Now"
+    /// What it reloads: the applications, the file index and every other provider's data.
+    /// (The File Search tab's own button, under the folder list, stays "Rescan Now".)
+    public static let rescanTitle = "Rescan Apps and Files"
+    public static let fileSearchTitle = "File Search Settings…"
     public static let timingTitle = "Show Timing Summary"
 
     public var model: () -> StatusMenuModel
@@ -62,10 +65,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
     /// Puts the item in the menu bar. Only the app calls this.
     public func install() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        let image = NSImage(systemSymbolName: "magnifyingglass.circle", accessibilityDescription: "Monocle")
-        image?.isTemplate = true
-        item.button?.image = image
-        if image == nil { item.button?.title = "M" }
+        item.button?.image = StatusMenuController.glyph()
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
@@ -74,6 +74,26 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
     }
 
     public func menuNeedsUpdate(_ menu: NSMenu) { populate(menu) }
+
+    /// The menu-bar glyph: a monocle (a ring and its chain), drawn as a template so the menu bar
+    /// colours it. Not the system's magnifying glass, which reads as Spotlight.
+    public static func glyph() -> NSImage {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            let ring = NSBezierPath(ovalIn: NSRect(x: 1.75, y: 5.75, width: 10.5, height: 10.5))
+            ring.lineWidth = 1.6
+            NSColor.black.setStroke()
+            ring.stroke()
+            // The chain: three beads from the rim's lower right, and the clip.
+            for (x, y, d) in [(12.2, 5.0, 1.7), (13.6, 3.5, 1.7), (15.0, 2.0, 1.7)] as [(CGFloat, CGFloat, CGFloat)] {
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: NSRect(x: x - d / 2, y: y - d / 2, width: d, height: d)).fill()
+            }
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Monocle"
+        return image
+    }
 
     /// The whole menu, rebuilt each time it opens.
     public func populate(_ menu: NSMenu) {
@@ -111,7 +131,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
         let settingsItem = command("Settings…", #selector(settings))
         settingsItem.keyEquivalent = ","
         settingsItem.keyEquivalentModifierMask = [.command]
-        if m.hasIndexManagement { _ = command("Manage Index…", #selector(manageIndex)) }
+        if m.hasIndexManagement { _ = command(StatusMenuController.fileSearchTitle, #selector(manageIndex)) }
         _ = command(StatusMenuController.rescanTitle, #selector(reindex))
         // The same place in the menu while Option is held.
         let timingItem = command(StatusMenuController.timingTitle, #selector(timing))
@@ -197,7 +217,7 @@ public final class SystemActionHost: ActionHost {
     public func open(_ url: URL) {
         if url.pathExtension.lowercased() == "app" {
             NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
-                if let error { Log.line("open failed: \(error.localizedDescription)") }
+                if let error { Log.line("open failed: \(SystemActionHost.describe(error))") }
             }
         } else {
             NSWorkspace.shared.open(url)
@@ -206,7 +226,7 @@ public final class SystemActionHost: ActionHost {
 
     public func open(_ url: URL, withApplicationAt appURL: URL) {
         NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration()) { _, error in
-            if let error { Log.line("open failed: \(error.localizedDescription)") }
+            if let error { Log.line("open failed: \(SystemActionHost.describe(error))") }
         }
     }
 
@@ -226,15 +246,15 @@ public final class SystemActionHost: ActionHost {
         pb.writeObjects([url as NSURL])
     }
 
-    /// Quick Look through the system's `qlmanage -p`, so no preview panel has to live in this process.
+    /// The system's Quick Look panel, in this process: Space or Escape closes it, as in Finder.
+    /// The panel is shown on the next turn of the run loop, after the action's `.dismiss` has
+    /// hidden the launcher. It finds its controller the documented way, through the responder
+    /// chain (`QuickLookController`, put after NSApp). When it closes, Monocle hides again so the
+    /// app that was in front gets the keyboard back.
     public func quickLook(_ url: URL) {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
-        task.arguments = ["-p", url.path]
-        task.standardOutput = FileHandle.nullDevice
-        task.standardError = FileHandle.nullDevice
-        do { try task.run() } catch { Log.line("quick look failed: \(error.localizedDescription)") }
+        quickLook.show([url])
     }
+    private let quickLook = QuickLookController()
 
     @discardableResult
     public func moveToTrash(_ url: URL) -> Bool {
@@ -242,7 +262,7 @@ public final class SystemActionHost: ActionHost {
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
             return true
         } catch {
-            Log.line("move to trash failed: \(error.localizedDescription)")
+            Log.line("move to trash failed: \(SystemActionHost.describe(error))")
             return false
         }
     }
@@ -283,5 +303,95 @@ public final class SystemActionHost: ActionHost {
         var error: NSDictionary?
         NSAppleScript(source: source)?.executeAndReturnError(&error)
         if error != nil { Log.line("show info failed") }
+    }
+
+    /// An error for the log: its domain and code only. Foundation's descriptions of file errors
+    /// name the item, and the log never holds names from the user's folders (`Log.line`).
+    nonisolated static func describe(_ error: any Error) -> String {
+        let e = error as NSError
+        return "\(e.domain) \(e.code)"
+    }
+}
+
+/// The controller and data source of the system's `QLPreviewPanel`. QuickLookUI is loaded the
+/// first time (not linked: it brings the Contacts frameworks with it, which nothing else in
+/// Monocle needs), so the panel's informal protocols are implemented by selector name.
+@MainActor
+final class QuickLookController: NSResponder {
+    private var urls: [URL] = []
+    private weak var panel: NSPanel?
+    private var closeObserver: (any NSObjectProtocol)?
+
+    func show(_ urls: [URL]) {
+        self.urls = urls
+        guard let panel = QuickLookController.sharedPanel() else { return Log.line("quick look failed: no preview panel") }
+        self.panel = panel
+        // At the end of every responder chain, so the panel finds this controller from its own window.
+        if NSApp.nextResponder !== self {
+            nextResponder = NSApp.nextResponder
+            NSApp.nextResponder = self
+        }
+        if closeObserver == nil {
+            closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: panel,
+                                                                   queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.panelDidClose() }
+            }
+        }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                NSApp.activate()
+                _ = panel.perform(NSSelectorFromString("updateController"))
+                if panel.isVisible { _ = panel.perform(NSSelectorFromString("reloadData")) }
+                panel.makeKeyAndOrderFront(nil)
+                // Should the panel not have found this controller in the chain, give it the item
+                // directly rather than show an empty panel.
+                if (panel.value(forKey: "currentController") as AnyObject?) !== self {
+                    panel.setValue(self, forKey: "dataSource")
+                    _ = panel.perform(NSSelectorFromString("reloadData"))
+                }
+            }
+        }
+    }
+
+    /// Back to the app that was in front, unless one of Monocle's own windows is open.
+    private func panelDidClose() {
+        let ownWindowOpen = NSApp.windows.contains { $0 !== panel && $0.isVisible && $0.styleMask.contains(.titled) && !($0 is NSPanel) }
+        if !ownWindowOpen { NSApp.hide(nil) }
+    }
+
+    static func sharedPanel() -> NSPanel? {
+        if NSClassFromString("QLPreviewPanel") == nil {
+            _ = Bundle(path: "/System/Library/Frameworks/QuickLookUI.framework")?.load()
+        }
+        guard let type = NSClassFromString("QLPreviewPanel") as? NSObject.Type else { return nil }
+        let shared = NSSelectorFromString("sharedPreviewPanel")
+        guard type.responds(to: shared) else { return nil }
+        return type.perform(shared)?.takeUnretainedValue() as? NSPanel
+    }
+
+    // MARK: QLPreviewPanelController
+
+    @objc(acceptsPreviewPanelControl:)
+    func acceptsPreviewPanelControl(_ panel: NSPanel?) -> Bool { !urls.isEmpty }
+
+    @objc(beginPreviewPanelControl:)
+    func beginPreviewPanelControl(_ panel: NSPanel?) {
+        panel?.setValue(self, forKey: "dataSource")
+        _ = panel?.perform(NSSelectorFromString("reloadData"))
+    }
+
+    @objc(endPreviewPanelControl:)
+    func endPreviewPanelControl(_ panel: NSPanel?) {
+        panel?.setValue(nil, forKey: "dataSource")
+    }
+
+    // MARK: QLPreviewPanelDataSource (a file URL is a preview item)
+
+    @objc(numberOfPreviewItemsInPreviewPanel:)
+    func numberOfPreviewItems(in panel: NSPanel?) -> Int { urls.count }
+
+    @objc(previewPanel:previewItemAtIndex:)
+    func previewItem(in panel: NSPanel?, at index: Int) -> NSURL? {
+        urls.indices.contains(index) ? urls[index] as NSURL : nil
     }
 }

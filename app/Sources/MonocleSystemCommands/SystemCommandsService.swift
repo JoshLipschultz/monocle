@@ -228,6 +228,11 @@ struct ConfirmedByLauncher: SystemCommandConfirming {
 /// Subtitles follow the app's one rule (MODULE_GUIDE, "Wording"): a third-person fragment that
 /// says what Return does, without a full stop.
 enum SystemCommandText {
+    /// The one command whose effect cannot be taken back: what was in the Trash is gone. Its
+    /// question is shown as a critical alert (`Action.losesData`); Restart, Shut Down and Log
+    /// Out are not (the apps themselves ask about unsaved changes).
+    static func losesData(_ command: SystemCommand) -> Bool { command.id == .emptyTrash }
+
     private static let details: [SystemCommandID: String] = [
         .lock: "Locks the screen; apps keep running",
         .sleep: "Puts this Mac to sleep",

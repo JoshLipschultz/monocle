@@ -259,7 +259,7 @@ final class CurrencyRatesService: CurrencyRateSource, CurrencyRatesStatusSource 
     }
 
     /// - Parameter labelled: true for the settings page, where the line stands next to the label
-    ///   "Last checked" and must not repeat it.
+    ///   "Status" (it carries failures as well as times) and the rates' day is on the line above.
     private func lastUpdateText(_ status: RateStatus, updating: Bool, automatic: Bool, labelled: Bool = false) -> String {
         if updating { return "Updating…" }
         switch lastOutcome {
@@ -278,8 +278,8 @@ final class CurrencyRatesService: CurrencyRateSource, CurrencyRatesStatusSource 
             case .badEndpoint: return "The exchange-rate service address is not valid"
             }
         case nil:
-            if let fetched = status.fetchedOn { return labelled ? formatted(fetched) : "Last checked \(formatted(fetched))" }
-            return automatic ? (labelled ? "Not yet" : "Not updated yet") : "Automatic updates are off"
+            if let fetched = status.fetchedOn { return "Last checked \(formatted(fetched))" }
+            return automatic ? "Not updated yet" : "Automatic updates are off"
         }
     }
 
@@ -326,7 +326,7 @@ final class CurrencyRatesService: CurrencyRateSource, CurrencyRatesStatusSource 
                           help: "Daily reference rates, not live market rates.",
                           kind: .info,
                           get: { [weak self] in .string(self.map { $0.ratesValue($0.store.status) } ?? "") }),
-            SettingsField(id: "lastUpdate", label: "Last checked", kind: .info,
+            SettingsField(id: "lastUpdate", label: "Status", kind: .info,
                           get: { [weak self] in
                               guard let self else { return .string("") }
                               return .string(self.lastUpdateText(self.store.status, updating: self.updatesInFlight > 0,

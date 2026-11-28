@@ -10,9 +10,10 @@ enum ThemePreview {
     /// Made-up results: the preview never shows what is on this Mac.
     static let sampleQuery = "notes"
     static let sampleRows: [(title: String, subtitle: String, symbol: String)] = [
-        ("Notes", "Application", "note.text"),
-        ("Meeting Notes", "Documents", "doc.text"),
-        ("Release Notes", "Documents", "doc.richtext"),
+        // What real rows say: an application's bundle path, a file's folder as "~/…".
+        ("Notes", "/Applications/Notes.app", "note.text"),
+        ("Meeting Notes.pages", "~/Documents", "doc.text"),
+        ("Release Notes.md", "~/Documents", "doc.richtext"),
     ]
 
     /// Looks a theme up by name. The app's catalog is MonocleUI's `ThemeStore`,

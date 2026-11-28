@@ -49,6 +49,8 @@ public struct SearchTable: Sendable {
     private let byKeyword: [String: Int]
     private let byID: [String: Int]
     private let fallbackIndexes: [Int]
+    /// Precomputed folded names and keywords for `engines(matching:)`.
+    let discovery: EngineDiscoveryIndex
 
     /// Earlier engines win id collisions. Keyword collisions go to the engines
     /// named in `keywordPriority` first (the store passes the user's own
@@ -103,6 +105,8 @@ public struct SearchTable: Sendable {
         self.inactiveEngineIDs = inactive
         self.fallbackIndexes = fallbackIndexes
         self.fallbackIDs = usedFallbacks
+        self.discovery = EngineDiscoveryIndex(
+            engines: kept, usable: templates.map { $0 != nil }, inactive: inactive)
     }
 
     public func engine(id: String) -> SearchEngine? {

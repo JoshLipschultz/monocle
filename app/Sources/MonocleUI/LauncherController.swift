@@ -56,9 +56,43 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     public private(set) var itemQuery = ""
     public private(set) var textChangeCount = 0
 
+    // MARK: Text that finds nothing (yet)
+
+    /// How long text that finds nothing must stand before the list says "No Results".
+    /// While somebody types towards something ("42" on the way to "42*2", "100 usd in" on the
+    /// way to a conversion) most keystrokes find nothing; saying so on each of them made the
+    /// line flash in and out under the typing. It is the settled state that is announced.
+    /// 0 draws the line at once.
+    public static let standardSettleDelay: TimeInterval = 0.35
+    public var settleDelay: TimeInterval
+    /// Runs `work` on the main actor after a delay and returns a way to call it off. The app's
+    /// is a main-queue timer; a test passes its own and fires it by hand.
+    public var scheduleSettle: (TimeInterval, @escaping @MainActor () -> Void) -> (@MainActor () -> Void) = { delay, work in
+        let item = DispatchWorkItem { MainActor.assumeIsolated { work() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        return { item.cancel() }
+    }
+    private var cancelSettle: (@MainActor () -> Void)?
+    /// The text in the field has stood for `settleDelay` without finding anything.
+    private var settled = false
+    /// The rows that were on screen before a keystroke whose result set is not known yet (a
+    /// provider is still streaming and nothing has answered synchronously). They stay drawn,
+    /// without a selection, until the first rows arrive, the streams end or the delay passes:
+    /// a provider that answers only by stream no longer empties the list on every key. They
+    /// are a picture only: the list model is empty, so Return, a click and Command-digit do
+    /// nothing on them (they belong to the previous text).
+    private var heldRows: [RowModel]?
+    /// What was last drawn as real result rows.
+    private var lastResultRows: [RowModel] = []
+    /// The rows of the previous text are still on screen while the new answer is awaited.
+    public var isHoldingPreviousRows: Bool { heldRows != nil && state.mode == .results && results.isEmpty }
+    /// The "No Results" line is on screen (`showsNoResults` says only that it is due).
+    public var isNoResultsLineShown: Bool { state.active.isEmpty && noResultsLineIsDue }
+
     public init(theme: Theme, visibleRows: Int, scale: CGFloat, pipeline: QueryPipeline, actions: ActionRegistry,
                 icons: IconCache, actionHost: any ActionHost, recorder: LatencyRecorder? = nil,
-                clock: any MonocleClock = SystemClock()) {
+                clock: any MonocleClock = SystemClock(), settleDelay: TimeInterval = LauncherController.standardSettleDelay) {
+        self.settleDelay = settleDelay
         self.pipeline = pipeline
         self.actions = actions
         self.icons = icons
@@ -75,6 +109,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         icons.setPixelSize(Int((CGFloat(theme.row.iconSize) * scale).rounded()))
         icons.onUpdate = { [weak self] in self?.iconsChanged() }
         pipeline.onAsyncUpdate = { [weak self] rows in self?.lateResults(rows) }
+        pipeline.onStreamsFinished = { [weak self] in self?.streamsFinished() }
         // The empty query's state is in place before the first show, so the first show looks like every later one.
         reset()
     }
@@ -134,6 +169,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             Signposts.signposter.endInterval("Engine", engine)
             engineSeconds = CACurrentMediaTime() - t0
             state.results.reset(count: results.count)
+            resultsChangedByTyping()
         case .actions:
             filterActions(text)
             engineSeconds = CACurrentMediaTime() - t0
@@ -185,21 +221,119 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             switch state.mode {
             case .results:
                 let item = results[index].item
-                out.append(RowModel(key: item.id.description, title: item.title, subtitle: item.subtitle, hint: hint,
+                out.append(RowModel(key: item.id.description, title: shownTitle(of: item), subtitle: item.subtitle, hint: hint,
                                     icon: icons.image(for: item.icon), iconIsTemplate: icons.isTemplate(item.icon)))
             case .actions:
                 let action = shownActions[index]
-                out.append(RowModel(key: "action:" + action.id.rawValue, title: action.title, subtitle: action.subtitle,
-                                    hint: hint, icon: icons.image(for: action.icon), iconIsTemplate: icons.isTemplate(action.icon)))
+                // A notice is not something to pick: no Command-digit beside it.
+                let isNotice = action.id == LauncherController.noticeID
+                out.append(RowModel(key: "action:" + action.id.rawValue,
+                                    title: action.needsConfirmation ? LauncherController.withEllipsis(action.title) : action.title,
+                                    subtitle: action.subtitle, hint: isNotice ? "" : hint,
+                                    icon: icons.image(for: action.icon), iconIsTemplate: icons.isTemplate(action.icon)))
             }
         }
         return out
     }
 
+    /// The kinds whose default action can ask first: system commands (Restart, Empty Trash),
+    /// Quit All Other Apps, Clear Clipboard History. Only their rows are asked, so a keystroke
+    /// builds at most one small, in-memory action list per such row on screen, and never one
+    /// that looks at the disk (an application's or a file's). An integration test holds every
+    /// other kind's default to never asking.
+    public static let kindsWhoseDefaultMayAsk: Set<ItemKind> = ["systemCommand", "runningAppsCommand", "clipboardCommand"]
+    /// Whether Return on a row asks first, for the text the rows were found with.
+    private var asksFirst: [ItemID: Bool] = [:]
+    private var asksFirstQuery = ""
+
+    /// The row's title as drawn: with an ellipsis when Return asks a question before acting
+    /// (Restart…, Empty Trash…), as the Apple menu and Finder write such commands. Only the
+    /// drawing changes: the item's and the action's titles, and so the alert's button, stay
+    /// "Restart". At most one action list per visible row and text, from memory (`asksFirst`).
+    private func shownTitle(of item: Item) -> String {
+        guard LauncherController.kindsWhoseDefaultMayAsk.contains(item.kind) else { return item.title }
+        if asksFirstQuery != itemQuery {
+            asksFirst.removeAll(keepingCapacity: true)
+            asksFirstQuery = itemQuery
+        }
+        let asks: Bool
+        if let known = asksFirst[item.id] {
+            asks = known
+        } else {
+            asks = actions.defaultAction(for: context(for: item))?.needsConfirmation ?? false
+            asksFirst[item.id] = asks
+        }
+        return asks ? LauncherController.withEllipsis(item.title) : item.title
+    }
+
+    static func withEllipsis(_ title: String) -> String {
+        title.hasSuffix("…") || title.hasSuffix("...") ? title : title + "…"
+    }
+
+    /// A keystroke gave a new result set (or the lack of one). Decides what an empty list shows
+    /// until things settle: nothing, or, while a provider is still streaming, the previous rows.
+    private func resultsChangedByTyping() {
+        cancelSettle?()
+        cancelSettle = nil
+        settled = false
+        guard results.isEmpty, showsNoResults else {
+            heldRows = nil
+            return
+        }
+        // The synchronous answer is known within the frame, and it is empty. If no stream is
+        // running that is the whole answer: the previous rows go. If one is, the answer is not
+        // known yet, and the previous rows stay as a picture until it is.
+        if pipeline.isAwaitingStreams, !lastResultRows.isEmpty {
+            heldRows = lastResultRows.map { row in
+                var held = row
+                held.hint = ""                  // Command-digit does nothing on a held row
+                return held
+            }
+        } else {
+            heldRows = nil
+        }
+        guard settleDelay > 0 else {
+            settled = true
+            heldRows = nil
+            return
+        }
+        cancelSettle = scheduleSettle(settleDelay) { [weak self] in self?.settle() }
+    }
+
+    /// The text has stood long enough: held rows go, and if nothing was found the line says so.
+    private func settle() {
+        cancelSettle = nil
+        guard !settled else { return }
+        settled = true
+        heldRows = nil
+        if state.mode == .results, results.isEmpty { redraw() }
+    }
+
+    /// Every stream of the current query has ended: the result set is complete.
+    private func streamsFinished() {
+        guard state.mode == .results, results.isEmpty else { return }
+        // Nothing came: the held rows go now; the line follows when the text has settled.
+        if heldRows != nil || settled {
+            heldRows = nil
+            redraw()
+        }
+    }
+
+    /// The line is drawn: nothing was found, the text has stood for a moment, and no provider
+    /// is still streaming. (In an action list there is nothing to wait for: at once.)
+    private var noResultsLineIsDue: Bool {
+        guard showsNoResults else { return false }
+        if state.mode == .actions { return true }
+        return settled && !pipeline.isAwaitingStreams
+    }
+
     /// Hands the visible rows to the list. Cost depends on the visible row count only.
     private func pushRows() {
         let viewport = state.active
-        if viewport.isEmpty, showsNoResults {
+        if viewport.isEmpty, state.mode == .results, !noResultsLineIsDue, let heldRows {
+            // The answer to the new text is not known yet: the previous rows stay as a picture.
+            content.setRows(heldRows, selectedSlot: nil, indicator: nil)
+        } else if viewport.isEmpty, noResultsLineIsDue {
             // Text that finds nothing says so, instead of looking like an empty field. The line is
             // drawn only: the list model stays empty, so it cannot be selected and Return, a
             // click and Command-1 do nothing on it.
@@ -208,7 +342,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
                                       icon: icons.image(for: icon), iconIsTemplate: icons.isTemplate(icon))],
                             selectedSlot: nil, indicator: nil)
         } else {
-            content.setRows(rowModels(), selectedSlot: viewport.isEmpty ? nil : viewport.slot(for: viewport.selected),
+            let models = rowModels()
+            if state.mode == .results, !models.isEmpty { lastResultRows = models }
+            content.setRows(models, selectedSlot: viewport.isEmpty ? nil : viewport.slot(for: viewport.selected),
                             indicator: viewport.indicator)
         }
         if state.mode == .results { pipeline.selectedIndex = state.results.selected }
@@ -220,7 +356,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     public static let noResultsIcon = ItemIcon.symbol(noResultsSymbol)
 
     /// Something was typed (to find an item, or to filter an action list) and nothing matches.
-    /// A keyword with nothing after it yet ("=") is not a search that failed.
+    /// A keyword with nothing after it yet ("=") is not a search that failed. This is the
+    /// state; the line itself is drawn once the text has stood for `settleDelay` and no
+    /// provider is still streaming (`isNoResultsLineShown`).
     public var showsNoResults: Bool {
         guard state.active.isEmpty else { return false }
         guard state.mode == .results else { return content.text.contains { !$0.isWhitespace } }
@@ -244,7 +382,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     }
 
     private func iconsChanged() {
-        guard !state.active.isEmpty || showsNoResults else { return }
+        guard !state.active.isEmpty || isNoResultsLineShown else { return }
         redraw()
     }
 
@@ -252,6 +390,12 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     private func lateResults(_ rows: [Candidate]) {
         results = rows
         state.results.setCount(rows.count)
+        if !rows.isEmpty {
+            // The answer is here: whatever was held from the previous text is replaced by it.
+            heldRows = nil
+            cancelSettle?()
+            cancelSettle = nil
+        }
         if state.mode == .results { redraw() }
     }
 
@@ -271,10 +415,23 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     }
 
     private func applyIndexChanges(_ providers: [ProviderID]) {
+        asksFirst.removeAll(keepingCapacity: true)
         for id in providers {
             pipeline.selectedIndex = state.results.selected
+            let hadRows = !results.isEmpty
             results = pipeline.refresh(changed: id)
             state.results.setCount(results.count)
+            if !results.isEmpty {
+                heldRows = nil                          // real rows again: nothing is held any more
+            } else if hadRows, showsNoResults, !settled, cancelSettle == nil {
+                // The last row went with an index change (its file was deleted, file search was
+                // switched off): the text now finds nothing, and says so once it has stood.
+                if settleDelay > 0 {
+                    cancelSettle = scheduleSettle(settleDelay) { [weak self] in self?.settle() }
+                } else {
+                    settled = true
+                }
+            }
             if pipeline.selectedIndex != state.results.selected { state.results.select(pipeline.selectedIndex) }
         }
     }
@@ -282,8 +439,10 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// Runs the item query again without it counting as a keystroke, and puts
     /// the selection back on `id` if that item is still among the results.
     private func requery(keeping id: ItemID?) {
+        asksFirst.removeAll(keepingCapacity: true)
         results = pipeline.setQuery(itemQuery)
         state.results.reset(count: results.count)
+        resultsChangedByTyping()
         if let id, let i = results.firstIndex(where: { $0.item.id == id }) { state.results.select(i) }
         redraw()
     }
@@ -369,7 +528,15 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         actionItem = item
         actionRow = row
         levels = []
-        push(ActionLevel(title: "Actions for \(item.title)", actions: list))
+        push(ActionLevel(title: LauncherController.actionsTitle(for: item), actions: list))
+    }
+
+    /// Kinds whose title is a sentence about the text typed, not a name: their list is headed
+    /// "Actions" alone ("Actions for Search Wikipedia for “cats”" read badly).
+    private static let unnamedKinds: Set<ItemKind> = [.webSearch, .clipboard, .calculation, .text, ItemKind("ai.prompt")]
+
+    static func actionsTitle(for item: Item) -> String {
+        unnamedKinds.contains(item.kind) ? "Actions" : "Actions for \(item.title)"
     }
 
     /// Shows one more action list on top of what is showing.
@@ -482,6 +649,11 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
 
     /// Back to the empty state, done at hide time so the next show has nothing to compute.
     public func reset() {
+        cancelSettle?()
+        cancelSettle = nil
+        settled = false
+        heldRows = nil
+        lastResultRows = []
         state.resetAll()
         actionItem = nil
         levels = []

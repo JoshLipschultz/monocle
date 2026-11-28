@@ -1,3 +1,5 @@
+import Foundation
+
 /// Plain full-table dynamic programme: a literal port of bench/reference.py,
 /// parameterised by `ScoringConfig`. Slow on purpose. It is the oracle the fast
 /// scorer in `MatchEngine` is tested against; nothing on the keystroke path uses it.
@@ -13,13 +15,29 @@ public enum ReferenceScorer {
         name.indices.map { config.bonus(index: $0, previous: $0 > 0 ? name[$0 - 1] : 0, current: name[$0]) }
     }
 
+    /// The bytes a text is matched in, written the plain way: ASCII text as it is; anything
+    /// else through `MatchEngine.searchKey` (one normal form, accents removed), with every
+    /// non-ASCII letter in its lowercase form; under a config that does not fold (`bench`),
+    /// the UTF-8 bytes whatever they are. ASCII capitals are kept: `lowered` folds them,
+    /// and `bonuses` reads them.
+    public static func matchBytes(_ text: String, config: ScoringConfig) -> [UInt8] {
+        if !config.foldsAccents || text.utf8.allSatisfy({ $0 < 0x80 }) { return Array(text.utf8) }
+        var out: [UInt8] = []
+        for scalar in MatchEngine.searchKey(text).unicodeScalars {
+            if scalar.isASCII { out.append(UInt8(scalar.value)) } else { out.append(contentsOf: Array(String(scalar).lowercased().utf8)) }
+        }
+        return out
+    }
+
     /// Best-alignment score, or nil when `query` is not a subsequence of the
     /// lowered name. Names are clamped to 255 bytes like the engine, and like the
-    /// engine a query over 64 bytes matches nothing.
+    /// engine a query over 64 bytes matches nothing. Names and queries with
+    /// non-ASCII characters are compared through `matchBytes`.
     public static func score(name: String, query: String, config: ScoringConfig) -> Int32? {
-        let raw = Array(name.utf8.prefix(MatchEngine.maxNameBytes))
-        guard query.utf8.count <= MatchEngine.maxQueryBytes else { return nil }
-        let q = lowered(Array(query.utf8))
+        let raw = Array(matchBytes(name, config: config).prefix(MatchEngine.maxNameBytes))
+        let queryBytes = matchBytes(query, config: config)
+        guard queryBytes.count <= MatchEngine.maxQueryBytes else { return nil }
+        let q = lowered(queryBytes)
         let low = lowered(raw)
         let bon = bonuses(raw, config: config)
         let n = low.count
@@ -57,7 +75,7 @@ public enum ReferenceScorer {
         var out: [(Hit, Int, UInt16)] = []
         for (id, name) in names.enumerated() {
             guard let name, let s = score(name: name, query: query, config: config) else { continue }
-            out.append((Hit(id: id, score: s), min(name.utf8.count, MatchEngine.maxNameBytes),
+            out.append((Hit(id: id, score: s), min(matchBytes(name, config: config).count, MatchEngine.maxNameBytes),
                         priorities.isEmpty ? 0 : priorities[id]))
         }
         out.sort { a, b in

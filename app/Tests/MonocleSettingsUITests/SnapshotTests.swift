@@ -34,7 +34,7 @@ final class SnapshotTests: XCTestCase {
         let (storage, store) = makeStore(change)
         storages.append(storage)
         let chooser = FakeChooser()
-        let vc = IndexPaneViewController(services: .init(store: store, indexStatus: { source }, chooser: chooser,
+        let vc = IndexPaneViewController(services: .init(store: store, indexStatus: { source }, chooser: chooser, openURL: { _ in },
                                                          clock: FixedClock(date: fixedNow), home: fixtureHome,
                                                          locale: Locale(identifier: "en_US")))
         return (vc, store, chooser)
@@ -124,14 +124,58 @@ final class SnapshotTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(row.detail.frame.width, need, "status cut off: \(row.row.detail)")
             XCTAssertLessThanOrEqual(row.title.frame.maxX, row.detail.frame.minX, "path runs into the status")
         }
+        // Badges: whole, inside the row, right of everything else.
+        let badges = vc.folderList.rowViews.compactMap(\.badgeView)
+        XCTAssertEqual(badges.map(\.badge.text), ["Scanning", "No Access"])
+        for row in vc.folderList.rowViews {
+            guard let badge = row.badgeView else { continue }
+            XCTAssertGreaterThanOrEqual(badge.frame.width, badge.label.intrinsicContentSize.width, "badge cut off")
+            XCTAssertTrue(row.bounds.contains(badge.frame))
+            XCTAssertLessThanOrEqual(row.title.frame.maxX, badge.frame.minX, "path runs into the badge")
+            if !row.row.detail.isEmpty { XCTAssertLessThanOrEqual(row.detail.frame.maxX, badge.frame.minX) }
+        }
+        XCTAssertFalse(vc.privacyButton.isHiddenOrHasHiddenAncestor)
+        XCTAssertFalse(vc.permissionLabel.isHiddenOrHasHiddenAncestor)
         XCTAssertTrue(vc.rescanButton.isEnabled)
         XCTAssertTrue(vc.addRemove.isEnabled(forSegment: 1))
         XCTAssertNotNil(source.onChange)
         XCTAssertEqual(vc.folderList.rows.map(\.detail), ["412 items · scanned 5 minutes ago", "48,211 items · scanned 2 hours ago",
-                                                          "1 item · Scanning…", "No access", "Waiting to be scanned"])
+                                                          "1 item", "", "Waiting to be scanned"])
         try writeSnapshot(try render(vc, dark: true).image, "settings-index-dark.png")
         vc.deactivate()
         XCTAssertNil(source.onChange, "the index's one listener slot is given back")
+    }
+
+    /// File search switched off (a fresh installation), and a folder with something wrong with it.
+    func testIndexSwitchedOffAndWithAProblem() throws {
+        let off = FakeIndex([], enabled: false)
+        let (vc, _, _) = index(source: off)
+        _ = vc.view
+        vc.activate()
+        try writeSnapshot(try render(vc).image, "settings-index-off.png")
+        assertNothingClipped(vc.view)
+        assertLabelColumn(vc.formLabels, in: vc.view)
+        XCTAssertEqual(vc.enableCheckbox.state, .off)
+        XCTAssertFalse(vc.rescanButton.isEnabled)
+        vc.deactivate()
+
+        let folders = ["~/Documents", "~/Gone", "/Volumes/Fixture"]
+        let source = FakeIndex([
+            IndexFolderStatus(path: folders[0], entryCount: 9_302, lastScan: fixedNow.addingTimeInterval(-60)),
+            IndexFolderStatus(path: folders[1], entryCount: 0, problem: "Folder not found"),
+            IndexFolderStatus(path: folders[2], entryCount: 118, problem: "Scan incomplete"),
+        ])
+        let (troubled, _, _) = index(source: source) { $0.indexedFolders = folders }
+        _ = troubled.view
+        troubled.activate()
+        try writeSnapshot(try render(troubled).image, "settings-index-problem.png")
+        assertNothingClipped(troubled.view)
+        XCTAssertEqual(troubled.folderList.rowViews.compactMap(\.badgeView).map(\.badge.text), ["Not Found", "Incomplete"])
+        for row in troubled.folderList.rowViews where !row.row.detail.isEmpty {
+            let need = (row.row.detail as NSString).size(withAttributes: [.font: row.detail.font as Any]).width
+            XCTAssertGreaterThanOrEqual(row.detail.frame.width, need, "status cut off: \(row.row.detail)")
+        }
+        troubled.deactivate()
     }
 
     func testIndexWithoutAnIndex() throws {
@@ -186,8 +230,12 @@ final class SnapshotTests: XCTestCase {
             MenuCommand(title: "Update Rates Now") {},
             MenuCommand(title: "Clipboard History", isChecked: { clip }) { clip.toggle() },
         ])
-        XCTAssertEqual(all.map(\.title), ["Sample Commands", "Calculator", "Menu Bar"], "a page with nothing on it is left out")
+        // A page with nothing on it is left out, and the status menu's switches get no page of
+        // their own (each is on its module's page). Pages no order knows are listed by title.
+        XCTAssertEqual(all.map(\.title), ["Calculator", "Sample Commands"])
         let vc = CommandsPaneViewController(panes: all)
+        _ = vc.view
+        vc.sidebar.select("A")
         let r = try render(vc)
         try writeSnapshot(r.image, "settings-commands.png")
         assertNothingClipped(vc.view)
@@ -204,22 +252,55 @@ final class SnapshotTests: XCTestCase {
         let popup = try XCTUnwrap(fields.controls["engine"] as? NSPopUpButton)
         XCTAssertEqual(popup.titleOfSelectedItem, "Second")
 
-        // The menu switches page runs the command only when the state differs.
-        vc.sidebar.select(CommandsModel.menuPaneID)
-        XCTAssertEqual(vc.selectedPaneID, CommandsModel.menuPaneID)
-        let menuFields = try XCTUnwrap(vc.fieldsView)
-        XCTAssertEqual(menuFields.currentFields.map(\.label), ["Clipboard History"])
-        menuFields.currentFields[0].set(true)
-        XCTAssertTrue(clip)
-        menuFields.currentFields[0].set(false)
-        XCTAssertFalse(clip)
-        try writeSnapshot(try render(vc).image, "settings-commands-menu.png")
-        assertNothingClipped(vc.view)
+        _ = clip
 
         // Clicking the empty part of the list keeps the page.
         vc.sidebar.select(nil)
-        XCTAssertEqual(vc.selectedPaneID, CommandsModel.menuPaneID)
-        XCTAssertEqual(vc.sidebar.selectedID, CommandsModel.menuPaneID)
+        XCTAssertEqual(vc.selectedPaneID, "A")
+        XCTAssertEqual(vc.sidebar.selectedID, "A")
+    }
+
+    func welcome(_ change: (inout Settings) -> Void = { _ in }) -> WelcomeViewController {
+        let themes = ThemeStore(shippedDirectory: shippedThemes, userDirectory: nil)
+        let (general, store) = general(catalog: themes, welcome: true, change: change)
+        return WelcomeViewController(general: general,
+                                     files: FileSearchStepViewController(services: .init(store: store, index: { nil }, home: fixtureHome)))
+    }
+
+    func testWelcomeSteps() throws {
+        let vc = welcome()
+        _ = vc.view
+        var r = try render(vc)
+        try writeSnapshot(r.image, "settings-welcome-shortcut.png")
+        assertNothingClipped(vc.view)
+        assertLabelColumn(vc.general.formLabels, in: vc.view)
+
+        vc.next()
+        r = try render(vc)
+        try writeSnapshot(r.image, "settings-welcome-files.png")
+        assertNothingClipped(vc.view)
+        assertLabelColumn(vc.files.formLabels, in: vc.view)
+        // The buttons sit in the bar under the step, Done at the right margin.
+        let done = vc.nextButton.convert(vc.nextButton.bounds, to: vc.view)
+        let back = vc.backButton.convert(vc.backButton.bounds, to: vc.view)
+        XCTAssertEqual(done.maxX, PaneMetrics.width - PaneMetrics.margin, accuracy: 0.5)
+        XCTAssertLessThan(back.maxX, done.minX)
+        XCTAssertGreaterThanOrEqual(done.minY, vc.files.view.frame.maxY)
+        try writeSnapshot(try render(vc, dark: true).image, "settings-welcome-files-dark.png")
+
+        vc.files.enableCheckbox.performClick(nil)
+        r = try render(vc)
+        try writeSnapshot(r.image, "settings-welcome-files-off.png")
+        assertNothingClipped(vc.view)
+        vc.deactivate()
+    }
+
+    func testAboutWithFiles() throws {
+        let vc = AboutPaneViewController(version: "0.1.0", icon: nil, findsFiles: true)
+        let r = try render(vc)
+        try writeSnapshot(r.image, "settings-about-files.png")
+        assertNothingClipped(vc.view)
+        XCTAssertEqual(vc.taglineLabel.stringValue, "A fast keyboard launcher for apps, files, commands and quick answers.")
     }
 
     func testAbout() throws {

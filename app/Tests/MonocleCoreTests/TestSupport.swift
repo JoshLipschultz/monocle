@@ -53,9 +53,24 @@ enum Synthetic {
                           "é", "zzzz", "SA", "Ps", "calendarmail", "a1", "1a"]
 }
 
+/// The folders `makeTempDir` made, deleted when the test process ends: the tests that use them
+/// do not clean up one by one, and nothing may be left behind in the temporary directory.
+private final class TemporaryFolders: @unchecked Sendable {
+    static let shared = TemporaryFolders()
+    private let lock = NSLock()
+    private var urls: [URL] = []
+    private init() { atexit { TemporaryFolders.shared.removeAll() } }
+    func add(_ url: URL) { lock.lock(); urls.append(url); lock.unlock() }
+    func removeAll() {
+        lock.lock(); let all = urls; urls = []; lock.unlock()
+        for url in all { try? FileManager.default.removeItem(at: url) }
+    }
+}
+
 func makeTempDir(_ label: String = "monocle-tests") -> URL {
     let url = FileManager.default.temporaryDirectory
         .appendingPathComponent("\(label)-\(UUID().uuidString)", isDirectory: true)
     try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    TemporaryFolders.shared.add(url)
     return url
 }

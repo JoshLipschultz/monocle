@@ -40,7 +40,11 @@ public struct Calculator: Sendable {
     ///
     /// Incomplete input gives the value of the part that is complete, with
     /// `isPartial` set ("2+3*" is 5); when nothing is complete ("(", "sqrt(")
-    /// the result is nil.
+    /// the result is nil. Two inputs on their way to something else have no
+    /// answer of their own: a number followed by a bare "e" at the very end
+    /// ("1e", "2e", "1e-" while "1e-3" is being typed; the number is left out,
+    /// so "1e" is nil and "2+3*1e" is 5), and a percentage followed by "of" or
+    /// "off" with nothing after it ("50% off", on its way to "50% off 80").
     ///
     /// Cost: `looksLikeMath` runs first, so a non-maths query returns in
     /// about 40 ns. A real expression costs a handful of small allocations
@@ -48,11 +52,12 @@ public struct Calculator: Sendable {
     /// release build; `BenchmarkTests` prints the figures.
     public func evaluate(_ query: String) -> CalcResult? {
         guard Detector.looksLikeMath(query) else { return nil }
-        guard let (tokens, forced) = Lexer.tokenize(query, format: format), !tokens.isEmpty else { return nil }
+        guard let (tokens, forced, truncated) = Lexer.tokenize(query, format: format), !tokens.isEmpty else { return nil }
         var parser = Parser(tokens: tokens, evaluator: Evaluator(rates: rates))
         guard let value = parser.parseTop() else { return nil }
         // A constant counts as an answer only when it was asked for ("=pi").
         let trivial = parser.ops == 0 && !(forced && parser.usedConstant)
-        return Formatter.result(value, partial: parser.partial, trivial: trivial, format: format)
+        // A number the input ended inside of ("(2+3)*1e") was left out: what is shown is partial.
+        return Formatter.result(value, partial: parser.partial || truncated, trivial: trivial, format: format)
     }
 }

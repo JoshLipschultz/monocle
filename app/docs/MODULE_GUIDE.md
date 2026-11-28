@@ -1,11 +1,10 @@
-# Filling in a stub module
+# Writing a feature module
 
-Each feature module starts as a stub: one file with an entry point that
-registers nothing, and one test. This is how to turn it into the real thing
-without touching anyone else's code. (Still stubs: `MonocleFiles`,
-`MonocleLearning`, `MonocleWebSearch`, `MonocleClipboard`. The others are
-filled in; ARCHITECTURE section 14 says what each registers and how they rank
-against each other, which is what a new module has to fit in with.) Read `ARCHITECTURE.md` first (sections 2
+Each feature module started as a stub: one file with an entry point that
+registered nothing, and one test. This is how one is turned into the real thing
+without touching anyone else's code, and what a new module has to fit in with.
+(None is a stub any more; ARCHITECTURE section 14 says what each registers and
+how they rank against each other.) Read `ARCHITECTURE.md` first (sections 2
 to 8 are the interfaces you write against; section 10 is the rules; section 12
 lists what v1 deliberately leaves out). The doc comment at the top of your
 `Sources/<YourTarget>/<Name>Module.swift` says what your module is expected to
@@ -92,7 +91,10 @@ Swift, or read it from `registrar.storage` at run time.
    - a service for other modules: `registrar.provide(SomeProtocol.self, object)`;
    - a page of the settings window: `registrar.add(settingsPane:)` (call
      `registrar.settingsPaneDidChange(id)` when what it shows changes by
-     itself); an on/off switch in the status menu:
+     itself). An application is chosen with `.application` or
+     `.applicationList`, never typed as a path or a bundle identifier; a button
+     that deletes or resets something sets `confirmation`, and the window asks
+     before your `set` runs. An on/off switch in the status menu:
      `MenuCommand(title:isChecked:run:)`;
    - the settings window itself: `registrar.setSettingsPresenter(...)`.
 3. In `register(in:)`, construct them from what the registrar gives you
@@ -140,17 +142,32 @@ same way. `Tests/MonocleIntegrationTests` checks these across modules.
 - **One question for one act.** If another module asks about the same thing
   (Force Quit from an application row and from a running-app row), use the
   same message, detail and button; the system's own wording where it has one.
+  The same holds between the launcher and a settings page (Clear Clipboard
+  History asks one question from both).
+- **`losesData` only for what cannot be got back** (unsaved changes, the Trash's
+  contents, a history): it makes the question a critical alert. Not for what
+  can be undone or is merely ended (Move to Trash, Quit, Restart).
+- **Anything that reads the user's own things is off until switched on**, and
+  while it is off the object that could read does not exist (the file index,
+  the pasteboard watcher: made by a factory when the switch goes on). The
+  switch says what happens when it is turned on (macOS may ask for access).
 - **Settings pages.** A label is not repeated inside its value ("Rates: Nov 27,
   2026 (1 day old)", not "Rates: Rates from …"); a button's row has the
   button's title as its label, which leaves the label column empty; help lines
   end alike. Do not ship a switch for something that may not work. A page
   whose `fields()` is empty is left out of the window: return none while your
   settings do not apply.
-- **Never an exclusive keyword that begins a title.** Before making a word
-  keyword exclusive, check that no pane, command or other row starts with it
-  and a space (`testNoTitleStartsWithAnExclusiveKeyword`); if one does, make
-  the keyword non-exclusive and pin your rows (`PinLevel.answer`), as
-  MonocleRunningApps does for `switch`.
+- **No exclusive word keywords.** A word followed by a space also begins file
+  names and phrases ("Running Log", "quit smoking"), and an exclusive keyword
+  silences everyone else, the web search included. Make a word keyword
+  non-exclusive and pin your rows (`PinLevel.answer`), as MonocleRunningApps
+  does for `running`, `quit` and `switch` and MonocleEmoji for `emoji`; leave
+  room under them (MonocleEmoji lists 40, not 50). Exclusive keywords are for
+  signs (`=`, `:`, `~/`).
+- **A row whose Return asks first** is drawn with "…" by the launcher. If your
+  kind's default action can ask, add the kind to
+  `LauncherController.kindsWhoseDefaultMayAsk` (an integration test fails
+  otherwise).
 
 ## Build and test only your target
 
@@ -265,16 +282,19 @@ Rules:
 - [ ] An action that removes, ends or loses something is marked
       `isDestructive`; one that asks first (`needsConfirmation`) says what
       will be lost (`confirmationDetail`) and names its button
-      (`confirmationButton`).
+      (`confirmationButton`); one whose loss is for good says `losesData`.
+- [ ] A settings button that deletes or resets has a `confirmation`.
 - [ ] Titles, subtitles, copy actions and questions follow "Wording" above;
       nothing acts unasked on a row that was found by a name it does not show.
 - [ ] State that depends on the moment (running apps, mounted disks) is
       refreshed from `launcherDidShow()`, in the background, never from a
       keystroke.
 - [ ] Your module is in `Tests/MonocleIntegrationTests/Harness.swift` (over
-      fakes), and `swift test --filter MonocleIntegrationTests` passes: no
-      keyword clash, applications still first for a name prefix, your rows
-      silent when they should be.
+      fakes, through your internal registration; fakes for a kit whose type
+      names clash with MonocleCore's go in `HarnessFakes.swift`), and
+      `swift test --filter MonocleIntegrationTests` passes: no keyword clash,
+      applications still first for a name prefix, your rows silent when they
+      should be.
 - [ ] Index changes are reported with one `host.indexDidChange(id)` per batch;
       keyword changes with `host.keywordsDidChange(id)`.
 - [ ] Tests pass on their own (`xcrun xctest ...`) and with the full `swift test`.

@@ -63,6 +63,11 @@ final class ActionIntegrationTests: XCTestCase {
             XCTAssertNotNil(a.confirmationMessage, "\(what): \(a.id) asks without a question of its own", file: file, line: line)
             XCTAssertNotNil(a.confirmationButton, "\(what): \(a.id) asks without naming its button", file: file, line: line)
         }
+        for a in actions where a.losesData {
+            XCTAssertTrue(a.needsConfirmation && a.isDestructive, "\(what): \(a.id) loses data without asking, or is not marked destructive",
+                          file: file, line: line)
+            XCTAssertFalse((a.confirmationDetail ?? "").isEmpty, "\(what): \(a.id) does not say what is lost", file: file, line: line)
+        }
     }
 
     func testAnApplicationRowHasOneOpenAndTheExtrasOfMonocleActions() throws {
@@ -88,8 +93,8 @@ final class ActionIntegrationTests: XCTestCase {
         XCTAssertEqual(h.actionHost.effects, [.open(url), .hide(url), .forceQuit(url)])
     }
 
-    /// File rows do not exist yet (MonocleFiles is a stub), but their actions are registered:
-    /// when rows of kind `.file` arrive, this is the list they get.
+    /// The list a file row gets: MonocleActions' (it owns the kind), then MonocleAI's hand-off,
+    /// then Forget when there is something to forget, with Move to Trash last of all.
     func testAFileGetsOpenTheHandOffAndTrashLast() throws {
         let file = try makeFile()
         let url = file.payload.fileURL!
@@ -139,7 +144,8 @@ final class ActionIntegrationTests: XCTestCase {
     /// Whatever a typical query puts on row 0, Return has exactly one meaning for it.
     func testTheTopRowOfEveryTypicalQueryHasAWellFormedActionList() {
         for text in ["saf", "2+2", "100 usd in eur", "bluetooth", "lock screen", ":smile", ":command", "ask why is the sky blue?",
-                     "quit", "quit ", "running s", "hide others", "restart", "empty trash", "new gem", "sleep", "eject"] {
+                     "quit", "quit ", "running s", "hide others", "restart", "empty trash", "new gem", "sleep", "eject",
+                     "budget", "garden", "~/Projects/", "w cats", "w ", "example.com", "zzzzqq", "clip ", "clip", "clear clip", "école"] {
             guard let top = h.top(text) else { XCTFail("nothing for \"\(text)\""); continue }
             assertWellFormed(h.actions(for: top, query: text), "\"\(text)\" → \(top.title)")
         }
@@ -150,7 +156,8 @@ final class ActionIntegrationTests: XCTestCase {
 
     /// Every row a typical query shows, not only the first, can be acted on.
     func testEveryRowOfAMixedListHasActions() {
-        for text in ["s", "lock", "blue", "dis", "ch", "no", "hide", "sound"] {
+        for text in ["s", "lock", "blue", "dis", "ch", "no", "hide", "sound", "b", "bud", "plan", "~/Documents/", "w cats", "g", "a",
+                     "example.com", "clip ", "clip", "why is the sky blue?"] {
             for row in h.rows(text) {
                 assertWellFormed(h.actions(for: row.item, query: text), "\"\(text)\" → \(row.item.title) <\(row.item.kind)>")
             }
@@ -173,10 +180,37 @@ final class ActionIntegrationTests: XCTestCase {
         XCTAssertEqual(fromAppRow.confirmationDetail, fromRunningRow.confirmationDetail)
         XCTAssertEqual(fromAppRow.confirmationButton, fromRunningRow.confirmationButton)
         XCTAssertEqual(fromAppRow.subtitle, fromRunningRow.subtitle)
+        XCTAssertTrue(fromAppRow.losesData && fromRunningRow.losesData, "unsaved changes are gone: the critical alert, from both rows")
         // Quit and Hide say the same thing from both rows too.
         for title in ["Quit", "Hide"] {
             XCTAssertEqual(h.actions(for: app).first { $0.title == title }?.subtitle,
                            h.actions(for: running, query: "running sl").first { $0.title == title }?.subtitle, title)
+        }
+    }
+
+    /// The critical alert is for what cannot be got back, and only for that: of every action the
+    /// launcher can list, exactly Force Quit, Empty Trash and Clear Clipboard History say so.
+    /// Restart, Shut Down, Log Out, Quit All Other Apps, Eject All Disks and Move to Trash ask in
+    /// the ordinary style, as the system's own dialogs do.
+    func testOnlyActsThatLoseDataForGoodGetTheCriticalAlert() throws {
+        var critical = Set<String>(), ordinary = Set<String>()
+        func note(_ item: Item, _ query: String = "") {
+            for action in h.actions(for: item, query: query) where action.needsConfirmation {
+                if action.losesData { critical.insert(action.title) } else { ordinary.insert(action.title) }
+            }
+        }
+        let app = try makeApp("Slack")
+        h.actionHost.runningApplications = [try XCTUnwrap(app.payload.fileURL)]
+        note(app)
+        note(try makeFile())
+        note(try makeFolder())
+        for text in ["running ", "quit ", "quit", "restart", "shut down", "log out", "empty trash", "eject", "relaunch", "hidden files",
+                     "clear clipboard", "clip ", "s", "budget", "w cats"] {
+            for row in h.rows(text) { note(row.item, text) }
+        }
+        XCTAssertEqual(critical, ["Force Quit", "Empty Trash", "Clear Clipboard History"])
+        for title in ["Restart", "Shut Down", "Log Out", "Quit All Other Apps", "Move to Trash", "Eject All Disks"] {
+            XCTAssertTrue(ordinary.contains(title), "\(title) asks in the ordinary style; asked: \(ordinary.sorted())")
         }
     }
 
@@ -213,7 +247,12 @@ final class ActionIntegrationTests: XCTestCase {
         collect(try XCTUnwrap(h.top(":rocket")), ":rocket")
         collect(try XCTUnwrap(h.top("bluetooth")), "bluetooth")
         collect(try XCTUnwrap(h.top("ask why is the sky blue?")), "ask why is the sky blue?")
-        XCTAssertGreaterThanOrEqual(copies.count, 11)
+        collect(try XCTUnwrap(h.top("w cats")), "w cats")
+        collect(try XCTUnwrap(h.top("example.com")), "example.com")
+        collect(try XCTUnwrap(h.top("clip meet")), "clip meet")
+        collect(try XCTUnwrap(h.top("budget")), "budget")
+        collect(try XCTUnwrap(h.top("garden")), "garden")
+        XCTAssertGreaterThanOrEqual(copies.count, 20)
         XCTAssertFalse(copies.contains { $0.1.title == "Copy to Clipboard" }, "every copy action names its object")
         for (row, action, item, query) in copies {
             let before = h.actionHost.effects.count

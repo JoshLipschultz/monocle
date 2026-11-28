@@ -157,6 +157,9 @@ struct Parser {
             } else {
                 let rhsStart = pos
                 guard let rhs = parseUnary() else {
+                    // "50% off", "20% of": a share of something that is not typed yet. The
+                    // percentage alone (0.5) is not the answer on its way, so there is none.
+                    if op == .of || op == .off { return nil }
                     if endPartial() { break }
                     return nil
                 }

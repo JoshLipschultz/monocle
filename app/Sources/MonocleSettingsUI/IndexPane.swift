@@ -88,23 +88,55 @@ enum IndexPaneModel {
         return "on " + f.string(from: date)
     }
 
-    static let deniedToolTip = "macOS did not let Monocle read this folder. Allow it under System Settings > Privacy & Security > Files and Folders, then click Rescan Now."
+    static let deniedToolTip = "macOS did not let Monocle read this folder. Allow it under System Settings > Privacy & Security > Files & Folders, then click Rescan Now."
+
+    /// The Files & Folders list of Privacy & Security, as SettingsPanesKit's catalogue spells it
+    /// (pane `com.apple.settings.PrivacySecurity.extension`, anchor `Privacy_FilesAndFolders`).
+    /// Only ever handed to the presenter's URL hook.
+    static let filesAndFoldersURL = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders")!
+    static let openPrivacyTitle = "Open Files & Folders Settings…"
+
+    /// Always shown under the list: why a prompt appears, and where to change the answer.
+    static let permissionNote = "macOS asks before Monocle may read some folders, such as Desktop, Documents and Downloads: once for each folder, the first time it is scanned. If you chose Don’t Allow, turn the folder on for Monocle in System Settings > Privacy & Security > Files & Folders, then click Rescan Now."
+
+    /// The switch at the top of the tab, and of the first-run step.
+    static let enableTitle = "Find files and folders by name"
+    static let offMessage = "File search is off. Monocle reads none of these folders, and macOS has not been asked for access to them."
+
+    /// The badge for a folder's problem, in the style of the other badges ("Scanning", "No Access").
+    static func badgeText(forProblem problem: String) -> String {
+        switch problem {
+        case "Folder not found": return "Not Found"
+        case "Scan incomplete", "Not scanned to the end": return "Incomplete"
+        case "Could not be read": return "Unreadable"
+        case "Listed twice": return "Duplicate"
+        case "Not a full path": return "Not a Full Path"
+        default: return "Problem"
+        }
+    }
 
     /// One list row per folder in the settings, joined with the index status by the path string.
-    static func rows(folders: [String], status: [IndexFolderStatus]?, now: Date, locale: Locale) -> [ListRow] {
+    /// While file search is off the folders are listed as they are: nothing is known about them.
+    static func rows(folders: [String], status: [IndexFolderStatus]?, enabled: Bool = true, now: Date, locale: Locale) -> [ListRow] {
         folders.map { path in
             var row = ListRow(id: path, symbol: "folder", title: path)
-            guard let status else { return row }
+            guard let status, enabled else { return row }
             guard let s = status.first(where: { $0.path == path }) else {
                 row.detail = "Waiting to be scanned"
                 return row
             }
             if s.accessDenied {
-                row.detail = "No access"
-                row.isWarning = true
+                row.badge = ListBadge(text: "No Access", style: .warning)
                 row.toolTip = deniedToolTip
+            } else if let problem = s.problem {
+                // The folder is missing, listed twice, or could not be read to the end: the badge
+                // says which in a word or two, the tooltip in a sentence; the detail keeps the count.
+                row.detail = s.entryCount > 0 ? count(s.entryCount, locale: locale) : ""
+                row.badge = ListBadge(text: badgeText(forProblem: problem), style: .warning)
+                row.toolTip = problem
             } else if s.isScanning {
-                row.detail = s.entryCount > 0 ? "\(count(s.entryCount, locale: locale)) · Scanning…" : "Scanning…"
+                row.detail = s.entryCount > 0 ? count(s.entryCount, locale: locale) : ""
+                row.badge = ListBadge(text: "Scanning", style: .progress)
             } else if let last = s.lastScan {
                 row.detail = "\(count(s.entryCount, locale: locale)) · scanned \(ago(last, now: now, locale: locale))"
             } else {
@@ -114,24 +146,62 @@ enum IndexPaneModel {
         }
     }
 
-    static let noIndexMessage = "File search is not part of this version of Monocle yet. Folders and rules set here are saved for when it is."
+    /// The tab is only offered when a module publishes an index; this is for one that went away.
+    static let noIndexMessage = "File search is not running. Folders and rules set here are still saved."
 
     /// The line under the list.
-    static func summary(folders: [String], status: [IndexFolderStatus]?, locale: Locale) -> String {
+    static func summary(folders: [String], status: [IndexFolderStatus]?, enabled: Bool = true, locale: Locale) -> String {
         guard let status else { return noIndexMessage }
+        guard enabled else { return offMessage }
         let known = status.filter { folders.contains($0.path) }
         let denied = known.filter(\.accessDenied).count
         let total = known.filter { !$0.accessDenied }.reduce(0) { $0 + $1.entryCount }
         var parts: [String] = []
         if folders.isEmpty {
-            parts.append("No folders are indexed. Applications are always found.")
+            parts.append("No folders are listed, so no files are found. Applications are always found.")
         } else {
             parts.append("\(count(total, locale: locale)) in \(folders.count) folder\(folders.count == 1 ? "" : "s").")
         }
         if denied > 0 {
-            parts.append("macOS denied access to \(denied) folder\(denied == 1 ? "" : "s"): allow Monocle under System Settings > Privacy & Security > Files and Folders, then click Rescan Now.")
+            parts.append("macOS has not allowed access to \(denied) folder\(denied == 1 ? "" : "s").")
         }
         return parts.joined(separator: " ")
+    }
+
+    // MARK: The first launch
+
+    struct StandardFolder: Equatable {
+        var title: String
+        var path: String
+        /// Ticked when the user has not chosen yet (SPEC 4).
+        var isDefault: Bool
+    }
+
+    /// The folders offered on the first launch, in the order they are written to the settings.
+    static let standardFolders = [
+        StandardFolder(title: "Desktop", path: "~/Desktop", isDefault: true),
+        StandardFolder(title: "Documents", path: "~/Documents", isDefault: true),
+        StandardFolder(title: "Downloads", path: "~/Downloads", isDefault: true),
+        StandardFolder(title: "Pictures", path: "~/Pictures", isDefault: false),
+        StandardFolder(title: "Movies", path: "~/Movies", isDefault: false),
+    ]
+
+    /// Which standard folders start ticked: the ones already in the settings, or the defaults
+    /// when the settings name none of them.
+    static func initialTicks(folders: [String], home: String) -> [Bool] {
+        let have = Set(folders.map { expand($0, home: home) })
+        let ticks = standardFolders.map { have.contains(expand($0.path, home: home)) }
+        return ticks.contains(true) ? ticks : standardFolders.map(\.isDefault)
+    }
+
+    /// The folders Done writes when file search is turned on: the ticked standard folders, then
+    /// any other folder that was already listed (a hand-edited settings file keeps its own).
+    /// With file search left off the list is not touched: the switch is what says "off".
+    static func chosenFolders(enabled: Bool, ticks: [Bool], existing: [String], home: String) -> [String] {
+        guard enabled else { return existing }
+        let standard = Set(standardFolders.map { expand($0.path, home: home) })
+        let ticked = zip(standardFolders, ticks).filter(\.1).map(\.0.path)
+        return ticked + existing.filter { !standard.contains(expand($0, home: home)) }
     }
 }
 
@@ -140,11 +210,16 @@ enum IndexPaneModel {
 /// (the folders and rules are settings; only counts and Rescan need the index).
 @MainActor
 final class IndexPaneViewController: NSViewController {
+    /// The tab's name: what it is about (which folders are searched), not how (an index).
+    static let tabTitle = "File Search"
+
     struct Services {
         var store: SettingsStore
         /// Looked up each time the tab is shown: the index may register after this module.
         var indexStatus: () -> (any IndexStatusSource)?
         var chooser: any FolderChooser
+        /// The presenter's hook for opening System Settings. Nothing here opens a URL itself.
+        var openURL: (URL) -> Void
         var clock: any MonocleClock
         var home: String
         var locale: Locale
@@ -157,10 +232,13 @@ final class IndexPaneViewController: NSViewController {
 
     static let listSize = NSSize(width: PaneMetrics.controlColumn, height: 132)
 
+    let enableCheckbox = NSButton(checkboxWithTitle: IndexPaneModel.enableTitle, target: nil, action: nil)
     let folderList = SimpleListView()
     let addRemove = NSSegmentedControl(images: [], trackingMode: .momentary, target: nil, action: nil)
     let rescanButton = NSButton(title: "Rescan Now", target: nil, action: nil)
     let summaryLabel = Form.note("", width: PaneMetrics.controlColumn)
+    let permissionLabel = Form.note(IndexPaneModel.permissionNote, width: PaneMetrics.controlColumn)
+    let privacyButton = NSButton(title: IndexPaneModel.openPrivacyTitle, target: nil, action: nil)
     let suggestionRow = NSStackView()
     private(set) var suggestionButtons: [NSButton] = []
     let hiddenCheckbox = NSButton(checkboxWithTitle: "Hidden files and folders", target: nil, action: nil)
@@ -171,7 +249,7 @@ final class IndexPaneViewController: NSViewController {
     init(services: Services) {
         self.services = services
         super.init(nibName: nil, bundle: nil)
-        title = "Index"
+        title = IndexPaneViewController.tabTitle
     }
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -181,6 +259,10 @@ final class IndexPaneViewController: NSViewController {
     override func loadView() {
         let root = makePaneRoot(height: 520)
         let width = PaneMetrics.controlColumn
+
+        // The master switch: nothing below is read while it is off.
+        form.onAction(enableCheckbox) { [weak self] c in self?.setFileSearch((c as? NSButton)?.state == .on) }
+        form.row("File search", enableCheckbox)
 
         // Folders
         folderList.translatesAutoresizingMaskIntoConstraints = false
@@ -238,6 +320,16 @@ final class IndexPaneViewController: NSViewController {
 
         form.noteRow(summaryLabel)
         form.grid.row(at: form.grid.numberOfRows - 2).bottomPadding = 0
+
+        // Permission: said whether or not a folder was refused, since the prompt comes from macOS unannounced.
+        form.noteRow(permissionLabel)
+        form.grid.row(at: form.grid.numberOfRows - 2).bottomPadding = 0
+        privacyButton.controlSize = .small
+        privacyButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        form.onAction(privacyButton) { [weak self] _ in self?.openPrivacySettings() }
+        let privacyRow = form.grid.addRow(with: [NSGridCell.emptyContentView, privacyButton])
+        privacyRow.rowAlignment = .none
+        form.grid.row(at: form.grid.numberOfRows - 2).bottomPadding = -2
         form.separator()
 
         // Exclusions
@@ -277,8 +369,8 @@ final class IndexPaneViewController: NSViewController {
         }
         form.row("Folders named", folderNamesField, top: true)
         form.note("Folders with these names are skipped wherever they are. Separate names with commas.")
-        form.row("Matching", patternsField)
-        form.note("Patterns such as *.log or Archive/**/old-*, separated by commas. A pattern with a slash is matched against the path inside the indexed folder.")
+        form.row("Names matching", patternsField)
+        form.note("Files and folders whose names match are skipped, for example *.log. Separate patterns with commas; a pattern with a slash is matched against the path inside the folder.")
 
         form.install(in: root)
         view = root
@@ -319,10 +411,14 @@ final class IndexPaneViewController: NSViewController {
         guard isViewLoaded else { return }
         let settings = services.store.settings
         let status = source?.indexFolders
-        folderList.setRows(IndexPaneModel.rows(folders: settings.indexedFolders, status: status,
+        let enabled = source?.isEnabled ?? false
+        enableCheckbox.state = enabled ? .on : .off
+        enableCheckbox.isEnabled = source != nil
+        folderList.setRows(IndexPaneModel.rows(folders: settings.indexedFolders, status: status, enabled: enabled,
                                                now: services.clock.now(), locale: services.locale),
                            selecting: folderList.selectedID)
-        summaryLabel.stringValue = IndexPaneModel.summary(folders: settings.indexedFolders, status: status, locale: services.locale)
+        summaryLabel.stringValue = IndexPaneModel.summary(folders: settings.indexedFolders, status: status, enabled: enabled,
+                                                          locale: services.locale)
         var anySuggestion = false
         for (i, s) in IndexPaneModel.suggestions.enumerated() {
             let present = IndexPaneModel.adding([s.path], to: settings.indexedFolders, home: services.home).count == settings.indexedFolders.count
@@ -348,10 +444,17 @@ final class IndexPaneViewController: NSViewController {
 
     private func refreshButtons() {
         addRemove.setEnabled(folderList.selectedID != nil, forSegment: 1)
-        rescanButton.isEnabled = source != nil && !services.store.settings.indexedFolders.isEmpty
+        rescanButton.isEnabled = source?.isEnabled == true && !services.store.settings.indexedFolders.isEmpty
     }
 
     // MARK: Changes
+
+    /// The switch. Turning it on is when the index first reads the folders, and so when macOS
+    /// may ask about them; the note under the list says so.
+    func setFileSearch(_ on: Bool) {
+        source?.setEnabled(on)
+        refresh()
+    }
 
     func addFolders() {
         services.chooser.chooseFolders(attachedTo: view.window) { [weak self] urls in
@@ -385,6 +488,11 @@ final class IndexPaneViewController: NSViewController {
         let rest = services.store.settings.indexedFolders
         folderList.select(rest.isEmpty ? nil : rest[min(index, rest.count - 1)], notify: false)
         refreshButtons()
+    }
+
+    /// Asks the presenter to show Privacy & Security > Files & Folders.
+    func openPrivacySettings() {
+        services.openURL(IndexPaneModel.filesAndFoldersURL)
     }
 
     func rescan() {

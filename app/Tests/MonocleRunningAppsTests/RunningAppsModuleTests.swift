@@ -118,11 +118,12 @@ final class RunningAppsModuleTests: XCTestCase {
         XCTAssertEqual(control.calls, [])
     }
 
-    func testKeywordsNeedASpaceAndOnlySwitchLetsOthersAnswer() {
+    func testKeywordsNeedASpaceAndLetOthersAnswer() {
         XCTAssertEqual(provider.keywords.map(\.prefix), ["running", "quit", "switch"])
         XCTAssertTrue(provider.keywords.allSatisfy { $0.requiresSpace && !$0.title.isEmpty })
-        // "switch" is not exclusive: a System Settings page is called Switch Control.
-        XCTAssertEqual(provider.keywords.map(\.exclusive), [true, true, false])
+        // None is exclusive: a System Settings page is called Switch Control, a file may be
+        // called "Running Log", and "quit smoking" is a web search. The rows are pinned instead.
+        XCTAssertEqual(provider.keywords.map(\.exclusive), [false, false, false])
     }
 
     /// Under "switch" the others still answer the text as typed; the running apps stay on top.
@@ -138,8 +139,9 @@ final class RunningAppsModuleTests: XCTestCase {
         XCTAssertEqual(pipeline.setQuery("switch hm").map(\.item.title), ["Harbor Mail", "Switch Hub Manager"],
                        "a running app found by two scattered letters is still above a title that starts with the whole text")
         XCTAssertEqual(pipeline.setQuery("switch con").map(\.item.title), ["Switch Control"])
-        // "quit" and "running" stay exclusive.
+        // "quit" and "running" behave alike: their rows are pinned, the others still answer.
         XCTAssertEqual(pipeline.setQuery("quit ").map(\.item.id.provider).filter { $0 != "runningApps" }, [])
+        XCTAssertTrue(pipeline.setQuery("quit ").allSatisfy { $0.pin == PinLevel.answer })
     }
 
     /// Under "quit" Return quits, and the row says so; under the other keywords it does not.
@@ -480,10 +482,9 @@ final class RunningAppsModuleTests: XCTestCase {
         let pane = try XCTUnwrap(registrar.settingsPanes.first)
         let fields = pane.fields()
         XCTAssertEqual(fields.map(\.id), ["enabled", "includeMenuBarApps", "keepRunning"])
-        XCTAssertEqual(fields[2].kind, .table(columns: ["App (bundle identifier)"]))
-        fields[2].set(.array([.array([.string("test.fixture.harbormail")]), .array([.string(" ")]),
-                              .array([.string("TEST.FIXTURE.HARBORMAIL")])]))
-        XCTAssertEqual(pane.fields()[2].get(), .array([.array([.string("test.fixture.harbormail")])]))
+        XCTAssertEqual(fields[2].kind, .applicationList, "chosen from the applications, kept by bundle identifier")
+        fields[2].set(.array([.string("test.fixture.harbormail"), .string(" "), .string("TEST.FIXTURE.HARBORMAIL")]))
+        XCTAssertEqual(pane.fields()[2].get(), .array([.string("test.fixture.harbormail")]))
         XCTAssertEqual(try item("Quit All Other Apps", in: "quit ").subtitle,
                        "Quits 2 apps · Keeps Lantern, Finder and Harbor Mail")
         fields[1].set(.bool(true))

@@ -105,7 +105,7 @@ final class StatusMenuAndHotkeyTests: XCTestCase {
         // Commands first; a problem is one disabled line under Show Launcher; nothing about
         // press counts. The timing summary shares Rescan Now's place while Option is held.
         XCTAssertEqual(titles, ["Show Launcher", "visibleRowCount: 400 is outside 3...20; using 20", "-", "Theme", "Settings…",
-                                "Rescan Now", "Show Timing Summary", "-", "Clear Clipboard History", "-",
+                                "Rescan Apps and Files", "Show Timing Summary", "-", "Clear Clipboard History", "-",
                                 "About Monocle", "Quit Monocle"])
         XCTAssertTrue(menu.items[0].isEnabled)
         XCTAssertEqual(menu.items[0].keyEquivalent, " ")

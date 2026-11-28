@@ -166,15 +166,22 @@ private final class FlakyStorage: SearchStorage {
     }
 
     @Test func overrideWithoutABaseIsUsedWhole() throws {
-        // The flat shape (no "base"): every field is the user's.
+        // The flat shape (no "base"): every field is the user's, except the
+        // tile parts that shape could not hold, which come from the shipped
+        // default (ModeReview finding 3).
         let json = """
         {"version":1,"overrides":[{"id":"ebay","keyword":"e","name":"eBay UK","urlTemplate":"https://www.ebay.co.uk/sch/i.html?_nkw={searchTerms}"}]}
         """
         let defaults = v2({ $0.urlTemplate = "https://www.ebay.com/new?q={searchTerms}"; $0.iconHint = "x" }, id: "ebay")
         let store = SearchEngineStore(storage: InMemorySearchStorage(Data(json.utf8)), defaults: defaults)
         #expect(store.loadIssue == nil)
-        #expect(store.table.engine(id: "ebay") == SearchEngine(
-            id: "ebay", keyword: "e", name: "eBay UK", urlTemplate: "https://www.ebay.co.uk/sch/i.html?_nkw={searchTerms}"))
+        let shipped = try #require(defaults.first { $0.id == "ebay" })
+        var expected = SearchEngine(
+            id: "ebay", keyword: "e", name: "eBay UK", urlTemplate: "https://www.ebay.co.uk/sch/i.html?_nkw={searchTerms}")
+        expected.colorHex = shipped.colorHex
+        expected.monogram = shipped.monogram
+        expected.symbolName = shipped.symbolName
+        #expect(store.table.engine(id: "ebay") == expected)
     }
 
     @Test func aMalformedBaseDoesNotLoseTheOverride() throws {

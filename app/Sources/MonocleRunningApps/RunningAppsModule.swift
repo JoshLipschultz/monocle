@@ -63,11 +63,11 @@ public enum RunningAppsModule: MonocleModule {
                            get: { .bool(options().includeMenuBarApps) },
                            set: { v in change { $0.includeMenuBarApps = v.boolValue ?? false } }),
              SettingsField(id: "keepRunning", label: "Keep running",
-                           help: "Apps that Quit All Other Apps leaves open, by bundle identifier (com.apple.Music). The app you are using, Finder and Monocle always stay open.",
-                           kind: .table(columns: ["App (bundle identifier)"]),
-                           get: { .array(options().keepRunning.map { .array([.string($0)]) }) },
+                           help: "Apps that Quit All Other Apps leaves open. The app you are using, Finder and Monocle always stay open.",
+                           kind: .applicationList,
+                           get: { .array(options().keepRunning.map { .string($0) }) },
                            set: { v in
-                               let ids = (v.arrayValue ?? []).compactMap { $0.arrayValue?.first?.stringValue }
+                               let ids = (v.arrayValue ?? []).compactMap(\.stringValue)
                                change { $0.keepRunning = RunningAppsOptions.cleaned(ids) }
                            })]
         })

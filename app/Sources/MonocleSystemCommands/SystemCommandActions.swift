@@ -34,7 +34,8 @@ final class SystemCommandActions: ActionProvider {
                        confirmationMessage: command.confirmation?.title,
                        confirmationDetail: command.confirmation?.message,
                        confirmationButton: command.confirmation?.confirmButtonTitle,
-                       isDestructive: command.isDestructive) { _ in
+                       isDestructive: command.isDestructive,
+                       losesData: SystemCommandText.losesData(command)) { _ in
             // A row that outlived its command (switched off, or the last disk went away
             // while the list was showing) says why instead of doing nothing.
             if let refusal = service.refusal(for: command) { return .failed(refusal) }

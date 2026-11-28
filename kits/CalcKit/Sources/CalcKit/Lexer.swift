@@ -46,9 +46,15 @@ struct Lexer {
     private var parenBits: UInt64 = 0
     private var parenDepth = 0
     private var scratch: [UInt8] = []
+    /// The input ended inside a number: digits, "e" and perhaps a sign, with the exponent's
+    /// digits still to come ("1e", "2.5E-"). That number is left out of the tokens.
+    private var endsInsideNumber = false
 
-    /// `forced` is true when the query began with "=".
-    static func tokenize(_ query: String, format: NumberFormat) -> (tokens: [Token], forced: Bool)? {
+    /// `forced` is true when the query began with "=". `truncated` is true when the query
+    /// ended in the middle of a number in scientific notation ("3*1e", "1e-"): the tokens stop
+    /// before that number, so the parser sees an operand that is still to come, never the
+    /// number times Euler's number.
+    static func tokenize(_ query: String, format: NumberFormat) -> (tokens: [Token], forced: Bool, truncated: Bool)? {
         guard query.utf8.count <= maxScalars * 4 else { return nil }
         var scalars = Array(query.unicodeScalars)
         guard scalars.count <= maxScalars else { return nil }
@@ -65,7 +71,7 @@ struct Lexer {
         if end > start, scalars[end - 1] == "=" { end -= 1 }
         if start > 0 || end < scalars.count { scalars = Array(scalars[start..<end]) }
         var lexer = Lexer(s: scalars, format: format)
-        return lexer.run() ? (lexer.tokens, forced) : nil
+        return lexer.run() ? (lexer.tokens, forced, lexer.endsInsideNumber) : nil
     }
 
     private init(s: [Unicode.Scalar], format: NumberFormat) {
@@ -126,13 +132,14 @@ struct Lexer {
             let c = s[i]
             if NumberFormat.isSpace(c) { i += 1; continue }
             if isDigit(c) || (c == "." && digitAt(i + 1)) {
-                guard let num = lexNumber() else { return false }
+                // A number the input ends inside of is not a failure: the tokens so far stand.
+                guard let num = lexNumber() else { return endsInsideNumber }
                 tokens.append(.number(num))
                 continue
             }
             if c == "," {
                 if !inFunctionArgs, format.decimalByte == 0x2C, digitAt(i + 1) {
-                    guard let num = lexNumber() else { return false }
+                    guard let num = lexNumber() else { return endsInsideNumber }
                     tokens.append(.number(num))
                 } else if i == n - 1, !inFunctionArgs {
                     i += 1  // a comma just typed, digits still to come: "2+3,"
@@ -367,6 +374,16 @@ struct Lexer {
                 if negative { exponent = -exponent }
                 text += "e\(exponent)"
                 j = k
+            } else if k == n {
+                // "1e", "2e", "1e-": the digits, a glued "e" (and a sign) and then the end of
+                // the input. This is scientific notation being typed, on its way to "1e3" or
+                // "1e-3", not the number times Euler's number: reading it that way would
+                // flash 2.718… for one keystroke. The number is incomplete, so it is left out
+                // and the rest of the input stands as it would without it. ("2 e", with a
+                // space, and "2e" followed by anything else still mean 2 × e, as "2pi" does.)
+                endsInsideNumber = true
+                i = n
+                return nil
             }
         }
         i = j

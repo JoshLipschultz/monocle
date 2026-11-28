@@ -35,13 +35,34 @@ public struct FileSearchStorage: SearchStorage {
     public static let fileName = "search-engines.json"
     public static let unreadableFileName = "search-engines.unreadable.json"
 
+    /// The search-history file (`SearchHistoryStore`), kept beside the table.
+    public static let historyFileName = "search-history.json"
+    public static let historyUnreadableFileName = "search-history.unreadable.json"
+
     public let directory: URL
+    /// The file this storage reads and writes (default `fileName`).
+    public let storedFileName: String
+    /// Where unusable bytes are copied (default `unreadableFileName`).
+    public let unreadableStoredFileName: String
 
     public init(directory: URL) {
-        self.directory = directory
+        self.init(directory: directory, fileName: Self.fileName, unreadableFileName: Self.unreadableFileName)
     }
 
-    public var fileURL: URL { directory.appendingPathComponent(Self.fileName) }
+    /// A storage for another file in the same directory, for example
+    /// `historyFileName`. Names are file names, not paths.
+    public init(directory: URL, fileName: String, unreadableFileName: String) {
+        self.directory = directory
+        self.storedFileName = fileName
+        self.unreadableStoredFileName = unreadableFileName
+    }
+
+    /// The history file in `directory`.
+    public static func history(directory: URL) -> FileSearchStorage {
+        FileSearchStorage(directory: directory, fileName: historyFileName, unreadableFileName: historyUnreadableFileName)
+    }
+
+    public var fileURL: URL { directory.appendingPathComponent(storedFileName) }
 
     public func load() throws -> Data? {
         do {
@@ -58,7 +79,7 @@ public struct FileSearchStorage: SearchStorage {
 
     public func preserveUnreadable(_ data: Data) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try data.write(to: directory.appendingPathComponent(Self.unreadableFileName), options: .atomic)
+        try data.write(to: directory.appendingPathComponent(unreadableStoredFileName), options: .atomic)
     }
 }
 
@@ -159,14 +180,30 @@ public final class SearchEngineStore: Sendable {
         }
 
         /// The engine to show given today's shipped default.
+        ///
+        /// With no `base` (the flat v1 shape, or a user-added engine whose id
+        /// a default now ships) every field is the user's, except the tile
+        /// parts that format could not hold: an empty `colorHex`, `monogram`
+        /// or `symbolName` takes the shipped value.
         func merged(onto current: SearchEngine) -> SearchEngine {
-            guard let base else { return engine }
+            guard let base else {
+                var e = engine
+                if e.colorHex == nil { e.colorHex = current.colorHex }
+                if e.monogram == nil { e.monogram = current.monogram }
+                if e.symbolName == nil { e.symbolName = current.symbolName }
+                return e
+            }
             var e = engine
             if engine.keyword == base.keyword { e.keyword = current.keyword }
             if engine.name == base.name { e.name = current.name }
             if engine.urlTemplate == base.urlTemplate { e.urlTemplate = current.urlTemplate }
             if engine.suggestionsTemplate == base.suggestionsTemplate { e.suggestionsTemplate = current.suggestionsTemplate }
             if engine.iconHint == base.iconHint { e.iconHint = current.iconHint }
+            if engine.colorHex == base.colorHex { e.colorHex = current.colorHex }
+            if engine.monogram == base.monogram { e.monogram = current.monogram }
+            if engine.symbolName == base.symbolName { e.symbolName = current.symbolName }
+            if engine.suggestionsEnabled == base.suggestionsEnabled { e.suggestionsEnabled = current.suggestionsEnabled }
+            if engine.historyEnabled == base.historyEnabled { e.historyEnabled = current.historyEnabled }
             return e
         }
     }
@@ -444,7 +481,8 @@ public final class SearchEngineStore: Sendable {
         }
     }
 
-    private func edit<R>(_ body: (inout UserState, SearchTable) throws -> R) throws -> R {
+    /// Validation is the caller's job; see `update` and the settings setters.
+    func edit<R>(_ body: (inout UserState, SearchTable) throws -> R) throws -> R {
         try editing.withLock { _ in
             if blocked.withLock({ $0 }) { throw SearchStoreError.storageNotLoaded }
             // Changes written by someone else since the last read or save
@@ -464,7 +502,7 @@ public final class SearchEngineStore: Sendable {
         }
     }
 
-    private static func setOverride(_ e: SearchEngine, in user: inout UserState, defaults: [SearchEngine]) {
+    static func setOverride(_ e: SearchEngine, in user: inout UserState, defaults: [SearchEngine]) {
         user.overrides.removeAll { $0.id == e.id }
         let shipped = defaults.first(where: { $0.id == e.id })
         if shipped != e {
@@ -483,6 +521,12 @@ public final class SearchEngineStore: Sendable {
         }
         if let hint = e.iconHint?.trimmingCharacters(in: .whitespacesAndNewlines) {
             e.iconHint = hint.isEmpty ? nil : hint
+        }
+        // Presentation: an unusable value becomes nil (derived), never an error.
+        e.colorHex = e.colorHex.flatMap { EngineTileColor(hex: $0)?.hex }
+        e.monogram = e.monogram.flatMap(EnginePresentation.normalizedMonogram)
+        if let symbol = e.symbolName?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            e.symbolName = symbol.isEmpty ? nil : symbol
         }
         return e
     }

@@ -50,7 +50,9 @@ public enum AIModule: MonocleModule {
 
         let environment = HandoffEnvironment(resolver: resolver, clock: registrar.clock)
         environment.setOptions(options())
-        let provider = AIProvider(environment: environment)
+        let provider = AIProvider(environment: environment, readsAsMaths: { [weak registrar] text in
+            registrar?.service(MathsDetecting.self)?.readsAsMaths(text) ?? false
+        })
         environment.onChange = { [weak provider] in provider?.environmentDidChange() }
         settings.observe { [weak environment] _, new in
             environment?.setOptions(new.moduleSettings(moduleName, as: AIOptions.self) ?? AIOptions())

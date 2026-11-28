@@ -79,7 +79,7 @@ final class PipelineIntegrationTests: XCTestCase {
 
     func testProvidersKeywordsAndPagesDoNotClash() {
         XCTAssertEqual(h.registrar.providers.map(\.id.rawValue),
-                       ["apps", "runningApps", "calc", "emoji", "system", "settingsPanes", "ai"])
+                       ["apps", "runningApps", "files", "calc", "websearch", "clipboard", "emoji", "system", "settingsPanes", "ai"])
         XCTAssertEqual(h.pipeline.keywordConflicts, [], "two providers claim the same exclusive keyword")
         // No keyword at all is claimed twice, exclusive or not.
         var owners: [String: [String]] = [:]
@@ -87,14 +87,22 @@ final class PipelineIntegrationTests: XCTestCase {
             for k in p.keywords { owners[k.prefix.lowercased() + (k.requiresSpace ? " " : ""), default: []].append(p.id.rawValue) }
         }
         XCTAssertEqual(owners.filter { $0.value.count > 1 }.keys.sorted(), [])
-        XCTAssertEqual(owners.keys.sorted(), [":", "=", "ask ", "claude ", "emoji ", "gemini ", "quit ", "running ", "switch "])
+        // "~/" and "/" are file search's (Browse Into), declared only while it is switched on;
+        // the one- to four-letter words are the web searches' (none of them exclusive).
+        XCTAssertEqual(owners.keys.sorted(), ["/", ":", "=", "a ", "ali ", "ask ", "claude ", "clip ", "clipboard ", "ddg ", "ebay ",
+                                              "emoji ", "g ", "gemini ", "gh ", "imdb ", "img ", "maps ", "quit ", "r ", "running ",
+                                              "so ", "switch ", "tr ", "w ", "wa ", "yt ", "~/"])
+        XCTAssertEqual(Set(h.registrar.providers.first { $0.id == "websearch" }!.keywords.map(\.exclusive)), [false],
+                       "a one-letter web keyword never takes the field from the applications")
 
         // One page of settings per module, each with its own title.
         let panes = h.registrar.settingsPanes
-        XCTAssertEqual(panes.map(\.id), ["RunningApps", "Calc", "Currency", "Emoji", "SystemCommands", "SettingsPanes", "Actions", "AI"])
+        XCTAssertEqual(panes.map(\.id), ["RunningApps", "Calc", "Currency", "WebSearch", "Clipboard", "Emoji", "SystemCommands",
+                                         "SettingsPanes", "Actions", "AI", "Learning"])
         XCTAssertEqual(Set(panes.map(\.title)).count, panes.count)
-        XCTAssertEqual(h.registrar.menuCommands.map(\.title), ["Update Exchange Rates"])
-        XCTAssertNil(h.registrar.ranker, "learning is not in this build: the pipeline passes results through")
+        XCTAssertEqual(h.registrar.menuCommands.map(\.title), ["Update Exchange Rates", "Clipboard History"])
+        XCTAssertTrue(h.registrar.ranker is LearnedRanker, "the pipeline ranks through MonocleLearning")
+        XCTAssertTrue(h.pipeline.ranker is LearnedRanker)
     }
 
     /// The order of kinds among equal scores, as the modules set it.
@@ -206,7 +214,9 @@ final class PipelineIntegrationTests: XCTestCase {
         XCTAssertEqual(h.rows("display").prefix(2).map(\.item.title), ["Displays", "Sleep Displays"])
         XCTAssertEqual(h.rows("display").prefix(2).map(\.item.kind), [.settingsPane, .systemCommand])
         // Restart is the Mac; the other two are found by their old names and are called Relaunch.
-        XCTAssertEqual(h.rows("restart").map(\.item.title), ["Restart", "Relaunch Finder", "Relaunch Dock"])
+        // Under them, in the fallback tier, the web search every plain text ends with.
+        XCTAssertEqual(h.rows("restart").map(\.item.title), ["Restart", "Relaunch Finder", "Relaunch Dock", "Search Google for “restart”"])
+        XCTAssertEqual(h.rows("restart").last?.pin, PinLevel.fallback)
         XCTAssertEqual(h.top("empty trash")?.kind, .systemCommand)
         XCTAssertEqual(h.top("dark")?.title, "Turn Dark Mode On or Off")
         // The ones that end the session or lose something ask first, with the full wording.
@@ -229,13 +239,21 @@ final class PipelineIntegrationTests: XCTestCase {
         let copy = try XCTUnwrap(h.actions(for: top, query: ":smile").first)
         XCTAssertEqual(copy.perform(ActionContext(item: top, query: ":smile", host: h.actionHost)), .dismiss)
         XCTAssertEqual(h.actionHost.effects, [.copy(glyph)])
-        XCTAssertEqual(h.rows("emoji smile").map(\.item.id), rows.map(\.item.id), "the word keyword is the same list")
+        // The word keyword lists the same emoji, fewer of them (it leaves rows for the others), on top.
+        let word = h.rows("emoji smile")
+        let emoji = word.prefix { $0.item.kind == EmojiProvider.kind }
+        XCTAssertEqual(emoji.map(\.item.id), Array(rows.prefix(EmojiProvider.wordKeywordLimit).map(\.item.id)), "the word keyword is the same list")
+        XCTAssertFalse(word.dropFirst(emoji.count).contains { $0.item.kind == EmojiProvider.kind })
     }
 
     func testAskingAnAssistant() throws {
         let rows = h.rows("ask why is the sky blue?")
-        XCTAssertEqual(rows.map(\.item.title), ["Ask Claude: why is the sky blue?", "Ask Gemini: why is the sky blue?"], summary(rows))
-        XCTAssertTrue(rows.allSatisfy { $0.item.kind == .aiPrompt && $0.pin == PinLevel.fallback })
+        // The keyword asks for the assistants, so they come first; the web search is still the
+        // last row, and searches the question, not the keyword.
+        XCTAssertEqual(rows.map(\.item.title), ["Ask Claude: why is the sky blue?", "Ask Gemini: why is the sky blue?",
+                                                "Search Google for “why is the sky blue?”"], summary(rows))
+        XCTAssertEqual(rows.map(\.item.kind), [.aiPrompt, .aiPrompt, .webSearch])
+        XCTAssertTrue(rows.allSatisfy { $0.pin == PinLevel.fallback })
         let claude = rows[0].item
         XCTAssertTrue(claude.subtitle.contains("Press Return in Claude"), "the row says the text is filled in, not sent")
         let ask = try XCTUnwrap(h.actions(for: claude, query: "ask why is the sky blue?").first)
@@ -243,8 +261,9 @@ final class PipelineIntegrationTests: XCTestCase {
         XCTAssertEqual(h.actionHost.effects, [.openURL(URL(string: "claude://claude.ai/new?q=why%20is%20the%20sky%20blue%3F")!)],
                        "recorded only: no link was opened")
         // Without the keyword a question still offers both, under everything else.
-        XCTAssertEqual(h.rows("why is the sky blue?").map(\.item.kind), [.aiPrompt, .aiPrompt])
-        XCTAssertEqual(h.rows("claude hello there").map(\.item.title), ["Ask Claude: hello there"])
+        // A plain question: the web search first (it is what Return most likely means), the assistants under it.
+        XCTAssertEqual(h.rows("why is the sky blue?").map(\.item.kind), [.webSearch, .aiPrompt, .aiPrompt])
+        XCTAssertEqual(h.rows("claude hello there").map(\.item.title), ["Ask Claude: hello there", "Search Google for “hello there”"])
         XCTAssertEqual(h.top("new gem")?.title, "New Gemini Chat")
     }
 
@@ -259,9 +278,12 @@ final class PipelineIntegrationTests: XCTestCase {
         XCTAssertEqual(quitAll.confirmationDetail, "Safari stays open.")
         XCTAssertEqual(quitAll.confirmationButton, "Quit 2 Apps")
 
-        // With a space it is the keyword: the apps that are running, and only this provider.
+        // With a space it is the keyword: the apps that are running come first (pinned); the
+        // keyword is not exclusive, so what else matches "quit" follows them.
         let listed = h.rows("quit ")
-        XCTAssertEqual(Set(listed.map(\.item.title)), ["Safari", "Notes", "Slack", "Quit All Other Apps"])
+        XCTAssertEqual(Set(listed.prefix(4).map(\.item.title)), ["Safari", "Notes", "Slack", "Quit All Other Apps"])
+        XCTAssertTrue(listed.prefix(4).allSatisfy { $0.pin == PinLevel.answer }, summary(listed))
+        XCTAssertTrue(listed.dropFirst(4).allSatisfy { $0.item.id.provider.rawValue != "runningApps" }, summary(listed))
         XCTAssertEqual(h.rows("quit sl").first?.item.title, "Slack")
         let slack = try XCTUnwrap(h.rows("quit sl").first).item
         let actions = h.actions(for: slack, query: "quit sl")
@@ -290,6 +312,7 @@ final class PipelineIntegrationTests: XCTestCase {
             XCTAssertFalse(rows.contains { $0.item.kind == RunningAppsProvider.appKind }, "running apps for \"\(text)\"")
             XCTAssertFalse(rows.contains { $0.item.kind == .calculation }, "a calculation for \"\(text)\"")
             XCTAssertFalse(rows.contains { $0.item.kind == .aiPrompt }, "an ask row for \"\(text)\"")
+            XCTAssertFalse(rows.contains { $0.item.kind == .clipboard }, "a clipboard item for \"\(text)\"")
         }
         // The two running-app commands answer to their names only from two letters on, and never to an app's name.
         XCTAssertFalse(h.rows("q").contains { $0.item.kind == RunningAppsProvider.commandKind })
@@ -300,10 +323,20 @@ final class PipelineIntegrationTests: XCTestCase {
     }
 
     func testAnExclusiveKeywordSilencesEveryoneElse() {
-        for (text, provider) in [(":smile", "emoji"), ("emoji smile", "emoji"), ("=2+2", "calc"), ("=saf", "calc"),
-                                 ("quit s", "runningApps"), ("running ", "runningApps")] {
+        for (text, provider) in [(":smile", "emoji"), ("=2+2", "calc"), ("=saf", "calc")] {
             let rows = h.rows(text)
             XCTAssertTrue(rows.allSatisfy { $0.item.id.provider.rawValue == provider }, "\"\(text)\": \(summary(rows))")
+        }
+        // The word keywords are not exclusive (a file or a phrase may start with the word), but
+        // the rows they ask for come first.
+        for (text, provider) in [("emoji smile", "emoji"), ("quit s", "runningApps"), ("running ", "runningApps"),
+                                 ("switch ", "runningApps")] {
+            let rows = h.rows(text)
+            XCTAssertEqual(rows.first?.item.id.provider.rawValue, provider, "\"\(text)\": \(summary(rows))")
+            let owned = rows.prefix { $0.item.id.provider.rawValue == provider }
+            XCTAssertTrue(owned.allSatisfy { $0.pin == PinLevel.answer }, "\"\(text)\": \(summary(rows))")
+            XCTAssertFalse(rows.dropFirst(owned.count).contains { $0.item.id.provider.rawValue == provider && $0.pin == PinLevel.answer },
+                           "\"\(text)\": the keyword's rows are not all on top: \(summary(rows))")
         }
         XCTAssertFalse(h.rows(":safari").contains { $0.item.kind == .app })
         // The assistants' keywords are not exclusive: an app called Claude would still be found.
@@ -340,7 +373,10 @@ final class PipelineIntegrationTests: XCTestCase {
         for p in h.registrar.providers {
             for k in p.keywords where k.exclusive && k.requiresSpace { exclusive.append(k.prefix.lowercased() + " ") }
         }
-        XCTAssertEqual(exclusive.sorted(), ["emoji ", "quit ", "running "])
+        // None any more: "running ", "quit " and "emoji " began phrases and file names ("Running
+        // Log", "quit smoking"), so like "switch " they pin their rows instead. The sweep stays,
+        // for any word keyword made exclusive later.
+        XCTAssertEqual(exclusive.sorted(), [])
         var names = SettingsPaneCatalog.bundled.destinations.flatMap { [$0.title] + $0.keywords }
         names += SystemCommandCatalogue.monocle.commands.flatMap(\.searchTerms)
         names += HandoffCatalog.allActions.map { AIText.title(for: $0) }
@@ -380,7 +416,8 @@ final class PipelineIntegrationTests: XCTestCase {
     func testSubtitlesEndAlike() {
         var seen = 0
         for text in ["s", "lock", "restart", "dark", "quit ", "running ", "switch ", ":smile", "2+2", "100 usd in eur", "new",
-                     "ask why is the sky blue?", "blue", "hide", "screen", "empty", "eject", "relaunch"] {
+                     "ask why is the sky blue?", "blue", "hide", "screen", "empty", "eject", "relaunch",
+                     "budget", "garden", "~/Projects/", "w cats", "w", "example.com", "zzzzqq", "clip ", "clip", "clear clip"] {
             for row in h.rows(text).prefix(12) {
                 var lines = [("row \(row.item.title)", row.item.subtitle)]
                 for action in h.actions(for: row.item, query: text) { lines.append(("action \(action.title)", action.subtitle)) }
@@ -427,7 +464,10 @@ final class PipelineIntegrationTests: XCTestCase {
 
     func testEveryProviderStatusAndItemLookupWork() {
         let texts: [ProviderID: [String]] = ["emoji": [":smile"], "calc": ["2+2"], "runningApps": ["running ", "quit "],
-                                             "ai": ["new gem", "ask x", "why is the sky blue?"]]
+                                             "ai": ["new gem", "ask x", "why is the sky blue?"],
+                                             "files": ["budget", "garden", "~/Projects/"],
+                                             "websearch": ["w cats", "example.com", "w", "zzzzqq"],
+                                             "clipboard": ["clip ", "clip meeting", "clear clip"]]
         for p in h.registrar.providers {
             _ = p.status
             for text in texts[p.id] ?? ["s"] {

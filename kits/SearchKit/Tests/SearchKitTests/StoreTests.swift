@@ -27,8 +27,8 @@ final class FailingStorage: SearchStorage {
 }
 
 @Suite struct StoreTests {
-    let custom = SearchEngine(id: "mdn", keyword: "mdn", name: "MDN",
-                              urlTemplate: "https://developer.mozilla.org/search?q={searchTerms}")
+    let custom = SearchEngine(id: "kagi", keyword: "kagi", name: "KAGI",
+                              urlTemplate: "https://kagi.com/search?q={searchTerms}")
 
     @Test func startsWithDefaultsAndWritesNothing() {
         let dir = TempDir()
@@ -44,18 +44,18 @@ final class FailingStorage: SearchStorage {
         let dir = TempDir()
         let storage = FileSearchStorage(directory: dir.url)
         let store = SearchEngineStore(storage: storage)
-        let added = try store.add(SearchEngine(id: "mdn", keyword: " MDN ", name: " MDN ",
-                                               urlTemplate: "https://developer.mozilla.org/search?q=%s"))
+        let added = try store.add(SearchEngine(id: "kagi", keyword: " KAGI ", name: " KAGI ",
+                                               urlTemplate: "https://kagi.com/search?q=%s"))
         #expect(added == custom)
         var wiki = try #require(store.table.engine(id: "wikipedia"))
         wiki.keyword = "wiki"
         wiki.urlTemplate = "https://de.wikipedia.org/w/index.php?search={searchTerms}"
         try store.update(wiki)
         try store.remove(id: "aliexpress")
-        try store.setFallbackIDs(["duckduckgo", "mdn", "duckduckgo"])
+        try store.setFallbackIDs(["duckduckgo", "kagi", "duckduckgo"])
         #expect(store.isModifiedDefault(id: "wikipedia"))
         #expect(!store.isModifiedDefault(id: "google"))
-        #expect(!store.isModifiedDefault(id: "mdn"))
+        #expect(!store.isModifiedDefault(id: "kagi"))
 
         let reloaded = SearchEngineStore(storage: storage)
         #expect(reloaded.loadIssue == nil)
@@ -66,14 +66,14 @@ final class FailingStorage: SearchStorage {
         #expect(t.engine(id: "aliexpress") == nil)
         #expect(t.engine(forKeyword: "w") == nil)
         #expect(t.results(for: "wiki katzen").first?.url?.absoluteString == "https://de.wikipedia.org/w/index.php?search=katzen")
-        #expect(t.results(for: "mdn flex box").map(\.id) == ["keyword:mdn", "fallback:duckduckgo", "fallback:mdn"])
+        #expect(t.results(for: "kagi flex box").map(\.id) == ["keyword:kagi", "fallback:duckduckgo", "fallback:kagi"])
         #expect(t.inactiveEngineIDs.isEmpty)
 
         // Only the changes are stored, not a copy of the default table.
         let text = try String(contentsOf: storage.fileURL, encoding: .utf8)
         #expect(!text.contains("youtube"))
         #expect(text.contains("\"removedDefaultIDs\""))
-        #expect(text.contains("https://developer.mozilla.org/search?q={searchTerms}"))
+        #expect(text.contains("https://kagi.com/search?q={searchTerms}"))
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.url.path) == [FileSearchStorage.fileName])
     }
 
@@ -94,8 +94,8 @@ final class FailingStorage: SearchStorage {
         var v2Defaults = DefaultEngines.all.filter { $0.id != "imdb" }
         v2Defaults[0].urlTemplate = "https://www.google.com/search?udm=14&q={searchTerms}"
         v2Defaults[v2Defaults.firstIndex { $0.id == "ebay" }!].urlTemplate = "https://www.ebay.com/new?q={searchTerms}"
-        v2Defaults.append(SearchEngine(id: "mdn-official", keyword: "mdn", name: "MDN (shipped)",
-                                       urlTemplate: "https://mdn.example/?q={searchTerms}"))
+        v2Defaults.append(SearchEngine(id: "kagi-official", keyword: "kagi", name: "Kagi (shipped)",
+                                       urlTemplate: "https://kagi.example/?q={searchTerms}"))
         v2Defaults.append(SearchEngine(id: "npm", keyword: "npm", name: "npm",
                                        urlTemplate: "https://www.npmjs.com/search?q={searchTerms}"))
 
@@ -104,19 +104,19 @@ final class FailingStorage: SearchStorage {
         #expect(t.engine(id: "google")?.urlTemplate == "https://www.google.com/search?udm=14&q={searchTerms}")  // untouched default follows the update
         #expect(t.engine(id: "wikipedia")?.name == "Wikipedia DE")   // edit kept
         #expect(t.engine(id: "ebay") == nil)                          // removal kept
-        #expect(t.engine(id: "mdn") == custom)                        // addition kept
-        #expect(t.engine(forKeyword: "mdn")?.id == "mdn")             // and keeps its keyword
-        #expect(t.inactiveEngineIDs == ["mdn-official"])
+        #expect(t.engine(id: "kagi") == custom)                        // addition kept
+        #expect(t.engine(forKeyword: "kagi")?.id == "kagi")             // and keeps its keyword
+        #expect(t.inactiveEngineIDs == ["kagi-official"])
         #expect(t.engine(forKeyword: "npm")?.id == "npm")             // new default appears
         #expect(t.engine(forKeyword: "film")?.id == "imdb")           // edited default survives being dropped
-        #expect(t.engines.map(\.id).suffix(2) == ["imdb", "mdn"])
+        #expect(t.engines.map(\.id).suffix(2) == ["imdb", "kagi"])
 
         // Restoring brings back the v2 values.
         try v2.restoreDefaults()
         let r = v2.table
         #expect(r.engine(id: "wikipedia") == v2Defaults.first { $0.id == "wikipedia" })
         #expect(r.engine(id: "ebay")?.urlTemplate == "https://www.ebay.com/new?q={searchTerms}")
-        #expect(r.engine(id: "mdn") == custom)
+        #expect(r.engine(id: "kagi") == custom)
         #expect(r.engine(id: "imdb") != nil)  // orphaned edit is user data: kept
         try v2.restoreDefaults(removingCustom: true)
         #expect(v2.table.engines == v2Defaults)
@@ -132,7 +132,7 @@ final class FailingStorage: SearchStorage {
         try store.restoreDefault(id: "google")
         try store.restoreDefault(id: "reddit")
         #expect(store.table.engines == DefaultEngines.all)
-        #expect(throws: SearchStoreError.unknownEngine("mdn")) { try store.restoreDefault(id: "mdn") }
+        #expect(throws: SearchStoreError.unknownEngine("kagi")) { try store.restoreDefault(id: "kagi") }
         // Setting a default back to its shipped values by hand also clears the override.
         try store.update(g)
         try store.update(DefaultEngines.all[0])
@@ -195,10 +195,10 @@ final class FailingStorage: SearchStorage {
         let store = SearchEngineStore(storage: storage)
         storage.failSaves.withLock { $0 = true }
         #expect(throws: FailingStorage.Boom.self) { try store.add(custom) }
-        #expect(store.table.engine(id: "mdn") == nil)
+        #expect(store.table.engine(id: "kagi") == nil)
         storage.failSaves.withLock { $0 = false }
         try store.add(custom)
-        #expect(store.table.engine(id: "mdn") != nil)
+        #expect(store.table.engine(id: "kagi") != nil)
     }
 
     @Test func unreadableStorage() {
@@ -220,7 +220,7 @@ final class FailingStorage: SearchStorage {
         // Editing afterwards writes a good file.
         try store.add(custom)
         #expect(SearchEngineStore(storage: storage).loadIssue == nil)
-        #expect(SearchEngineStore(storage: storage).table.engine(id: "mdn") == custom)
+        #expect(SearchEngineStore(storage: storage).table.engine(id: "kagi") == custom)
     }
 
     @Test func newerFormatVersionIsNotUsed() throws {

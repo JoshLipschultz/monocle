@@ -8,9 +8,24 @@ let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().de
 let shippedThemes = packageRoot.appendingPathComponent("Themes")
 let snapshotDirectory = packageRoot.appendingPathComponent("build/snapshots")
 
+/// The folders `makeTempDir` made, deleted when the test process ends: the tests that use them
+/// do not clean up one by one, and nothing may be left behind in the temporary directory.
+private final class TemporaryFolders: @unchecked Sendable {
+    static let shared = TemporaryFolders()
+    private let lock = NSLock()
+    private var urls: [URL] = []
+    private init() { atexit { TemporaryFolders.shared.removeAll() } }
+    func add(_ url: URL) { lock.lock(); urls.append(url); lock.unlock() }
+    func removeAll() {
+        lock.lock(); let all = urls; urls = []; lock.unlock()
+        for url in all { try? FileManager.default.removeItem(at: url) }
+    }
+}
+
 func makeTempDir() -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("monocle-ui-\(UUID().uuidString)", isDirectory: true)
     try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    TemporaryFolders.shared.add(url)
     return url
 }
 
@@ -85,6 +100,62 @@ func syntheticIcon(_ icon: ItemIcon, _ px: Int) -> CGImage? {
     return ctx.makeImage()
 }
 
+/// The launcher's settle timer, fired by hand: no test waits for a real delay.
+@MainActor
+final class ManualSettleTimer {
+    private var pending: [(id: Int, work: @MainActor () -> Void)] = []
+    private var next = 0
+    private(set) var delays: [TimeInterval] = []
+    /// Timers that were set and neither fired nor called off.
+    var waiting: Int { pending.count }
+
+    func schedule(_ delay: TimeInterval, _ work: @escaping @MainActor () -> Void) -> (@MainActor () -> Void) {
+        next += 1
+        let id = next
+        delays.append(delay)
+        pending.append((id, work))
+        return { [weak self] in self?.pending.removeAll { $0.id == id } }
+    }
+
+    /// The delay has passed for every waiting timer.
+    func fire() {
+        let due = pending
+        pending = []
+        for entry in due { entry.work() }
+    }
+}
+
+/// A provider that answers only through a stream, which the test feeds by hand: the shape of a
+/// slow source (a network search). `query` appends nothing.
+@MainActor
+final class StreamOnlyProvider: Provider {
+    let id: ProviderID = "slow"
+    private(set) var continuations: [(text: String, continuation: AsyncStream<[Candidate]>.Continuation)] = []
+
+    func query(_ query: Query, into results: inout [Candidate]) {}
+
+    func queryStream(_ query: Query) -> AsyncStream<[Candidate]>? {
+        guard !query.text.isEmpty else { return nil }
+        let (stream, continuation) = AsyncStream<[Candidate]>.makeStream()
+        continuations.append((query.text, continuation))
+        return stream
+    }
+
+    func row(_ title: String) -> Candidate {
+        Candidate(item: Item(id: ItemID(provider: id, key: title), kind: .webSearch, title: title, subtitle: "From the slow source",
+                             icon: .symbol("folder"), payload: .file(URL(fileURLWithPath: "/fixture/slow/\(title)"))), score: 40)
+    }
+
+    /// Sends rows for the stream of the latest query for `text`.
+    func send(_ titles: [String], for text: String) {
+        continuations.last { $0.text == text }?.continuation.yield(titles.map(row))
+    }
+
+    func finish(_ text: String) {
+        continuations.last { $0.text == text }?.continuation.finish()
+    }
+}
+
 /// Open and Show in Finder, as MonocleApps provides them (the UI tests do not depend on that module).
 @MainActor
 func sampleActions() -> ActionRegistry {
@@ -114,12 +185,18 @@ struct Rig {
     let icons: IconCache
     let provider = SampleProvider()
 
-    init(theme: Theme, visibleRows: Int = 9, scale: CGFloat = 2, extraProviders: [any Provider] = []) {
+    /// - Parameter settleDelay: how long text that finds nothing stands before "No Results" is
+    ///   drawn. 0 here (the settled state is drawn at once); the tests about the delay itself
+    ///   pass one and a `ManualSettleTimer`.
+    init(theme: Theme, visibleRows: Int = 9, scale: CGFloat = 2, extraProviders: [any Provider] = [],
+         settleDelay: TimeInterval = 0, timer: ManualSettleTimer? = nil) {
         icons = IconCache(renderer: { icon, px in syntheticIcon(icon, px) })
         let pipeline = QueryPipeline(providers: [provider] + extraProviders, ranker: ranker)
         controller = LauncherController(theme: theme, visibleRows: visibleRows, scale: scale, pipeline: pipeline,
                                         actions: sampleActions(), icons: icons, actionHost: host,
-                                        clock: FixedClock(date: Date(timeIntervalSince1970: 1_800_000_000)))
+                                        clock: FixedClock(date: Date(timeIntervalSince1970: 1_800_000_000)),
+                                        settleDelay: settleDelay)
+        if let timer { controller.scheduleSettle = { delay, work in timer.schedule(delay, work) } }
     }
 
     /// Renders every icon the sample items and actions use, and waits for them.

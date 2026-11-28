@@ -69,7 +69,7 @@ final class RunningAppsActions: ActionProvider {
                                        confirmationMessage: RunningAppsText.forceQuitQuestion(name: name),
                                        confirmationDetail: RunningAppsText.forceQuitDetail,
                                        confirmationButton: "Force Quit",
-                                       isDestructive: true,
+                                       isDestructive: true, losesData: true,
                                        perform: single(.forceQuit, failure: "“\(name)” could not be forced to quit")))
         if let url = item.payload.fileURL {
             list.append(MonocleCore.Action(id: .showInFinder, title: "Show in Finder",

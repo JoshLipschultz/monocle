@@ -15,6 +15,15 @@ same: a type that conforms to `ActionHost` must add the two new calls, and a
 and listed in section 14, with what is in this build and how the modules rank
 against each other.
 
+A second round put the last four modules in (files, web searches, clipboard
+history, learning) and closed what the first had left open: matching that does
+not care about accents, the "No Results" line no longer flashing under the
+typing, a file-search switch the settings window can reach, an application
+chooser and a confirming button for module settings pages, and a mark for
+actions that lose data for good. Those additions are additive too, with one new
+requirement: a `switch` over `SettingsField.Kind` must handle `.application` and
+`.applicationList`. Section 14 lists them under "The second round".
+
 Requirements are in `../SPEC.md` (sections 3, 4, 5, 8, 9, 12, 13). How to fill
 in a stub module is in `MODULE_GUIDE.md`. Every code example in this document
 is compiled and run by `Tests/MonocleCoreTests/ArchitectureSnippetsTests.swift`.
@@ -26,9 +35,8 @@ is compiled and run by `Tests/MonocleCoreTests/ArchitectureSnippetsTests.swift`.
 | `MonocleCore` | Model, engine, pipeline, actions, ranker hook, settings, storage, timing, the pure navigation model. No AppKit. | nothing |
 | `MonocleUI` | Themes, the list, the content view, the panel, hotkey, icon cache, status menu. | Core |
 | `MonocleApps` | The applications provider (synchronous path) and its Open / Show in Finder actions. | Core |
-| `MonocleActions`, `MonocleCalc`, `MonocleCurrency`, `MonocleAI`, `MonocleSystemCommands`, `MonocleSettingsPanes`, `MonocleRunningApps`, `MonocleEmoji` | Implemented feature modules, each an adapter over its kit (section 14 says what each registers). | Core, and the module's kit from `../kits` (table in `MODULE_GUIDE.md`) |
-| `MonocleFiles`, `MonocleLearning`, `MonocleWebSearch`, `MonocleClipboard` | **Stubs.** Each has an entry point that registers nothing yet. | Core, and the module's kit |
-| `MonocleSettingsUI` | The settings window: General, Index (once there is a file index), Features (the modules' pages) and About. | Core, UI |
+| `MonocleActions`, `MonocleCalc`, `MonocleCurrency`, `MonocleAI`, `MonocleSystemCommands`, `MonocleSettingsPanes`, `MonocleRunningApps`, `MonocleEmoji`, `MonocleFiles`, `MonocleLearning`, `MonocleWebSearch`, `MonocleClipboard` | The feature modules, each an adapter over its kit (section 14 says what each registers). None is a stub any more. | Core, and the module's kit from `../kits` (table in `MODULE_GUIDE.md`) |
+| `MonocleSettingsUI` | The settings window: General, File Search (the switch, the folders, the rules), Features (the modules' pages) and About; and the two steps of the first launch. | Core, UI |
 | `MonocleTestSupport` | Doubles and fixtures for tests: `FixedClock`, `TemporaryStorage`, `RecordingProviderHost`, `FixtureProvider`. Linked by test targets only. | Core |
 | `Monocle` | Executable: the composition root only (`main.swift`, `AppDelegate.swift`, `Modules.swift`). | everything except TestSupport |
 
@@ -108,15 +116,17 @@ final class NotesProvider: Provider {
 - `query(_:into:)` is the same-frame path, called inside the keystroke. **An
   in-memory index answers here, the file index included**: 56,000 names take
   about a millisecond per keystroke (SPEC 12), so build the `MatchEngine` in the
-  background and install it on the main actor.
+  background and install it on the main actor. MonocleFiles does exactly this.
 - `queryStream(_:)` is only for sources that are slow by nature (network, a
   subprocess). Know its limits before using it: a streamed row lands **below the
   selected row** however good it is (SPEC 8.2), so with the selection on row 0
-  it can never become what Return runs; and every keystroke starts again from
-  the synchronous rows alone, so a provider that answers only by stream empties
-  the list and refills it on each key. Do not use it as the main path of an
-  index. (If a streamed cold tier is ever wanted, MonocleCore changes first:
-  keep the previous rows until the first batch arrives. Not in v1.)
+  it can never become what Return runs. Do not use it as the main path of an
+  index. What it no longer does is empty the list on every key: when the
+  synchronous rows of a keystroke are none and a stream is still running, the
+  launcher keeps the previous text's rows on screen, as a picture nothing can
+  be run on, until the first batch arrives, the streams end or a third of a
+  second passes (`QueryPipeline.isAwaitingStreams`, `onStreamsFinished`;
+  section 9). No shipped module streams.
 
 **Lifecycle.** `start(host:)` once at launch (return quickly), `stop()` at
 quit, `reindex()` from the status menu, and `launcherDidShow()` each time the
@@ -206,10 +216,21 @@ Scoring constants come from a `ScoringConfig`:
   That last rule is what makes "sa" rank Safari, then Slack-like names, above
   WhatsApp (the benchmark constants rank WhatsApp above Slack; a test pins both).
 
-Matching is ASCII case-insensitive subsequence matching on the name; **other
-bytes match exactly** (no Unicode normalisation or case folding: a typed
-precomposed "é" does not find a name stored decomposed, "é" does not find
-"École"). Names are clamped to 255 bytes. A query over 64 bytes matches
+Matching is case-insensitive subsequence matching on the name. A name or a
+query of ASCII alone is matched byte for byte, as in the benchmark. One with
+other characters is matched through its **search key**
+(`MatchEngine.searchKey`): canonically decomposed, the combining marks of the
+Latin, Greek and Cyrillic scripts removed (and ø, ł, đ, ı taken as the plain
+letter), composed again, then lowercased. So "e", "é" and "É" all find "École",
+"resume" finds "Résumé", and a name the file system stored decomposed (e +
+combining acute) matches one typed precomposed, and the other way round. The
+accented capital at a name start still counts as the capital it is. Marks that
+are part of the letter (kana, Hangul, Indic scripts) are left alone. The key is
+made once per name when it is stored and once per query, never per candidate:
+the scan loop is unchanged, and an ASCII name or query never reaches that code
+(measured: section 11). `ScoringConfig.foldsAccents` turns the key off; only
+`.bench` does, because the benchmark's definition compares bytes. Names are
+clamped to 255 bytes of their key. A query whose key is over 64 bytes matches
 nothing. The engine does not trim: whitespace is removed by the router before a
 provider sees `Query.text`. An empty query matches nothing: what an empty field
 shows is the provider's decision (apps show nothing, so Return on an empty
@@ -359,12 +380,19 @@ ends or loses something (Move to Trash, Quit, Force Quit, Restart). It does one
 thing: the Tab list shows such actions last (see the order below). It does not
 by itself make the launcher ask, and it does not change how the confirmation
 looks: the alert has the default style and an ordinary default button, as the
-system's own Restart, Shut Down, Log Out and Empty Trash dialogs have.
-**Interface gap, reported and not patched around:** a red (destructive) button
-belongs only where something is lost for good (Force Quit, Empty Trash), and
-`isDestructive` cannot tell those from Restart or Quit. A second flag on
-`Action` (say `losesData`) would let the alert use the critical style and a
-destructive button for exactly those; until then no button is marked.
+system's own Restart, Shut Down and Log Out dialogs have.
+
+**Actions that lose data for good.** `losesData: true` (with
+`needsConfirmation`) says that what the action destroys cannot be got back:
+unsaved changes (Force Quit, from an application row and from a running-app
+row), the contents of the Trash (Empty Trash), the clipboard history (Clear
+Clipboard History). For exactly those the confirmation is a **critical alert**
+(`PanelController.alertStyle(losesData:)`). Move to Trash (Put Back), Quit,
+Restart, Shut Down, Log Out, Quit All Other Apps and Eject All Disks stay in
+the ordinary style. No button is marked destructive in either: AppKit may guard
+such a button against the keyboard, and the user has just pressed Return on the
+action. An integration test lists every confirming action the launcher can
+show and holds the critical ones to those three.
 
 **Picks.** A pick is reported to the ranker for every action that ended in
 `.dismiss`, `.keepOpen` or `.setQuery` and has `countsAsPick: true` (the
@@ -446,7 +474,8 @@ registrar.onStop { ranker.flush() }                          // at quit
 - `query.keyword` is set when an **exclusive** keyword is active ("w cats").
   Do not carry memory from keyword-less texts over to such a query.
 - `tieBreak`: add whole multiples of `TieBreak.usageStep`.
-- Until MonocleLearning registers a ranker the app uses `PassthroughRanker`.
+- Without a registered ranker a pipeline uses `PassthroughRanker`; in the app
+  MonocleLearning registers `LearnedRanker`.
 
 The hook is exercised end to end with test doubles: `RankerHookTests` and
 `InterfaceReviewTests` in MonocleCoreTests (boost after one pick, override
@@ -455,8 +484,9 @@ and `InterfaceReviewUITests` in MonocleUITests (the "ch" to Chrome example
 typed and picked through the controller, then forgotten from the Tab list).
 The real policy (SPEC 13: growing boost, override after the same pick twice
 running, weaker boosts for neighbouring queries, 30-day half-life) is
-MonocleLearning's to implement; its stub file states it. **Learning itself is
-not in this build.**
+MonocleLearning's, over LearningKit (section 14). It is exercised with the real
+modules in `MonocleIntegrationTests`: the "ch" to Google Chrome example typed
+and picked through the launcher's controller, then forgotten from the Tab list.
 
 ## 7. Modules (`Modules.swift`)
 
@@ -512,7 +542,7 @@ out `storage`, `settings` (a `SettingsStore`: read, `update`, `observe`) and
 | `setRanker(_:)` | the one ranker (section 6) |
 | `onStart(_:)`, `onStop(_:)` | lifecycle for modules without a provider (the ranker's store, the currency cache): start handlers run once after all modules registered and before the providers start; stop handlers at quit after the providers stopped |
 | `setKindRank(_:for:)` | where a kind you minted stands among equal scores |
-| `add(settingsPane:)` | a page of the settings window, as data: `SettingsField`s of kind `.toggle`, `.text`, `.number`, `.choice`, `.table`, `.button`, `.info`, each with `get`/`set` closures over `JSONValue`. MonocleSettingsUI renders it: the modules' pages are listed in the sidebar of one tab, Commands, in registration order (a toolbar tab each would not fit) |
+| `add(settingsPane:)` | a page of the settings window, as data: `SettingsField`s of kind `.toggle`, `.text`, `.number`, `.choice`, `.table`, `.button`, `.application`, `.applicationList`, `.info`, each with `get`/`set` closures over `JSONValue`. A button that deletes or resets something sets `confirmation` (a `SettingsConfirmation`: question, what is lost, button name, `losesData`): the window asks with an alert and calls `set` only on a yes. `.application` is one application chosen with an open panel (value: its path, "" for none); `.applicationList` a list with plus and minus (value: bundle identifiers). MonocleSettingsUI renders it: the modules' pages are listed in the sidebar of one tab, Features, in an order of use (`CommandsModel.order`; a toolbar tab each would not fit) |
 | `settingsPaneDidChange(_:)` | what your page shows changed by itself (an update finished, a command failed): if the page is on screen it is read again. `observeSettingsPanes` / `removeSettingsPaneObserver` are the settings window's side of it |
 | `add(menuCommand:)` | a status-menu command; `isChecked` makes it an on/off switch with a tick |
 | `setSettingsPresenter(_:)` | the settings window (MonocleSettingsUI) |
@@ -526,15 +556,26 @@ Services are how modules find each other without importing each other:
 needed, not inside `register`**. Frozen service protocols:
 
 - `CurrencyRateSource` (MonocleCurrency provides, MonocleCalc reads);
-- `IndexStatusSource` (MonocleFiles provides): `indexFolders`, `rescan()`, and
-  an `onChange` callback so the index window need not poll.
-  `IndexFolderStatus.path` is the folder exactly as written in
-  `Settings.indexedFolders`;
+- `MathsDetecting` (MonocleCalc provides, MonocleWebSearch asks):
+  `readsAsMaths(_:)` is true for text the calculator takes for maths, with or
+  without an answer yet ("1e3", "5 km", "sqrt(16", "100 usd in", "50% off"), so
+  no web search is offered under a sum on the keys before its answer; false
+  for ordinary text and while the calculator is switched off;
+- `IndexStatusSource` (MonocleFiles provides): `indexFolders`, `rescan()`, an
+  `onChange` callback so the index window need not poll, and the **file search
+  switch**: `isEnabled` and `setEnabled(_:)` (defaults: true, and nothing).
+  While it is off the index reads none of the folders and `indexFolders` is
+  empty; `setEnabled(true)` is the moment the folders are first read, so the
+  moment macOS may ask for access to them. `IndexFolderStatus.path` is the
+  folder exactly as written in `Settings.indexedFolders`; `problem` is a few
+  plain words when a folder cannot be indexed ("Folder not found", "Listed
+  twice", "Scan incomplete"), shown in the folder's row;
 - `SettingsPresenter` (MonocleSettingsUI): `showSettings()` (status menu and
-  Command-comma in the panel), `showIndexManagement()` (status menu > Manage
-  Index…, shown once a presenter and an `IndexStatusSource` exist),
+  Command-comma in the panel), `showIndexManagement()` (status menu > File
+  Search Settings…, shown once a presenter and an `IndexStatusSource` exist),
   `showAbout()` (status menu > About Monocle) and `showWelcome()` (the first
-  launch); the last two default to `showSettings()`;
+  launch: the shortcut, then file search and its folders); the last two
+  default to `showSettings()`;
 - provided by the app: `ThemeCatalog`, and `HotkeyStatusSource` (`activeChord`,
   `pressCount`, `statusLine`, `lastFailure`, and `suspend()` / `resume()` for a
   recorder control; there is no recorder control in MonocleUI).
@@ -603,14 +644,41 @@ needed, not inside `register`**. Frozen service protocols:
   panel around it, the confirmation alert, and the chords a menu bar would
   carry (below); after each show it calls `launcher.launcherDidShow()`, which
   reaches every provider.
+- **Rows that ask first are drawn with an ellipsis** ("Restart…", "Empty
+  Trash…", "Move to Trash…"), as the Apple menu and Finder write such commands.
+  Only the drawing changes: the item's and the action's titles, and so the
+  alert's button, keep their words. In the Tab list it is the action's
+  `needsConfirmation`; in the results the launcher asks the default action of
+  the rows whose kind can ask (`LauncherController.kindsWhoseDefaultMayAsk`:
+  system commands, Quit All Other Apps, Clear Clipboard History), at most once
+  per row and text, so no application's or file's action list is built on a
+  keystroke. An integration test holds every other kind's default to never
+  asking. A notice (an action that failed) has no Command-digit beside it, and
+  the Tab list of a row whose title is a sentence about the typed text (a web
+  search, an Ask row, a clipboard item, an answer) is headed "Actions" alone.
 - **Text that finds nothing** (in the results, or typed into an action list)
   shows one line, "No Results", with the search symbol. It is drawn only: the
   list model stays empty, so it has no selection and no Command-1 hint, and
   Return, a click and Tab do nothing on it. An empty field shows no line, and
-  neither does a keyword with nothing after it yet ("="). Known consequence:
-  text on its way to something ("42" before "42*2", "1e-" before "1e-3*2")
-  shows the line for the keystrokes at which nothing matches, and so would a
-  provider that answers only through a stream, until its first rows arrive.
+  neither does a keyword with nothing after it yet ("="). In the results the
+  line is the **settled** state: it is drawn once the text has stood for
+  `LauncherController.standardSettleDelay` (0.35 s) without finding anything,
+  so text on its way to something ("90" before "90*2", "100 usd in" before a
+  conversion) shows an empty list for the keystrokes at which nothing matches,
+  not a line that flashes in and out. `showsNoResults` is the state;
+  `isNoResultsLineShown` says the line is on screen. The timer is injectable
+  (`scheduleSettle`); `settleDelay: 0` draws at once. The same wait starts
+  when the last row goes without a keystroke (its file was deleted, file
+  search was switched off). (With web searches on, most text ends with "Search
+  Google for …" anyway: what still finds nothing is numbers and maths without
+  an answer, and text after an exclusive keyword.)
+- **Rows held for a stream.** When a keystroke's synchronous rows are none and a
+  provider is still streaming, the rows of the previous text stay drawn, without
+  a selection or Command hints, until the first batch arrives, the streams end,
+  or the settle delay passes (`isHoldingPreviousRows`). The model is the new
+  text's and empty, so Return, a click, Command-digit and Tab do nothing on
+  them. When the synchronous answer is empty and nothing streams, the answer is
+  known and the old rows go at once.
 - **Chords without a menu bar** (`WindowChord`, in MonocleUI). Monocle has no
   main menu, so the chords one would carry are recognised as values and
   carried out by the windows themselves. In the panel: Command-comma opens
@@ -619,17 +687,18 @@ needed, not inside `register`**. Frozen service protocols:
   panel, and so does Command-Q (section 12). In the app's ordinary windows
   (`ChordWindow`: Settings and the timing summary): Command-W, Command-M,
   Command-Q (quits Monocle), the editing chords and Emoji & Symbols.
-- The confirmation alert: the default style; the first button goes ahead and
+- The confirmation alert: the default style, or the critical style for an
+  action that says `losesData` (section 5); the first button goes ahead and
   is the default (its key equivalent is set to Return outright), as in the
   system's own Restart and Empty Trash dialogs; Escape cancels. No button is
-  marked destructive (section 5). Repeated key-downs are dropped while it is
+  marked destructive. Repeated key-downs are dropped while it is
   up, so a Return key still held from choosing the action cannot answer it.
 - The status menu, top to bottom: Show Launcher with the active shortcut beside
   it (`KeyNames.menuKeyEquivalent`); one disabled line per problem, in plain
   words, only when there is one (`HotkeyCenter.problem`, bad settings values,
-  theme files; status numbers stay in the log); Theme; Settings…; Manage Index…
-  (when there is an index); Rescan Now (Show Timing Summary while Option is
-  held); the modules' commands; About Monocle; Quit Monocle (Command-Q).
+  theme files; status numbers stay in the log); Theme; Settings…; File Search
+  Settings… (when there is an index); Rescan Apps and Files (Show Timing Summary
+  while Option is held); the modules' commands; About Monocle; Quit Monocle (Command-Q).
 - `IconCache`: bitmaps keyed by icon (path) and pixel size, rendered on a
   background queue; the keystroke path only reads the cache. The misses of one
   pass over the visible rows go out as one request and come back as one redraw.
@@ -682,6 +751,10 @@ Verified by `swift test` (no window, no hotkey registration, no launch):
   queries; add, remove, rename, slot reuse and arena compaction.
 - Ranking golden tests ("sa", prefix vs mid-word, initials, separators and
   digits, apps never losing to an identically named file).
+- The search key: "e", "é", "É", precomposed and decomposed, all find "École"
+  however it is stored; Greek case; "ø" as "o"; kana and Hangul left alone; the
+  fast scorer against the reference and against an exhaustive oracle on names
+  with accents; `bench` still byte for byte (the published checksums hold).
 - Merge stability, routing (whitespace, exclusive keywords, clashes), the
   ranker hook end to end (real score for brought-back items, routing), the
   selection-preserving refresh after an index change, action registry (default
@@ -721,7 +794,10 @@ Verified by `swift test` (no window, no hotkey registration, no launch):
 - **All modules together** (`MonocleIntegrationTests`, over fakes: made-up
   applications, a made-up running-app list, a recording system control, a
   scripted exchange-rate answer, fixed "installed assistants", a temporary
-  storage root): the harness registers them in the order of `Modules.swift` (a
+  storage root, a made-up home folder in the temporary directory crawled by
+  the real file index, a pasteboard that exists only in the test, the
+  web-search table in memory, the learning store's save run by hand): the
+  harness registers them in the order of `Modules.swift` (a
   test reads that file and fails when the two drift); the app's own
   `register(in:)` entry points register together without a clash and without
   writing anything (they are registered, never started); no keyword is claimed
@@ -744,13 +820,35 @@ Verified by `swift test` (no window, no hotkey registration, no launch):
   answer to scattered letters; `switch ` keeps a running app on row 0 while the
   Switch Control page stays reachable; a pane found through a keyword names it;
   subtitles end alike; Force Quit, Show in Finder, Get Info and the copy
-  actions are worded and behave alike across modules.
+  actions are worded and behave alike across modules. With the last four
+  modules: a file name finds the file, the newest first, with its folder as
+  "~/…"; accented names typed plain or accented; an application before a file
+  of the same name; "w cats" (the search first, no pin), "example.com", "clip"
+  and "clip " (newest first, Return copies through the host); the Chess and
+  Google Chrome example typed, picked and forgotten through the launcher's
+  controller with the real ranker; learning for files and web searches and not
+  for answers or clipboard rows; Browse Into from a folder's Tab list to the
+  folder's contents; clipboard items and keyword searches silent without their
+  keyword, the folder keywords exclusive; **with both switches off nothing of
+  the user's is read, listed or written** (no index, no pasteboard object, no
+  keyword), and switching on at run time brings rows and keywords without a
+  relaunch; the File Search tab and the first-run step driving the real file search
+  through `IndexStatusSource` alone; only Force Quit, Empty Trash and Clear
+  Clipboard History ask with the critical alert.
 - Off-screen pictures with every module registered (`build/snapshots/mixed-*`
   and `settings-module-*`): lists mixing applications, commands, panes, answers,
-  emoji and ask rows in a dark and a light theme, action lists (a running app,
-  an emoji with its skin tones, a settings pane), and each module's settings
-  page. They were looked at; what they showed and what was fixed is in
-  section 14.
+  emoji and ask rows in a dark and a light theme, files next to applications,
+  web searches, the clipboard history, a learned pick, action lists (a running
+  app, an emoji with its skin tones, a settings pane, a folder, a web search, a
+  clipboard item, Forget Learned Pick), and each module's settings page (the
+  ones that scroll also whole, `-whole`). They were looked at; what they
+  showed and what was fixed is in section 14.
+- The launcher's waiting: "No Results" drawn only after the text has stood
+  (a hand-fired timer), called off by the next key; a stream-only provider's
+  previous rows held, unrunnable, until its answer, its end or the delay.
+- The settings window's new controls, over fakes: a button with a
+  confirmation asks and runs only on a yes (and is refused with nobody to
+  ask); the application picker and list; table columns sized by content.
 
 Measured, not asserted (release build with testing enabled, the first 56,636
 names of the synthetic bench corpus, 200 runs per query, one run on a busy
@@ -765,24 +863,61 @@ reviewers found the port level with the benchmark for two letters and more and
 corpus (lighter than the synthetic one) was not timed in this package, so SPEC
 12's 1 ms / 2 ms figures are neither confirmed nor refuted for the port.
 
+**The search key, before and after** (the engine alone, release build, the
+first 56,636 names of the synthetic bench corpus, `files` config, the old and
+the new engine compiled side by side into one process and run in alternation,
+400 runs per query, three runs): over the 54,911 names that are ASCII the sum
+of the fifteen queries' medians moved by +0.4% to +0.7% (13.1 ms to 13.2 ms),
+and the slowest query ("re") by 0.0% to +0.8%. Two queries that match little
+("img", "readme", 0.3 to 0.4 ms) were 3% to 7% slower in every run, 10 to 20
+µs; the scan loop's source is unchanged, so this is taken to be code layout,
+not verified. With the 1,725 accented names included the totals moved by 0.0%
+to +0.8% and a few more names match ("e": 46,590 against 46,519). Building the
+index took 10.1 ms against 7.7 ms (the 1,725 keys). The file module's own
+benchmark on its generated ASCII tree was level (keystroke median 0.33 to 0.36
+ms before and after).
+
 **One keystroke with every provider registered** (`KeystrokeBenchmarkTests`,
 release build with testing enabled, 215 made-up application names, 34 key
 presses typed one letter at a time, 400 runs each in alternation with a
-pipeline holding the applications alone, medians, three runs on one busy
-machine that agreed within 2 µs):
+pipeline holding the applications alone, medians, three runs that agreed
+within 1 µs). All ten providers and the learning ranker, file search on over a
+dozen files, the clipboard history on:
 
-| | Applications alone | All seven providers | Added |
+| | Applications alone | All ten providers | Added |
 |---|---|---|---|
-| Median key | 2.2 µs | 27 µs | 25 µs |
-| Slowest key ("stu a") | 1.1 µs | 52 µs | 51 µs |
-| One letter ("s", 50 rows) | 11 µs | 39 µs | 28 µs |
+| Median key | 2.2 µs | 35 µs | 33 µs |
+| Slowest key ("s", 50 rows) | 11 µs | 70 µs | 59 µs |
+| "stu a" | 1.2 µs | 59 µs | 58 µs |
 
-(Measured again after the second review: three release runs agreed within 2 µs.
-Before it the three rows were 24, 47 and 35 µs with every provider; the
-difference is the settings panes explaining their rows.)
+(With the first seven providers and the four stubs the same run gave 31 µs, 57
+µs and 56 µs: the four new modules and the ranker add about 4 µs at the median
+and 13 µs on "s", most of it file rows being made.)
+
+**The same with a file index of real size** (`FULL BENCH`: the generated tree
+of 61,542 entries, 88 key presses typed a letter at a time towards
+applications, files, a sum, a web search, a command, the clipboard and an
+accented name, 200 runs each, three runs):
+
+| Whole pipeline per keystroke | |
+|---|---|
+| Median | 0.43 ms |
+| p99 | 1.64 to 1.66 ms |
+| Worst of 17,600 | 1.8 to 2.3 ms |
+| Slowest key ("re", and "ré" which is the same query) | median 1.63 ms, p99 1.78 ms |
+| "s" / "safari" / "report" / "budget 20" | 0.90 / 0.11 / 0.82 / 0.28 ms |
+| "2+2*3" / "w cats" / "clip me" / "résumé" | 0.10 / 0.05 / 0.07 / 0.18 ms |
+
+On the slowest key the file provider alone takes 1.33 to 1.38 ms and every
+other provider together about 0.03 ms. That is inside SPEC 3's keystroke
+budget (4 ms at the median, 8 ms at p99, drawing included) and over its
+provisional 1 ms for the engine on one- and two-letter queries, as the engine
+measurements above already said; the generated names come from thirty words,
+so "r" and "re" match nearly everything. A release build asserts 2 ms at the
+median and 4 ms at p99.
 
 So the other providers are not free on a plain application query: together
-they add about 25 µs per key, which is 2.5% of the 1 ms engine budget and 0.7%
+they add about 33 µs per key, which is 3% of the 1 ms engine budget and 0.8%
 of the 4 ms keystroke budget of SPEC 3. Asked one by one for the same texts,
 the System Settings panes take 11 to 34 µs (the kit's search over 51 panes
 and 94 sections, eight rows more than are shown, and the check that each row
@@ -794,7 +929,28 @@ build is about 80 times slower in the settings-pane search (0.5 to 4 ms per
 key), which is why `swift test` asserts only that nothing hangs; the release
 run asserts 250 µs for the slowest key and 125 µs added.
 
+- Round 3 (`IntegratorRound3Tests`, `ReviewCorrectnessRound3Tests`): a phrase
+  that starts with a word keyword still finds files and the web search; a
+  command learned under two letters does not take row 0 of one; the Learning
+  page names a learned search by its own text; browsing a folder ignores the
+  case it is typed in; fallback searches and Ask rows are not learned, nor is a
+  bare keyword; Forget only where something lifts the row; the ellipsis on rows
+  that ask and the kinds that may; no Ask rows under a conversion; "90210" is
+  searched; "g chrome" lists Google Chrome first; the menu-bar glyph
+  (`build/snapshots/status-glyph.png`).
+
 Not verified (needs a person at the keyboard, or was deliberately not run):
+
+- **Quick Look** (round 3): the action now shows the system's Quick Look panel
+  in Monocle's process (QuickLookUI loaded on first use, not linked, since it
+  brings the Contacts frameworks with it) after the launcher has hidden; a
+  controller put after NSApp in the responder chain gives it the file; when it
+  closes Monocle hides so the previous app gets the keyboard back. None of this
+  has run: that the panel appears, takes the keyboard, closes with Space or
+  Escape and hands activation back is the first thing to check.
+- The application icon (`Assets/AppIcon.icns`, drawn by `scripts/make_icon.swift`)
+  in Finder, the About tab, alerts and System Settings, and the drawn monocle
+  glyph in a real menu bar (light, dark, highlighted).
 
 - Anything in `PanelController`, `HotkeyCenter.register` / `suspend` /
   `resume`, `StatusMenuController.install`, `SystemActionHost`,
@@ -814,8 +970,19 @@ Not verified (needs a person at the keyboard, or was deliberately not run):
   chords in the timing window (`ChordWindow`).
 - That "System" follows a change of the Mac's appearance while Monocle runs
   (key-value observation of `NSApp.effectiveAppearance`).
-- The first launch: that the Settings window opens on General once, with the
-  line about the shortcut, and not again.
+- The first launch: that the window opens once on the two steps, that Continue,
+  Back and Done work in a live window, that Done closes it, and that macOS asks
+  about Desktop, Documents and Downloads at that moment and not before (the
+  order is tested over fakes: nothing is read until `setEnabled(true)`).
+- The real permission prompts and the denied path (EPERM) of the file index;
+  FSEvents over long runs, sleep and other volumes; the real pasteboard, its
+  half-second timer and whether macOS shows a privacy notice for it; the
+  application open panel and `NSWorkspace` lookups behind the two new settings
+  controls; the settings window's confirmation sheet; the critical style of
+  the launcher's alert.
+- That key presses interleave with the file index's 0.5 ms slices in a live
+  run loop, and what a keystroke costs on the real home folder.
+- How the settle delay (0.35 s) and the learning weights feel in use.
 - That the non-activating panel takes the keyboard on every show, hides on
   losing key status, and that the field editor draws typed text on the same
   baseline as the cell does (the off-screen pictures draw the cell).
@@ -851,15 +1018,17 @@ Not verified (needs a person at the keyboard, or was deliberately not run):
 
 Recorded so nobody designs around a gap that is deliberate:
 
-- **Learning is a stub.** The hook (section 6) is frozen and tested with
-  doubles; the launcher does not learn until MonocleLearning is filled in.
-- **Non-ASCII matching is byte-exact** (section 3): no Unicode normalisation,
-  no case folding beyond A-Z. It will show with file names. The fix is inside
-  the engine (normalise names and queries to one form at index and query time)
-  and changes no interface.
+- **Matching folds accents for the Latin, Greek and Cyrillic scripts only**
+  (section 3). Letters that expand to two ("ß", "æ") are not expanded, and the
+  providers that match without the engine (system commands, settings panes,
+  emoji, the clipboard filter) compare as they did before.
 - **No streamed cold tier.** The file index answers synchronously (section 2).
-- **Clipboard history holds text and file entries only.** `ItemPayload` has no
-  image or rich-text case and `ActionHost.copyToPasteboard` takes a string.
+- **Clipboard history holds text and file entries only**, and gives a copied
+  set of files back as their paths. `ActionHost` can put a string or one file
+  on the clipboard and nothing else, so formatted text is kept as plain text
+  and images are not kept. What is needed in Core: a call that writes a list
+  of (type, data) representations, with a matching `RecordingActionHost`
+  effect. Reported, not patched around.
 - **The launcher's key set is closed.** Command-Return as the way into an ask
   mode (SPEC 15) is not expressible; the AI module offers typed-text hand-off
   through a keyword and/or a fallback row, and file hand-off through an action.
@@ -878,20 +1047,30 @@ Recorded so nobody designs around a gap that is deliberate:
   is as likely meant for that application, and a launcher that quit on a slip
   of the hand would be gone until the next login. It is never passed on to the
   application behind.
-- **No application chooser in module settings.** `SettingsField.Kind` has text,
-  number, choice, table, button and info. "Keep running" (Running Apps) is
-  therefore a one-column table of bundle identifiers typed by hand, and
-  "Terminal app" (Files & Folders) a path. What is needed in Core: a kind such
-  as `.application` (a Choose… button over an open panel on /Applications,
-  showing icon and name) and a list-of-applications variant with plus and minus
-  under the list, as on the Index tab. Reported, not patched around.
-- **The first launch is one window, not a tour.** With no settings file yet the
-  Settings window opens on General (the shortcut recorder, the theme) with one
-  line saying which shortcut opens the launcher. Folders are not offered:
-  there is no file search to set them for.
-- **Nothing about files is shown until files ship.** No Index tab, no Manage
-  Index… and no Files & Folders page while no module publishes an
-  `IndexStatusSource`; About says "apps, commands and quick answers".
+- **Module settings have no read-only list.** The Learning page lists each
+  learned pick as a row with a Forget button (at most 20, then a count); a list
+  kind with a per-row action would fit better. A table's rows have no identity
+  either: the web-search table is matched to the store by position, with a
+  draft per row inside the module.
+- **The first launch is two steps, not a tour.** With no settings file yet the
+  Settings window shows the shortcut and the theme, with one line saying which
+  shortcut opens the launcher, then offers file search with the standard
+  folders to tick. File search is off until Done is clicked there, so nothing
+  of the user's is read and macOS asks for nothing before that; closing the
+  window instead leaves it off (Settings > File Search turns it on later).
+- **File search and the clipboard history are off until switched on.** Both
+  read the user's own things, so a fresh installation has neither: the file
+  index is made when the switch goes on (the first-run step, or the Index
+  tab), the clipboard watcher when its switch does (its page, or the status
+  menu). While off, neither module creates the object that could read.
+- **Files are shown by file name**, extension included, not by Finder's display
+  name (that needs the disk on the keystroke path or a second column in the
+  index). The folder rules the File Search tab shows are Core's nine names; the file
+  index also skips its kit's further defaults (`dist`, `venv`, `Carthage`, …),
+  which the tab does not list.
+- **Nothing learned is pruned when an item disappears.** A provider answering
+  nil may only mean its index is still loading; a vanished item costs nothing
+  and ages out by the kit's 365-day rule.
 - **Scoring is not tuned further here.** Known and left for learning to
   outweigh: initials are penalised by the length of the first word ("am":
   Audio MIDI Setup before Activity Monitor), and one-letter queries order all
@@ -930,25 +1109,28 @@ Recorded so nobody designs around a gap that is deliberate:
 
 **Registration order** (`Sources/Monocle/Modules.swift`): Apps, RunningApps,
 Files, Calc, Currency, WebSearch, Clipboard, Emoji, SystemCommands,
-SettingsPanes, Actions, AI, Learning, SettingsUI. Files, WebSearch, Clipboard
-and Learning are stubs: there are **no file or folder rows, no web searches,
-no clipboard history and no learning** yet. The actions for files and folders
-(MonocleActions, MonocleAI) are registered and tested and wait for those rows.
+SettingsPanes, Actions, AI, Learning, SettingsUI. All fourteen are implemented.
+Learning registers no provider: it is the ranker, the Forget action and a
+settings page.
 
 | Provider id | Rows (kind) | Keywords | Without a keyword |
 |---|---|---|---|
 | `apps` | applications (`app`) | none | matches names |
-| `runningApps` | running apps (`runningApp`), Quit All Other Apps and Hide Others (`runningAppsCommand`) | `running `, `quit ` (exclusive), `switch ` (not exclusive: its rows are pinned above what the others answer) | only the two commands, and only to the start of their names, from two letters on ("hi", "quit a"); never scattered letters or a later word |
-| `calc` | one answer (`calculation`, pinned above matches) | `=` (exclusive) | only for text that is maths and computes something |
-| `emoji` | emoji and symbol characters (`emoji`) | `:`, `emoji ` (exclusive) | nothing |
+| `runningApps` | running apps (`runningApp`), Quit All Other Apps and Hide Others (`runningAppsCommand`) | `running `, `quit `, `switch ` (none exclusive: their rows are pinned above what the others answer, so "quit smoking" and a file called "Running Log" are still found) | only the two commands, and only to the start of their names, from two letters on ("hi", "quit a"); never scattered letters or a later word |
+| `files` | files and folders (`file`, `folder`; packages are files), only while file search is switched on | `~/` and `/` (exclusive; Browse Into), declared only while it is on | matches names; the newest of equally good matches first |
+| `calc` | one answer (`calculation`, pinned above matches) | `=` (exclusive) | only for text that is maths and computes something (a number with its exponent still to come, "1e", and a percentage of nothing yet, "50% off", have no answer) |
+| `websearch` | web searches and typed addresses (`webSearch`) | one word per search engine, as SearchKit ships them (`g `, `w `, `yt `, `maps `, `a `, `r `, …; none exclusive; the table is the user's to edit) | "Open example.com" for a typed address; in the fallback tier, under everything: "Search Google for …" for any text that is neither a short number or sum nor what the calculator reads as maths (`MathsDetecting`); a number of four digits or more ("90210", "2026") is searched; none under a keyword search ("w cats"), none for a launcher word alone ("quit "), the question after `ask`/`claude`/`gemini`; and the engine itself for a keyword typed alone |
+| `clipboard` | what was copied (`clipboard`, pinned above matches), Show and Clear Clipboard History (`clipboardCommand`), only while the history is switched on | `clip `, `clipboard ` (not exclusive) | only the two commands, to the start of their names or of a word in them, from two letters on, and only while there is a history |
+| `emoji` | emoji and symbol characters (`emoji`) | `:` (exclusive), `emoji ` (not exclusive: at most 40 emoji, pinned above what the others answer) | nothing |
 | `system` | system commands (`systemCommand`), under the app's names (`SystemCommandCatalogue.monocle`) | none | whole phrase, prefix or word prefix of a title or another name |
 | `settingsPanes` | System Settings panes and sections (`settingsPane`) | none | titles and keywords, at most 8 rows; a row found through a keyword names it in its subtitle, scattered letters of a keyword find nothing |
-| `ai` | Ask Claude / Ask Gemini (`ai.prompt`, pinned below matches), new-chat commands (`ai.command`) | `ask `, `claude `, `gemini ` (not exclusive) | ask rows for three or more words or a question mark; commands by name |
+| `ai` | Ask Claude / Ask Gemini (`ai.prompt`, pinned below matches), new-chat commands (`ai.command`) | `ask `, `claude `, `gemini ` (not exclusive) | ask rows for three or more words or a question mark, never for what the calculator reads as maths ("100 usd in eur"); commands by name |
 
 **Kind ranks** (who is first among equal scores; lower is earlier): `app` 0,
 `runningApp` 0, `calculation` 1, `text` 2, `action` 3, `runningAppsCommand` 3,
-`systemCommand` 4, `ai.command` 4, `settingsPane` 5, `clipboard` 5,
-`webSearch` 6, `ai.prompt` 7, `emoji` 10 (the default), `folder` 20, `file` 21.
+`clipboardCommand` 3, `systemCommand` 4, `ai.command` 4, `settingsPane` 5,
+`clipboard` 5, `webSearch` 6, `ai.prompt` 7, `emoji` 10 (the default),
+`folder` 20, `file` 21.
 Scores come first, so the ranks only decide ties, and the providers without an
 engine place their rows on the engine's scale so that ties happen where they
 should:
@@ -967,15 +1149,52 @@ should:
   PowerPoint for "power", Adobe Lightroom for "li". If the command's own title
   matches at least as well ("lock", "display"), the title's score is used.
 - Everything weaker (keywords, later words, sections) scores below a prefix.
+- A file scores with the `files` config, whose bonuses are at or below the
+  `apps` ones: on an equally good match a file ties an application at best, and
+  the application wins the tie. Fifty applications fill a one-letter list
+  before any file.
+- A web search asked for by keyword ("yt cats") scores as a prefix match of the
+  whole text, so it sits among the real results; an application whose name
+  starts with the same text ties and comes first. A one-letter keyword ("g",
+  "a", "w", "r") scores 16 under that (`WebSearchProvider.oneLetterKeywordDeficit`):
+  an application that matches the letter at its name start and the rest at a
+  later word ("g chrome" for Google Chrome, "a photo" for Affinity Photo) is
+  above the search; one that only contains the letters stays under it.
+- The tiers: a learned pick (`PinLevel.learned`) above everything; the answers
+  (`PinLevel.answer`: a calculation, the clipboard under its keyword, running
+  apps under `switch`); ordinary matches; and the fallbacks
+  (`PinLevel.fallback`), in which a question's web search (rank 6) comes before
+  the assistants' ask rows (rank 7), and an `ask` keyword puts those first.
 
-**No row is shadowed by an exclusive keyword.** `running `, `quit ` and
-`emoji ` are the exclusive word keywords; a test sweeps every pane, section,
-command title and other name for one that starts with such a keyword and its
-space. ("Switch Control" did, which is why `switch ` is not exclusive.) An
-installed application called "Quit …", "Running …" or "Emoji …" would still be
-found only up to the space; its first word alone finds it.
+**What learning does.** Every pick is remembered under the typed text, except
+rows of kind calculation, text, action and clipboard, and except the rows that
+stand for whatever was typed (the fallback web searches, the assistants' Ask
+rows) and picks made under a keyword with nothing after it ("quit ", "w "):
+of those only the use is counted. One pick adds 12 to the row's score for that
+text, two 18, tending to 24; half of that per character for the neighbouring
+texts ("c" and "chr" for "ch"), nothing three characters away, and that
+neighbour boost goes into the score of applications, files and folders only
+(`LearnedRanker.neighbourBoostedKinds`): on a one-letter text every name-start
+match ties, so a command learned under "sl" would otherwise take row 0 of "s"
+and Return would sleep the Mac. The same pick twice running is pinned to row 0
+for exactly that text. Usage over time (30-day half-life) goes into `tieBreak`
+only. So after picking a file twice for "bud" it is first for "bud", ranks
+higher for "bu" and a little higher for "b", where it can pass the
+applications that start with B; "bl" and everything else are untouched. With
+an exclusive keyword and two or fewer characters after it, only what was
+learned for exactly that text applies. Forget Learned Pick is offered only on a
+row the memory lifts.
 
-**Wording.** One name for one thing, in every module: Rescan Now; Shortcut;
+**No row is shadowed by an exclusive keyword.** There is no exclusive word
+keyword any more: `switch ` stopped being one because of "Switch Control", and
+`running `, `quit ` and `emoji ` in round 3, because a file ("Running Log.xlsx")
+or a phrase ("quit smoking") may start with them and found nothing at all, not
+even a web search. Each pins the rows it asks for (`PinLevel.answer`) above what
+the others answer for the text as typed. The sweep stays for any word keyword
+made exclusive later. The exclusive keywords left are signs: `=`, `:`, `~/`, `/`.
+
+**Wording.** One name for one thing, in every module: Rescan Now (on the File
+Search tab; Rescan Apps and Files in the status menu, which reloads every provider); Shortcut;
 Escape; "Rates from <day>"; Get Info (also for applications); Copy <the thing>
 with the Copy symbol, closing the launcher; Show in Finder with the enclosing
 folder, home as "~"; Force Quit asking in the system's words. Subtitles are
@@ -997,10 +1216,17 @@ Desktop, Hide Others.
 **Actions per kind.** `app`: MonocleApps (Open, the default; Show in Finder),
 then MonocleActions (Hide, Get Info, Copy Bundle Identifier, Copy Path, Quit,
 Force Quit; the three about a running app only while it runs). `file`,
-`folder`: MonocleActions (Open the default) and MonocleAI (Send to Claude,
-Open in Claude Code). Each provider module owns the default of the kinds it
-issues. No action id is offered twice for one item, and the destructive ones
-are last.
+`folder`: MonocleActions (Open the default; Show in Finder, Open With…, Quick
+Look, Copy Path, Copy, Copy Name, Get Info, Move to Trash; for a folder also
+Browse Into and Open in Terminal) and MonocleAI (Send to Claude, Open in Claude
+Code). `webSearch`: MonocleWebSearch (Open in Browser the default, Copy Link,
+Search With…). `clipboard`: MonocleClipboard (Copy Text, Copy File or Copy
+Paths the default; Copy Path, Pin or Unpin, Delete from Clipboard History);
+`clipboardCommand`: Show, and Clear, which asks. For every kind, last of the
+harmless ones: Forget Learned Pick (MonocleLearning), only on a row the ranker
+ranks higher for the typed text. Each provider module owns the default of the
+kinds it issues. No action id is offered twice for one item, and the
+destructive ones are last.
 
 **Additions to the frozen interfaces** made while putting the modules together
 (new parameters and protocol members have defaults, except the two `ActionHost`
@@ -1021,6 +1247,39 @@ which every exhaustive `switch` over it must handle):
 | `WindowChord`, `ChordWindow`, `KeyNames` in MonocleUI (moved from MonocleSettingsUI, now public) | the panel, the timing window and the status menu need the same chords and key names as the settings window |
 | `ThemeStore.automaticName`, `systemIsDark`, `isAutomatic(_:)`; `find` resolves "System" | a theme that follows the Mac's appearance |
 | `StatusMenuModel.launcherShortcut` in place of `hotkeyLine`; `StatusMenuController.onAbout` | the status menu shows commands and problems, not a delivery counter |
+
+**The second round: additions to the interfaces** (all additive; a `switch`
+over `SettingsField.Kind` must handle the two new cases):
+
+| Addition | Why |
+|---|---|
+| `IndexStatusSource.isEnabled`, `setEnabled(_:)` (defaults: true, nothing); `IndexFolderStatus.problem` | MonocleFiles kept its master switch in its own settings and the settings window could not reach it: the first-run step wrote the folders and file search stayed off. One switch now, on the File Search tab and in the first-run step; MonocleFiles has no page of its own. A missing or duplicate folder can be said in its row |
+| `Action.losesData`; `PanelController.alertStyle(losesData:)`; `confirmationText` returns it in place of `isDestructive` | the critical alert for exactly the actions that destroy something for good (section 5) |
+| `SettingsField.confirmation` (`SettingsConfirmation`) | three modules had a button that deletes or resets and no way to ask first: Learning asked on the page itself, Web Searches did not ask, Clipboard left the button out |
+| `SettingsField.Kind.application(placeholder:)`, `.applicationList` | "Keep running", "Never record from" and "Terminal app" were bundle identifiers and a path typed by hand (section 12 of the first round) |
+| `MatchEngine.searchKey(_:)`, `ScoringConfig.foldsAccents`, `ReferenceScorer.matchBytes(_:config:)` | accents, case and normal form no longer matter when matching (section 3) |
+| `MathsDetecting` (`readsAsMaths(_:)`), provided by MonocleCalc | MonocleWebSearch could only ask the provider called "calc" whether it shows an answer, so a sum that has none yet ("1e3", "5 km", "50% off", and "1e" once CalcKit stopped answering it) got "Search Google for …" under it for a keystroke |
+| `QueryPipeline.pendingStreams`, `isAwaitingStreams`, `onStreamsFinished` | the launcher has to know that a query's answer is still coming to hold the previous rows for it |
+| `LauncherController.settleDelay`, `scheduleSettle`, `standardSettleDelay`, `isNoResultsLineShown`, `isHoldingPreviousRows` | "No Results" as the settled state; rows held for a stream (section 9) |
+| `RecordingProviderHost.onKeywordsChange` (MonocleTestSupport) | a test that owns a pipeline reloads its keywords as the app does (file search declares `~/` and `/` only once it is on) |
+| In MonocleSettingsUI: `ApplicationCatalog`, `SettingsConfirmer`, `ModuleFieldServices`; `Form.wideRow`; content-sized table columns; a page is read again after a table edit | the machine-facing halves of the two new field kinds and of the confirming button, injectable so no test looks up an application or shows an alert; a three-column table gets the whole width of the page |
+| In CalcKit (`../kits/CalcKit`): a number followed by a bare "e" at the end of the input is incomplete and left out; a percentage followed by "of" or "off" and nothing has no answer | "1e" and "2e" flashed 2.718… and 5.436… on the way to "1e3"; "50% off" answered 0.5 |
+
+**What the pictures showed this time, and what was changed because of them.**
+The web-search table had three equal columns in the narrow control column: a
+URL showed ten characters and "Google Maps" was cut (the table now has the
+page's whole width, its label above it, and columns as wide as their content).
+An application that is not installed was listed with its identifier cut in the
+middle to make room for "Not installed" (the identifier is shown whole, with an
+outlined icon and a tooltip). The label of the Terminal chooser sat above the
+line of the application's name (it is set against the picker's top edge now).
+With the test's home folder spelled differently from the index's, Browse Into
+and Show in Finder showed a long absolute path instead of "~/Projects" (the
+harness now gives MonocleActions the same home folder as the file index; in the
+app both are the user's home folder). The lists that mix files, applications,
+web searches and the clipboard, the folder's action list, the learned pick on
+row 0 and its Forget action, the Index tab switched off and with a folder that
+is missing, and the first-run step draw without clipping.
 
 **What the pictures showed, and what was changed because of them.** Action
 rows without a subtitle had the title sitting high in the row (now centred,
@@ -1047,10 +1306,11 @@ its destructive button; the status menu lost its delivery counter and gained
 the shortcut, About and Command-Q; Command-W and Command-Q work in the panel
 and the timing window; text that finds nothing says "No Results"; "System"
 follows the Mac's appearance; the first launch opens Settings once. Left for
-the owner: "1e" and "2e" still read as a number times e (as "2pi" does), and
-"50% off" answers 0.5 (both CalcKit's reading); the kits still hold the old
-strings (`StandardCommands`, `StandardActions`, HandoffKit's `Actions`), which
-the adapters replace; SPEC 4 still says "Show Info" for applications.
+the owner at the time, and closed since: "1e" and "2e" read as a number times e,
+and "50% off" answered 0.5 (CalcKit now has no answer for either). Still as
+they were: the kits hold the old strings (`StandardCommands`,
+`StandardActions`, HandoffKit's `Actions`), which the adapters replace; SPEC 4
+still says "Show Info" for applications.
 
 **Decisions taken here that the owner may want to revisit.** Under the `quit`
 keyword Return quits the selected app (elsewhere it switches to it), and each
@@ -1067,4 +1327,67 @@ Show or Hide Hidden Files ask first although the kit runs them at once
 (`SystemCommandCatalogue.rewordings`). The dark-mode command is titled Turn
 Dark Mode On or Off, not the reviewer's Switch Appearance, so that "dark" is
 still in the title. Command-Q in the panel closes it (section 12).
+
+From the second round: numbers and signs on their own ("42", "2+", "1,234.5"),
+and any text the calculator reads as maths ("1e3", "5 km", "100 usd in",
+"50% off"), get no web search, so a sum being typed does not flash one on the
+keys before its answer; "g 42" still searches. Round 3: a bare number of four
+digits or more ("90210", "2026", "#10442") is searched (a sum typed from it
+shows the search for those keystrokes). (The detector knows whole
+words only: "100 u" and "100 usd i", one letter into a unit, are not maths to
+it and do show the search for that keystroke.) Text like "5 km" on its own
+therefore ends in "No Results", not in a search (so do dates and numbers with
+a hyphen, which the calculator reads as sums). A web keyword typed alone ("w")
+adds its engine as one row in the fallback tier, above "Search Google for “w”".
+"w cats" no longer lists "Search Google for “w cats”" under the Wikipedia row;
+"switch s", "clip art" and "quit smoking" are searched as typed (a phrase that
+starts with a launcher word). Copying from the plain clipboard list is not a pick, so learned
+usage never lifts an old copy above newer ones; deleting one clipboard item
+does not ask, clearing all of them does. The status menu's Clipboard History
+switch can turn recording on without the settings page having been seen.
+Restore Defaults… (web searches) and Forget Everything… (learning) ask first; turning
+file search off deletes the index's snapshot and keeps the folder list. One
+learned pick already lifts Google Chrome over Chess for "ch" (72 against 64)
+before the second pick pins it. "No Results" waits 0.35 s.
+
+**The third review** (correctness and polish, against the app with files, web
+searches, clipboard history and learning in) changed: the word keywords are
+not exclusive (above); learning (above); Browse Into ignores the case a folder
+is typed in (`FileCatalog.entry(forPath:ignoringCase:)`, for typed paths only);
+the fallback searches (the `websearch` row of the table); no Ask rows under
+maths; a one-letter keyword search under an application that spells it; the
+ellipsis rule (section 9); Quick Look through the system's panel (section 11);
+the log holds an error's domain and code, never its description (which names
+the file); file actions say what they do ("Opens in Preview", "Choose an app",
+"Shows a preview") instead of repeating the name; Quick Look closes the
+launcher. Settings: the Features sidebar is in an order of use (Calculator,
+Currency, Web Searches, Clipboard History, Emoji, Assistants, Running Apps,
+System Commands, System Settings, Open in Terminal, Learning;
+`CommandsModel.order`), the Menu Bar page that repeated the Clipboard History
+switch is gone, the Settings Panes page is called System Settings and the
+Terminal page Open in Terminal ("Open folders in", showing the default app as
+itself), the Index tab is File Search (status menu: File Search Settings…), the
+privacy pane is "Files & Folders" as macOS spells it, the Clipboard History page
+is the switch, a status line, the limits, the apps and Clear… last, apps that
+are not installed are listed by name ("Bitwarden", "Not installed"), a folder's
+problem is a badge in a word or two ("Not Found", "Incomplete"), the exclusion
+field is "Names matching", Restore Defaults… and Forget Everything… end in an
+ellipsis, the web-search page shows a status line only for a problem, the
+currency row is "Status", the theme preview's rows say what real rows say, and
+the commands' captions no longer end in "(asks first)". The bundle has an
+application icon and a copyright line, and says why it asks for removable and
+network volumes; the menu bar shows a drawn monocle, not the system's
+magnifying glass.
+
+Left as they were, for the owner: Command-Q in the panel closes it (section
+12); the default theme is Claude Dark, not System; "quit " and Return quits the
+app in front without asking (the row says so), and deleting one clipboard item
+does not ask; Turn Dark Mode On or Off and Show or Hide Hidden Files keep their
+two-state titles (a title by state needs a state query the module does not
+have); "3 m", "2 weeks" and dates still end in No Results; "switch s" and
+"clip art" still offer a Google search of the whole phrase; "Never record from"
+attributes a copy to the app in front when the poller sees it, up to about a
+second later (its help says "while one of these apps is in front"); the
+web-search table keeps its own add and remove buttons; SettingsPanesKit titles
+the privacy pane "Files and Folders" (its owner's to change).
 

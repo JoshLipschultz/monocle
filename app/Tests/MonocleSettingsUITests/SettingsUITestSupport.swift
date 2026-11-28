@@ -22,13 +22,61 @@ final class FakeHotkey: HotkeyStatusSource {
     func resume() { calls.append("resume") }
 }
 
+/// An index that reads nothing: it only keeps what it was told and how often it was switched.
 @MainActor
 final class FakeIndex: IndexStatusSource {
     var indexFolders: [IndexFolderStatus]
     var rescans = 0
     var onChange: (@MainActor () -> Void)?
-    init(_ folders: [IndexFolderStatus]) { indexFolders = folders }
+    var isEnabled: Bool
+    /// Every `setEnabled` call, in order.
+    var switched: [Bool] = []
+    init(_ folders: [IndexFolderStatus], enabled: Bool = true) { indexFolders = folders; isEnabled = enabled }
     func rescan() { rescans += 1 }
+    func setEnabled(_ enabled: Bool) {
+        switched.append(enabled)
+        isEnabled = enabled
+        onChange?()
+    }
+}
+
+/// Made-up applications: nothing is looked up on this Mac and no open panel is run.
+@MainActor
+final class FakeApplications: ApplicationCatalog {
+    static let quill = ApplicationInfo(name: "Quill", bundleID: "fixture.quill", path: "/Fixtures/Applications/Quill.app", icon: tile(0.58))
+    static let lantern = ApplicationInfo(name: "Lantern", bundleID: "fixture.lantern", path: "/Fixtures/Applications/Lantern.app", icon: tile(0.08))
+    static let harbor = ApplicationInfo(name: "Harbor Mail", bundleID: "fixture.harbormail", path: "/Fixtures/Applications/Harbor Mail.app", icon: tile(0.33))
+    var installed = [FakeApplications.quill, FakeApplications.lantern, FakeApplications.harbor]
+    /// What the open panel "returns".
+    var answer: [ApplicationInfo] = []
+    var asked: [Bool] = []
+
+    func application(bundleID: String) -> ApplicationInfo? { installed.first { $0.bundleID?.lowercased() == bundleID.lowercased() } }
+    func application(path: String) -> ApplicationInfo? { installed.first { $0.path == path } }
+    func chooseApplications(attachedTo window: NSWindow?, allowsMultiple: Bool, completion: @escaping @MainActor ([ApplicationInfo]) -> Void) {
+        asked.append(allowsMultiple)
+        completion(answer)
+    }
+
+    /// A coloured tile standing in for an application's icon.
+    static func tile(_ hue: CGFloat) -> NSImage {
+        NSImage(size: NSSize(width: 32, height: 32), flipped: false) { rect in
+            NSColor(hue: hue, saturation: 0.6, brightness: 0.85, alpha: 1).setFill()
+            NSBezierPath(roundedRect: rect.insetBy(dx: 2, dy: 2), xRadius: 7, yRadius: 7).fill()
+            return true
+        }
+    }
+}
+
+/// Stands in for the alert: writes down what it was asked and answers what the test set.
+@MainActor
+final class FakeConfirmer: SettingsConfirmer {
+    var answer = false
+    var asked: [SettingsConfirmation] = []
+    func confirm(_ confirmation: SettingsConfirmation, attachedTo window: NSWindow?, completion: @escaping @MainActor (Bool) -> Void) {
+        asked.append(confirmation)
+        completion(answer)
+    }
 }
 
 @MainActor

@@ -46,8 +46,13 @@ final class AIProvider: Provider {
     /// The ask rows of the latest query that had any, by id, for `item(for:)` (at most two).
     private var lastAskItems: [ItemID: Item] = [:]
 
-    init(environment: HandoffEnvironment) {
+    /// Whether the calculator reads a text as maths (`MathsDetecting`, looked up when a text is
+    /// typed): such text gets an answer, or will, and no Ask rows under it.
+    private let readsAsMaths: @MainActor (String) -> Bool
+
+    init(environment: HandoffEnvironment, readsAsMaths: @escaping @MainActor (String) -> Bool = { _ in false }) {
         self.environment = environment
+        self.readsAsMaths = readsAsMaths
         rebuildCommands()
     }
 
@@ -130,7 +135,9 @@ final class AIProvider: Provider {
             // Asked for by name: ahead of the other fallbacks (web searches), still below real results.
             score = ScoreScale.prefixMatch(queryLength: keyword.prefix.count)
         } else {
-            guard environment.options.askFallback, Self.readsLikeAQuestion(text) else { return }
+            // Unasked, and never under a sum or a conversion ("100 usd in eur"): the web
+            // search's fallback asks the calculator the same question.
+            guard environment.options.askFallback, Self.readsLikeAQuestion(text), !readsAsMaths(text) else { return }
             apps = HandoffApp.allCases
             score = 0
         }

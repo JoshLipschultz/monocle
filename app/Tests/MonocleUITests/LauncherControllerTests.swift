@@ -96,6 +96,205 @@ final class LauncherControllerTests: XCTestCase {
         XCTAssertEqual(hides, 1)
     }
 
+    // MARK: Text that finds nothing yet
+
+    /// Typing towards something: the keystrokes at which nothing matches show an empty list, not
+    /// a "No Results" line that flashes in and out. The line is drawn once the text has stood
+    /// for the delay; the next key calls the timer off.
+    func testNoResultsIsAnnouncedOnlyOnceTheTextHasStood() {
+        let timer = ManualSettleTimer()
+        let rig = Rig(theme: .fallback, settleDelay: 0.35, timer: timer)
+        let c = rig.controller
+        XCTAssertEqual(LauncherController.standardSettleDelay, 0.35)
+
+        c.type("sa")
+        let rows = c.content.list.shownRowCount
+        XCTAssertGreaterThan(rows, 1)
+        XCTAssertEqual(timer.waiting, 0, "something was found: nothing to wait for")
+
+        // Nothing matches: the result set is known and empty, so the old rows go at once (they
+        // would be a lie), and nothing is said yet.
+        c.type("saqqq")
+        XCTAssertTrue(c.results.isEmpty)
+        XCTAssertTrue(c.showsNoResults, "the state: a search that found nothing")
+        XCTAssertFalse(c.isNoResultsLineShown, "but not announced yet")
+        XCTAssertFalse(c.isHoldingPreviousRows)
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        XCTAssertEqual(timer.delays, [0.35])
+        // Still typing: each key starts the wait again, and the line never shows.
+        c.type("saqqqz")
+        XCTAssertEqual(timer.waiting, 1, "the earlier timer was called off")
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        // The text arrives at something: rows at once, and the timer is called off.
+        c.type("sal")
+        XCTAssertGreaterThan(c.content.list.shownRowCount, 0)
+        XCTAssertEqual(timer.waiting, 0)
+        timer.fire()
+        XCTAssertFalse(c.isNoResultsLineShown)
+
+        // The user stops on text that finds nothing: after the delay the line says so.
+        c.type("zzzzqq")
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        timer.fire()
+        XCTAssertTrue(c.isNoResultsLineShown)
+        XCTAssertEqual(c.content.list.shownRowCount, 1)
+        XCTAssertNil(c.selectedItem)
+        c.handle(.returnKey)
+        XCTAssertEqual(rig.host.effects, [], "the line cannot be acted on")
+        // It goes with the next key that finds something, and with an emptied field.
+        c.type("sa")
+        XCTAssertEqual(c.content.list.shownRowCount, rows)
+        c.type("zzzzqq")
+        timer.fire()
+        c.type("")
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        XCTAssertFalse(c.isNoResultsLineShown)
+        XCTAssertEqual(timer.waiting, 0)
+
+        // Hiding calls a waiting timer off; a stale one firing later draws nothing.
+        c.type("zzzzqq")
+        c.reset()
+        XCTAssertEqual(timer.waiting, 0)
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+
+        // An action list filtered down to nothing says so at once: there is nothing to wait for.
+        c.type("sa")
+        c.handle(.tab)
+        c.type("zzzzqq")
+        XCTAssertTrue(c.isNoResultsLineShown)
+        XCTAssertEqual(c.content.list.shownRowCount, 1)
+    }
+
+    /// The last row can also go without a keystroke: its item was deleted, or its provider was
+    /// switched off, while the text stands. The list then says "No Results" as it would have
+    /// had the text never matched, after the same wait.
+    func testNoResultsFollowsWhenAnIndexChangeTakesTheLastRow() {
+        @MainActor final class Vanishing: Provider {
+            let id: ProviderID = "vanishing"
+            var names = ["Zebra Crossing"]
+            func query(_ query: Query, into results: inout [Candidate]) {
+                for name in names where name.lowercased().hasPrefix(query.text.lowercased()) && !query.text.isEmpty {
+                    results.append(Candidate(item: Item(id: ItemID(provider: id, key: name), kind: .file, title: name, icon: .symbol("folder")),
+                                             score: 50))
+                }
+            }
+        }
+        let vanishing = Vanishing()
+        let timer = ManualSettleTimer()
+        let rig = Rig(theme: .fallback, extraProviders: [vanishing], settleDelay: 0.35, timer: timer)
+        let c = rig.controller
+        c.type("zebra")
+        XCTAssertEqual(c.content.list.shownRowCount, 1)
+        XCTAssertEqual(timer.waiting, 0)
+        vanishing.names = []
+        c.indexChanged("vanishing")
+        XCTAssertTrue(c.results.isEmpty)
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        XCTAssertFalse(c.isNoResultsLineShown)
+        XCTAssertEqual(timer.waiting, 1, "the wait starts when the last row goes")
+        c.indexChanged("vanishing")
+        XCTAssertEqual(timer.waiting, 1, "and is not started twice")
+        timer.fire()
+        XCTAssertTrue(c.isNoResultsLineShown)
+        // The item comes back: the row replaces the line.
+        vanishing.names = ["Zebra Crossing"]
+        c.indexChanged("vanishing")
+        XCTAssertFalse(c.isNoResultsLineShown)
+        XCTAssertEqual(c.content.list.shownRowCount, 1)
+        XCTAssertEqual(c.selectedItem?.title, "Zebra Crossing")
+        // With no delay configured the line is there at once.
+        let immediate = Rig(theme: .fallback, extraProviders: [vanishing])
+        immediate.controller.type("zebra")
+        vanishing.names = []
+        immediate.controller.indexChanged("vanishing")
+        XCTAssertTrue(immediate.controller.isNoResultsLineShown)
+    }
+
+    /// A provider that answers only through a stream no longer empties the list on every key:
+    /// the previous rows stay drawn until the new rows arrive. They are a picture of the old
+    /// text, so nothing can be run on them.
+    func testRowsOfTheLastTextStayUntilAStreamedAnswerArrives() async throws {
+        let slow = StreamOnlyProvider()
+        let timer = ManualSettleTimer()
+        let icons = IconCache(renderer: { icon, px in syntheticIcon(icon, px) })
+        let host = RecordingHost()
+        let ranker = RecordingRanker()
+        let c = LauncherController(theme: .fallback, visibleRows: 9, scale: 2, pipeline: QueryPipeline(providers: [slow], ranker: ranker),
+                                   actions: sampleActions(), icons: icons, actionHost: host,
+                                   clock: FixedClock(date: Date(timeIntervalSince1970: 1_800_000_000)), settleDelay: 0.35)
+        c.scheduleSettle = { delay, work in timer.schedule(delay, work) }
+        func turn() async { for _ in 0..<5 { await Task.yield() }; try? await Task.sleep(nanoseconds: 5_000_000) }
+
+        // The first text: nothing to hold, nothing known yet, so an empty list (and no "No Results").
+        c.type("c")
+        XCTAssertTrue(c.pipeline.isAwaitingStreams)
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        XCTAssertFalse(c.isNoResultsLineShown)
+        slow.send(["cats", "cars"], for: "c")
+        await turn()
+        XCTAssertEqual(c.results.map(\.item.title), ["cars", "cats"])
+        XCTAssertEqual(c.content.list.shownRowCount, 2)
+        XCTAssertEqual(timer.waiting, 0, "the answer came: the timer is called off")
+
+        // The next key: the stream has not answered yet. The two rows stay on screen...
+        c.type("ca")
+        XCTAssertTrue(c.results.isEmpty, "the model is the new text's: empty until its rows arrive")
+        XCTAssertTrue(c.isHoldingPreviousRows)
+        XCTAssertEqual(c.content.list.shownRowCount, 2)
+        XCTAssertFalse(c.isNoResultsLineShown)
+        // ...as a picture only: Return, a click, Command-1 and Tab do nothing on them.
+        XCTAssertNil(c.selectedItem)
+        c.handle(.returnKey)
+        c.click(slot: 0)
+        c.handle(.commandDigit(1))
+        c.handle(.tab)
+        XCTAssertEqual(host.effects, [])
+        XCTAssertEqual(ranker.events.count, 0)
+        XCTAssertEqual(c.mode, .results)
+        // The new rows replace them, selected and runnable.
+        slow.send(["cats"], for: "ca")
+        await turn()
+        XCTAssertFalse(c.isHoldingPreviousRows)
+        XCTAssertEqual(c.results.map(\.item.title), ["cats"])
+        XCTAssertEqual(c.content.list.shownRowCount, 1)
+        XCTAssertEqual(c.selectedItem?.title, "cats")
+
+        // A text the slow source has nothing for: the old row is held until the stream ends, then
+        // goes; "No Results" follows once the text has stood.
+        c.type("caq")
+        XCTAssertTrue(c.isHoldingPreviousRows)
+        XCTAssertEqual(c.content.list.shownRowCount, 1)
+        slow.finish("caq")
+        await turn()
+        XCTAssertFalse(c.pipeline.isAwaitingStreams)
+        XCTAssertFalse(c.isHoldingPreviousRows)
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        XCTAssertFalse(c.isNoResultsLineShown, "the text has not stood yet")
+        timer.fire()
+        XCTAssertTrue(c.isNoResultsLineShown)
+
+        // A source that takes longer than the delay: the held rows are let go when it passes
+        // (they are not kept indefinitely), and nothing is announced while it may still answer.
+        c.type("c")
+        slow.send(["cats"], for: "c")
+        await turn()
+        c.type("ca")
+        XCTAssertTrue(c.isHoldingPreviousRows)
+        timer.fire()
+        XCTAssertFalse(c.isHoldingPreviousRows)
+        XCTAssertEqual(c.content.list.shownRowCount, 0)
+        XCTAssertFalse(c.isNoResultsLineShown, "the source may still answer")
+        slow.finish("ca")
+        await turn()
+        XCTAssertTrue(c.isNoResultsLineShown, "it ended with nothing, and the text has stood")
+        // The stream of a text that was typed over is ignored when it ends.
+        c.type("c")
+        c.type("ca")
+        slow.finish("c")
+        await turn()
+        XCTAssertTrue(c.pipeline.isAwaitingStreams)
+    }
+
     /// The chords a menu bar would carry, in the panel: Command-W closes it, Command-Q closes it
     /// too (it does not quit Monocle), and Control-Command-Space is Emoji & Symbols.
     func testPanelChords() {

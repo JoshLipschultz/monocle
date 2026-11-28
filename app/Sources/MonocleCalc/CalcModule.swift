@@ -53,6 +53,8 @@ public enum CalcModule: MonocleModule {
         }
         registrar.add(provider: provider)
         registrar.add(actions: CalcActions(provider: provider), for: [.calculation])
+        // For the web searches: no fallback search under text that is maths (answered yet or not).
+        registrar.provide(MathsDetecting.self, provider)
 
         // The provider reads the switch once in `start(host:)`; this keeps it current afterwards.
         registrar.settings.observe { [weak provider] _, new in

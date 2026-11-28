@@ -284,7 +284,7 @@ final class SystemCommandsModuleTests: XCTestCase {
         XCTAssertEqual(fields.map(\.label), f.service.catalogue.commands.map(\.title))
         XCTAssertTrue(fields.allSatisfy { $0.kind == .toggle && $0.get() == .bool(true) })
         let restart = fields.first { $0.id == "system.restart" }!
-        XCTAssertEqual(restart.help, "Quits all apps and restarts this Mac (asks first)")
+        XCTAssertEqual(restart.help, "Quits all apps and restarts this Mac")
         XCTAssertEqual(fields.first { $0.id == "system.lock" }!.help, "Locks the screen; apps keep running")
         XCTAssertTrue(fields.allSatisfy { !$0.help.hasSuffix(".") }, "every line on the page ends alike")
         restart.set(.bool(false))

@@ -84,7 +84,8 @@ public enum SystemCommandsModule: MonocleModule {
                 let id = entry.id
                 fields.append(SettingsField(
                     id: id.rawValue, label: entry.title,
-                    help: entry.needsConfirmation ? entry.detail + " (asks first)" : entry.detail,
+                    // Whether it asks is said where it is run: the row's title ends in "…" there.
+                    help: entry.detail,
                     kind: .toggle,
                     get: { .bool(service.isEnabled(id)) },
                     set: { value in

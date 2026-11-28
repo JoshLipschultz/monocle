@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs><linearGradient id="g1" gradientUnits="userSpaceOnUse" x1="250.0" y1="180.0" x2="700.0" y2="700.0"><stop offset="0.0" stop-color="#FFFFFF" stop-opacity="1.0"/><stop offset="1.0" stop-color="#FFEAD6" stop-opacity="1.0"/></linearGradient></defs>
+<g id="foreground">
+<circle cx="455" cy="430" r="209" fill="#FFFFFF" fill-opacity="0.2"/>
+<circle cx="455" cy="430" r="245" fill="none" stroke="url(#g1)" stroke-width="72" stroke-linecap="round"/>
+<circle cx="720.77" cy="571.31" r="24" fill="none" stroke="#FFF3E6" stroke-width="16" stroke-linecap="round"/>
+<circle cx="724.77" cy="621.31" r="15" fill="#FFF3E6"/>
+<circle cx="737.3" cy="659.9" r="15" fill="#FFF3E6"/>
+<circle cx="747.97" cy="699.28" r="15" fill="#FFF3E6"/>
+<circle cx="756.8" cy="739.48" r="15" fill="#FFF3E6"/>
+<circle cx="763.78" cy="780.48" r="15" fill="#FFF3E6"/>
+<circle cx="768.9" cy="822.28" r="15" fill="#FFF3E6"/>
+<circle cx="772.17" cy="864.89" r="15" fill="#FFF3E6"/>
+<circle cx="773.59" cy="908.3" r="15" fill="#FFF3E6"/>
+<circle cx="773.16" cy="952.52" r="15" fill="#FFF3E6"/>
+<circle cx="770.88" cy="997.54" r="15" fill="#FFF3E6"/>
+<circle cx="766.75" cy="1043.37" r="15" fill="#FFF3E6"/>
+</g>
+</svg>

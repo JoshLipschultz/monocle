@@ -179,6 +179,8 @@ public final class ResultListView: NSView {
 
     public var visibleRows: Int { slots.count }
     public var shownRowCount: Int { rows.count }
+    /// The rows as drawn: title and hint, for tests.
+    public var shownRows: [(title: String, hint: String)] { rows.map { ($0.title, $0.hint) } }
     public var rowHeight: CGFloat { layout?.height ?? 0 }
     /// Total row redraws so far, for tests.
     public var drawCount: Int { slots.reduce(0) { $0 + $1.drawCount } }

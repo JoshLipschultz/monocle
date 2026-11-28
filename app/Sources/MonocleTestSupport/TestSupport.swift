@@ -41,6 +41,9 @@ public final class RecordingProviderHost: ProviderHost {
     public private(set) var prewarmed: [ItemIcon] = []
     /// Called after each `indexDidChange`, for tests that wait on a background scan.
     public var onIndexChange: ((ProviderID) -> Void)?
+    /// Called after each `keywordsDidChange`: a test that owns a pipeline reloads its keywords
+    /// here, as the app does.
+    public var onKeywordsChange: ((ProviderID) -> Void)?
 
     public init(storage: StorageRoot, settings: Settings = Settings(),
                 clock: any MonocleClock = FixedClock(date: Date(timeIntervalSince1970: 1_800_000_000))) {
@@ -53,7 +56,10 @@ public final class RecordingProviderHost: ProviderHost {
         indexChanges.append(id)
         onIndexChange?(id)
     }
-    public func keywordsDidChange(_ id: ProviderID) { keywordChanges.append(id) }
+    public func keywordsDidChange(_ id: ProviderID) {
+        keywordChanges.append(id)
+        onKeywordsChange?(id)
+    }
     public func prewarmIcons(_ icons: [ItemIcon]) { prewarmed.append(contentsOf: icons) }
 }
 

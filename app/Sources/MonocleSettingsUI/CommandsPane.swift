@@ -1,33 +1,31 @@
 import AppKit
 import MonocleCore
+import MonocleUI
 
 /// What the modules contributed to the settings window, as one list.
 @MainActor
 enum CommandsModel {
-    static let menuPaneID = "SettingsUI.menuSwitches"
+    /// The sidebar's order: the answers typed most, then the searches, then what acts on the
+    /// Mac, then how the launcher learns. A page not listed here (a module added later) goes
+    /// after these, by title.
+    static let order = ["Calc", "Currency", "WebSearch", "Clipboard", "Emoji", "AI", "RunningApps",
+                        "SystemCommands", "SettingsPanes", "Actions", "Learning"]
 
-    /// The modules' own pages that have something on them, in registration order, then one page for the
-    /// on/off switches of the status menu (if any module added one). Empty
-    /// when nothing is registered: the tab is then left out altogether.
-    static func panes(settingsPanes: [SettingsPane], menuCommands: [MenuCommand]) -> [SettingsPane] {
+    /// The modules' own pages that have something on them, in `order`. Empty when nothing is
+    /// registered: the tab is then left out altogether. The status menu's switches are not
+    /// repeated on a page of their own: each is on its module's page already (Clipboard History).
+    static func panes(settingsPanes: [SettingsPane], menuCommands: [MenuCommand] = []) -> [SettingsPane] {
         // A page with nothing on it is left out (a module whose settings do not apply yet).
-        var out = settingsPanes.filter { !$0.fields().isEmpty }
-        let switches = menuCommands.enumerated().filter { $0.element.isChecked != nil }
-        if !switches.isEmpty {
-            out.append(SettingsPane(id: menuPaneID, title: "Menu Bar", symbol: "menubar.rectangle") {
-                switches.map { index, command in
-                    SettingsField(id: "menu.\(index)", label: command.title,
-                                  help: index == switches.first?.offset ? "These switches are also in Monocle’s menu bar menu." : "",
-                                  kind: .toggle,
-                                  get: { .bool(command.isChecked?() ?? false) },
-                                  set: { value in
-                                      // A menu command toggles; run it only when the box and the state disagree.
-                                      if value.boolValue != command.isChecked?() { command.run() }
-                                  })
-                }
-            })
-        }
-        return out
+        let shown = settingsPanes.filter { !$0.fields().isEmpty }
+        func rank(_ pane: SettingsPane) -> Int { order.firstIndex(of: pane.id) ?? order.count }
+        return shown.enumerated().sorted { a, b in
+            let (ra, rb) = (rank(a.element), rank(b.element))
+            if ra != rb { return ra < rb }
+            if ra == order.count, a.element.title != b.element.title {
+                return a.element.title.localizedStandardCompare(b.element.title) == .orderedAscending
+            }
+            return a.offset < b.offset
+        }.map(\.element)
     }
 }
 
@@ -44,14 +42,18 @@ final class CommandsPaneViewController: NSViewController {
     static let height: CGFloat = 440
 
     let panes: [SettingsPane]
+    /// The applications and the confirmation alert the pages may need. Inert unless the
+    /// settings window passes the real ones.
+    private let services: ModuleFieldServices
     let sidebar = SimpleListView(rowHeight: 28, isSidebar: true)
     private let scroll = NSScrollView()
     private let titleLabel = NSTextField(labelWithString: "")
     private(set) var fieldsView: ModuleFieldsView?
     private(set) var selectedPaneID: String?
 
-    init(panes: [SettingsPane]) {
+    init(panes: [SettingsPane], services: ModuleFieldServices = .inert) {
         self.panes = panes
+        self.services = services
         super.init(nibName: nil, bundle: nil)
         title = CommandsPaneViewController.tabTitle
     }
@@ -112,7 +114,7 @@ final class CommandsPaneViewController: NSViewController {
         guard pane.id != selectedPaneID else { return }
         selectedPaneID = pane.id
         titleLabel.stringValue = pane.title
-        let fields = ModuleFieldsView(width: detailWidth, fields: pane.fields)
+        let fields = ModuleFieldsView(width: detailWidth, services: services, fields: pane.fields)
         fieldsView = fields
         scroll.documentView = fields
         fields.scroll(.zero)
@@ -122,16 +124,18 @@ final class CommandsPaneViewController: NSViewController {
 /// The About tab: what this is and which version.
 @MainActor
 final class AboutPaneViewController: NSViewController {
-    /// What this build does. Files join the list when file search ships.
+    /// What this build does; files are named when a module provides file search.
     static let tagline = "A fast keyboard launcher for apps, commands and quick answers."
+    static let taglineWithFiles = "A fast keyboard launcher for apps, files, commands and quick answers."
 
     let version: String
     let icon: NSImage?
     let nameLabel = NSTextField(labelWithString: "Monocle")
     let versionLabel = NSTextField(labelWithString: "")
-    let taglineLabel = NSTextField(labelWithString: AboutPaneViewController.tagline)
+    let taglineLabel: NSTextField
 
-    init(version: String, icon: NSImage?) {
+    init(version: String, icon: NSImage?, findsFiles: Bool = false) {
+        taglineLabel = NSTextField(labelWithString: findsFiles ? AboutPaneViewController.taglineWithFiles : AboutPaneViewController.tagline)
         self.version = version
         self.icon = icon
         super.init(nibName: nil, bundle: nil)
@@ -145,7 +149,7 @@ final class AboutPaneViewController: NSViewController {
         preferredContentSize = root.frame.size
 
         let image = NSImageView()
-        image.image = icon ?? NSImage(systemSymbolName: "magnifyingglass.circle.fill", accessibilityDescription: "Monocle")
+        image.image = icon ?? StatusMenuController.glyph()
         image.imageScaling = .scaleProportionallyUpOrDown
         image.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 64, weight: .regular)
         image.contentTintColor = .secondaryLabelColor

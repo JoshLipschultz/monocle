@@ -14,6 +14,11 @@ one directory it is given.
 - Validation of user-entered keywords and templates.
 - JSON persistence that stores only the user's changes, so edits survive
   updates to the shipped default table, and defaults can be restored.
+- For the search-engine mode (SPEC §16): a tile per engine (colour, monogram,
+  SF Symbol, text colour by a WCAG rule), name/keyword discovery for the
+  "Tab ⇥ to search eBay" row, per-engine switches (suggestions, history,
+  fallback), per-engine search history, and keyword-clash messages for the
+  app-wide Keywords table.
 
 Requires macOS 15+ (uses `Synchronization.Mutex`), Swift 6 language mode,
 Foundation only, no dependencies.
@@ -58,6 +63,35 @@ try store.reloadIfChanged()          // pick up a hand edit / another store's sa
 // OpenSearch import (the app obtains the bytes; SearchKit does not fetch):
 let description = try OpenSearchParser.parse(data)
 let engine = description.engine(keyword: description.suggestedKeyword)
+
+// Search-engine mode (SPEC §16):
+table.engines(matching: "eb")         // [EngineMatch] eBay: title "eBay", subtitle "Search eBay", id "engine:ebay"
+let tile = engine.presentation          // color #0064D2, monogram "eB", symbolName "tag", textStyle .white
+table.settings(for: "google")           // SearchEngineSettings(suggestions false, history true, fallback true)
+table.suggestionsURLIfEnabled(engineID: "google", query: "lego")   // nil until the switch is on
+try store.setSuggestionsEnabled(true, engineID: "google")
+try store.setHistoryEnabled(false, engineID: "reddit")
+try store.setIncludedInFallbacks(true, engineID: "duckduckgo")
+try store.setPresentation(colorHex: "#E53238", monogram: "eB", symbolName: nil, engineID: "ebay")  // nil = derived
+try store.setColor("#E53238", engineID: "ebay")    // one part; nil = shipped (derived for user engines)
+try store.setMonogram("Eb", engineID: "ebay"); try store.setSymbolName("cart", engineID: "ebay")
+try store.resetPresentation(engineID: "ebay")      // shipped tile back
+
+let history = SearchHistoryStore(storage: .history(directory: supportDirectory))  // search-history.json
+try history.record(query: "lego", engineID: "ebay", in: table)   // false (nothing stored) if history is off
+history.recent(engineID: "ebay", prefix: "le", limit: 8, in: store.table)  // newest first; [] if off in the table
+try history.delete(engineID: "ebay", query: "lego")
+try history.clear(engineID: "ebay"); try history.clearAll()
+try history.prune(keeping: store.table)                           // after the table changes
+try store.setHistoryEnabled(false, engineID: "reddit", history: history)  // persisted in history too; deletes stored
+history.isEnabled(engineID: "reddit")                             // false: even a stale engine value cannot record
+
+SearchValidation.keywordClashes(for: "clip", engineID: nil, engines: table.engines,
+    reserved: [ReservedKeyword(keyword: "clip", owner: "Clipboard History"),
+               ReservedKeyword(keyword: ":", owner: "Emoji", matchesAsPrefix: true)])
+// [KeywordClash] message: "“clip” is already used by Clipboard History."
+store.keywordClashes(for: "?x", engineID: "google", reserved: appKeywords)
+// [.invalid(.reserved)] "“?x” is used by Monocle itself." — same rules as store.update
 ```
 
 | Type | Role |
@@ -71,7 +105,12 @@ let engine = description.engine(keyword: description.suggestedKeyword)
 | `SearchValidation`, `SearchValidationIssue` | Keyword / template / duplicate / reserved checks. |
 | `OpenSearchParser`, `OpenSearchDescription` | OpenSearch 1.1 document -> engine. |
 | `SearchEngineStore` | Defaults + user changes, validated edits, persistence, `reloadIfChanged()`. |
-| `SearchStorage`, `FileSearchStorage`, `InMemorySearchStorage`, `SearchStorageError` | The persistence seam. |
+| `SearchStorage`, `FileSearchStorage`, `InMemorySearchStorage`, `SearchStorageError` | The persistence seam. `FileSearchStorage.history(directory:)` (or `init(directory:fileName:unreadableFileName:)`) points it at another file. |
+| `EngineTileColor`, `EnginePresentation`, `SearchEngine.presentation` | Tile colour (sRGB hex, WCAG luminance/contrast), monogram, SF Symbol; stored or derived. |
+| `EngineMatch`, `SearchTable.engines(matching:limit:)` | Name/keyword discovery per keystroke. |
+| `SearchEngineSettings`, `SearchTable.settings(for:)`, `suggestionsURLIfEnabled`, store setters | Per-engine switches. |
+| `SearchHistoryStore`, `SearchHistoryEntry`, `SearchHistoryError` | Per-engine recent searches. |
+| `ReservedKeyword`, `KeywordClash`, `SearchValidation.keywordClashes`, `SearchValidation.message(for:keyword:)` | Plain-words keyword clashes against other features. |
 
 ### Behaviour worth knowing
 
@@ -134,8 +173,11 @@ let engine = description.engine(keyword: description.suggestedKeyword)
   the shipped values it was made against (`base`). When a later build ships a
   different default, fields the user left alone follow the new default and
   fields they changed keep their value (change only the keyword of AliExpress
-  and a corrected URL template still arrives). An override with no `base`, or
-  whose default no longer ships, is used whole.
+  and a corrected URL template still arrives). An override with no `base` (the
+  older flat shape) is used whole except for the tile parts that shape could
+  not hold: a missing `colorHex`, `monogram` or `symbolName` takes the shipped
+  value, so an old eBay override still draws `#0064D2` / "eB". An override
+  whose default no longer ships is used whole.
 - **Keyword collisions after a default-table update:** the user's engines
   (added, or a default whose keyword they changed) claim their keywords first;
   a shipped default that loses is still listed but appears in
@@ -198,6 +240,110 @@ let engine = description.engine(keyword: description.suggestedKeyword)
   document size (a 200 KB `<Param>` of braces takes under 10 ms in release,
   about 0.15 s in debug).
 
+### Search-engine mode (SPEC §16)
+
+- **New `SearchEngine` fields are all optional** (`colorHex`, `monogram`,
+  `symbolName`, `suggestionsEnabled`, `historyEnabled`); nil means "derived"
+  or "default", so only a change is stored, files from before this change
+  load unchanged (format version still 1; older builds ignore the new keys),
+  and the new fields follow the shipped table field by field like the others.
+- **Presentation** (`engine.presentation`; deriving compiles the template,
+  so compute it once per table change). Shipped engines carry a colour, monogram and symbol. Any
+  engine without them gets: a colour from a 12-colour palette picked by an
+  FNV-1a hash of the template's host (`www.` dropped; the name if there is no
+  host), so it is the same in every process and for two engines on one site;
+  a monogram from the name (initials of the first two words, "Hacker News" ->
+  "HN"; first letter plus the next capital of a camel-case word, "GitHub" ->
+  "GH"; else the first letter uppercased); and the symbol `magnifyingglass`.
+  A stored colour that is not `#RGB`/`#RRGGBB` or a monogram that is empty
+  or contains whitespace/invisible characters is stored as nil (derived),
+  never rejected and never a dropped row. Monograms are cut to 3 characters.
+- **Text colour rule:** white or dark (`#1D1D1F`), whichever has the higher
+  WCAG 2.x contrast ratio with the tile (white on a tie). Every shipped colour
+  and every palette colour reaches 4.5:1 (tested). A colour the user picks can
+  be as low as about 4.1:1 (mid-greys, where neither does better; tested by a
+  sweep).
+- **Discovery** (`table.engines(matching:)`): typed text (trimmed) that starts
+  the keyword or any word of the name, case-, diacritic- and width-insensitive.
+  A word starts after a space or ASCII punctuation. A single typed character
+  never matches a single-character keyword (`x` does not offer a "Twitter"
+  engine keyed `x`); it can still match the name (`a` offers Amazon by name).
+  Order: exact keyword, name start, keyword prefix, later name word; ties in
+  table order; default limit 5. Engines with an invalid template are never
+  offered; one whose keyword is shadowed is offered by name only. Typed text
+  over 64 UTF-8 bytes gives nothing. Ranking against apps ("an app whose name
+  starts with the typed text still ranks first") is the app's job.
+- **Settings.** Suggestions default **off** for every engine, shipped or
+  added; turning them on means the app sends each keystroke typed in that
+  engine's mode to the site (`SearchEngineSettings.suggestionsPrivacyNote`
+  has a sentence for the switch). Call `suggestionsURLIfEnabled`;
+  `suggestionsURL` ignores the switch and is kept as it was. History defaults
+  on. "Included in fallbacks" is a view of the ordered `fallbackIDs` (default
+  Google only); `setIncludedInFallbacks` appends or removes. The setters skip
+  keyword/template validation (they cannot make an engine invalid), so a
+  shadowed engine can still be switched; unknown ids throw `unknownEngine`.
+- **History** (`SearchHistoryStore`, its own file `search-history.json`
+  through the injected storage; `FileSearchStorage` writes atomically). Newest
+  first; recording a query again moves it to the top with the new date and
+  spelling. Same query = equal after trimming, ignoring case (`Lego` = `lego`,
+  `café` ≠ `cafe`). `recent(engineID:prefix:limit:)` filters by a case- and
+  diacritic-insensitive prefix of the query. Bounds: 50 per engine and 1,000
+  in all by default (oldest dropped; a file over the bounds is trimmed on
+  load). Nothing is stored for an engine whose history is off, an empty
+  query, or one over `SearchTable.maxInputBytes`. The history store keeps its
+  own persisted list of engines with history off (`disabledEngineIDs` in the
+  same file; absent in older files, ignored by older builds), checked by
+  every `record` and by `recent`, so a stale `SearchEngine` value that still
+  says "on" cannot record and switched-off engines list nothing. Turn history
+  off with `store.setHistoryEnabled(false, engineID:history:)` (or
+  `history.setEnabled(false, engineID:)`), which sets that list and deletes
+  the engine's stored searches in one write. Off wins: it stays off until
+  `setEnabled(true, …)` / the three-argument setter turns it on, or
+  `prune(keeping:)` sees it on (or gone) in the table. `prune` sets the list
+  to the table's switched-off engines, so calling it after every table change
+  (any setter, `update`, restore) keeps both in step, in both directions; a
+  switch changed only through the engine store is not seen by the history
+  store until then. A refused `record` never adds to the list (it writes
+  nothing unless something must be deleted). The mode should list searches
+  with `recent(engineID:prefix:limit:in: store.table)`, which is empty as
+  soon as the table says off, whichever setter was used. If only the plain
+  two-argument setter was used, the next refused
+  `record` for that engine deletes them, and `prune(keeping:)` drops every
+  switched-off engine and every engine no longer in the table. Pass `prune`
+  the store's real table: a defaults-only placeholder, or the table of a store
+  whose file did not load (`loadIssue != nil`), would delete the history of
+  every user-added engine. A failed
+  save changes nothing; unusable bytes are kept aside
+  (`search-history.unreadable.json`) and history starts empty; if they cannot
+  be kept or the file cannot be read, writes throw `storageNotLoaded` until
+  `overwriteUnreadableStorage()`. One store per process: unlike the engine
+  store it does not re-read the file before each write. Dates are injected
+  (tests) and stored as seconds since 1970.
+- **Keyword clashes** take the other features' keywords as
+  `[ReservedKeyword]` (keyword, owner name, whether it routes any text that
+  starts with it). Messages: "“clip” is already used by Clipboard History.",
+  "Text starting with “:” goes to Emoji, so “:x” would never reach this
+  search.", "“ebay” is already the keyword for eBay.", plus one sentence per
+  rule violation (`message(for:keyword:)`). The table-wide form reports both
+  engines of a duplicate. The rule checks include the launcher's own reserved
+  keywords (`builtIn:`, default `SearchValidation.defaultReservedKeywords`:
+  `= / ~ > ?`, and any keyword starting with one of those symbols), so an
+  empty result means `store.update` accepts the keyword too. Use
+  `store.keywordClashes(for:engineID:reserved:)` (or pass
+  `builtIn: store.reservedKeywords`) when the store has its own reserved set.
+  If the app also passes one of those symbols as a `ReservedKeyword`, the one
+  keyword gets two clashes (`.invalid(.reserved)` and `.feature…`); show the
+  first.
+- **Tile edits.** `setPresentation` sets all three parts and nil means
+  derived, even for a shipped default (kept as it was). To change one part,
+  use `setColor` / `setMonogram` / `setSymbolName`, where nil means the
+  shipped value (derived for a user engine); `resetPresentation` puts the
+  whole shipped tile back. A user-added engine whose id a default now ships
+  takes the shipped tile for any part it leaves nil, so for it nil cannot
+  mean derived. Monograms "DDG", "MDN", "Img" and "Ali" have three
+  letters (the brief's own example "Ali" does too); `normalizedMonogram`
+  caps at three.
+
 ## Cost on the keystroke path
 
 Measured by `benchmarkKeystrokePath` on this Mac (Apple Silicon, macOS 27.2),
@@ -206,9 +352,10 @@ benchmark:
 
 | | release | debug |
 |---|---|---|
-| `SearchTable.results(for:into:)` | ~1.6-1.7 µs per call | ~7-10 µs |
+| `SearchTable.results(for:into:)` | ~1.6-1.8 µs per call | ~7-11 µs |
 | `SearchTemplate.expand` | ~0.12 µs | ~2.3-2.7 µs |
 | `URLDetector.detect` | ~0.35 µs | ~0.9 µs |
+| `SearchTable.engines(matching:into:)` (19 engines, 1.8 matches per call) | ~0.36-0.39 µs | ~19-21 µs |
 
 `results(for:)` does one O(1) length check, one keyword dictionary lookup, one URL-detection pass, and
 per row produced: one template expansion (a single allocation), one
@@ -216,11 +363,23 @@ per row produced: one template expansion (a single allocation), one
 `URL(string:)` and string building; it is not allocation-free. Input that
 matches nothing and has no fallbacks produces no rows and no row allocations.
 
+Release figures are from `--filter benchmark` runs; inside a full parallel
+`swift test -c release` run they rose to about 0.46 µs and 2.1 µs.
+
+`engines(matching:)` (`benchmarkDiscovery`, same caveats) folds the typed
+text once (plain byte lowercasing when it is ASCII; Foundation folding
+otherwise), then compares bytes against each engine's precomputed folded
+keyword and name words: O(engines × name words × typed length). It allocates
+the folded needle and a small match list; the debug figure is dominated by
+unspecialised generic code and is not representative.
+
 ## Default engines
 
 Templates were written from memory and **could not be fetched or tried** (no
-network in this build). Every one compiles and encodes correctly; whether the
-site still answers at that address is unverified.
+network in this build). **Every template below is written from knowledge and
+unverified**, the four added in table version 2 included. Every one compiles
+and encodes correctly; whether the site still answers at that address is
+unverified.
 
 | Keyword | Engine | Template | Confidence |
 |---|---|---|---|
@@ -239,6 +398,40 @@ site still answers at that address is unverified.
 | `tr` | Google Translate | `https://translate.google.com/?sl=auto&tl=en&op=translate&text={searchTerms}` | medium: target language fixed to English |
 | `imdb` | IMDb | `https://www.imdb.com/find/?q={searchTerms}` | medium-high |
 | `r` | Reddit | `https://www.reddit.com/search/?q={searchTerms}` | high |
+| `hn` | Hacker News | `https://hn.algolia.com/?query={searchTerms}` | medium: written from knowledge, **unverified**; the Algolia UI's own links carry more parameters (`sort`, `type`, `dateRange`) and may expect them |
+| `mdn` | MDN | `https://developer.mozilla.org/en-US/search?q={searchTerms}` | high, but written from knowledge, **unverified** (English) |
+| `etsy` | Etsy | `https://www.etsy.com/search?q={searchTerms}` | high, but written from knowledge, **unverified** |
+| `bing` | Bing | `https://www.bing.com/search?q={searchTerms}` | high, but written from knowledge, **unverified** |
+
+Tiles (colour, monogram, text by the WCAG rule, SF Symbol), chosen to be
+recognisably the brand's colour without any logo. Some brand colours were
+darkened slightly to reach 4.5:1 (YouTube, AliExpress, DuckDuckGo, Google
+Images); the hex values are from memory of each brand, not from brand guides.
+
+| Engine | Colour | Text | Monogram | Symbol |
+|---|---|---|---|---|
+| Google | `#1A73E8` | white | G | `magnifyingglass` |
+| Wikipedia | `#3A3A3C` | white | W | `book.closed` |
+| YouTube | `#E00000` | white | YT | `play.rectangle.fill` |
+| Google Maps | `#188038` | white | Ma | `map` |
+| Google Images | `#D93025` | white | Img | `photo` |
+| Amazon | `#FF9900` | dark | Am | `cart` |
+| eBay | `#0064D2` | white | eB | `tag` |
+| AliExpress | `#D72C04` | white | Ali | `bag` |
+| GitHub | `#24292F` | white | GH | `chevron.left.forwardslash.chevron.right` |
+| Stack Overflow | `#F48024` | dark | SO | `questionmark.bubble` |
+| DuckDuckGo | `#C9472A` | white | DDG | `magnifyingglass` |
+| Wolfram Alpha | `#DD1100` | white | WA | `function` |
+| Google Translate | `#4285F4` | dark | Tr | `character.bubble` |
+| IMDb | `#F5C518` | dark | IM | `film` |
+| Reddit | `#FF4500` | dark | R | `bubble.left.and.bubble.right` |
+| Hacker News | `#FF6600` | dark | HN | `newspaper` |
+| MDN | `#15141A` | white | MDN | `book` |
+| Etsy | `#F1641E` | dark | Et | `basket` |
+| Bing | `#00809D` | white | B | `magnifyingglass` |
+
+Every symbol name is checked to exist on this Mac by loading it off-screen
+(`NSImage(systemSymbolName:)`, no window).
 
 Suggestions templates are shipped for Google, YouTube (both
 `suggestqueries.google.com`, `client=firefox`), Wikipedia (`api.php?action=opensearch`)
@@ -246,7 +439,50 @@ and DuckDuckGo (`/ac/?type=list`). They are unofficial endpoints, medium
 confidence, and nothing in SearchKit calls them. The default fallback list is
 Google only.
 
-## Verified by tests (`swift test`, 152 tests, debug and release)
+## Verified by tests (`swift test`, 216 tests, debug and release)
+
+- Mode review (`ModeReviewTests.swift`, kept as written: 2 defect tests that
+  now pass and 7 probes) and its fixes (`ModeReviewFixTests.swift`, 14 tests):
+  `keywordClashes` agreeing with `store.update` on `= / ~ > ?` and prefixed
+  forms, a store's own reserved set, the table-wide form; history off held by
+  the history store against a stale engine value, across a reopen, for
+  `recent`, re-enabling, `prune` taking engines off the list, a file without
+  the list, entries of a switched-off engine dropped on load, the two-argument
+  setter followed by `prune` stopping a stale value, `recent(…, in: table)`
+  hiding searches at once; a flat override
+  keeping the shipped tile (and a colour the user did set); per-part tile
+  setters and reset, for shipped and user engines.
+  `HardeningTests.overrideWithoutABaseIsUsedWhole` now expects the shipped
+  tile parts on top of the user's fields (finding 3 asked for that change), and
+  `SearchModeTests.pruneDropsSwitchedOffAndRemovedEngines` checks the stored
+  entries instead of the raw text, which now names "wikipedia" in the off
+  list.
+
+- Search-engine mode (`SearchModeTests.swift`, 41 tests): the four new
+  defaults and their URLs, the original indexes unchanged, defaults already in
+  stored form, a user's own `mdn` keeping its keyword over the shipped one;
+  hex parsing, WCAG numbers, every shipped and palette tile at 4.5:1 or more,
+  the text-colour rule over a colour sweep and its floor, derived monograms
+  (12 names), host-based stable derived colours, bad stored values falling
+  back, presentation persisted and following the shipped table field by
+  field, a version-1 file without the new fields, shipped SF Symbols existing;
+  discovery (keyword and word prefixes, ranking, limit, the single-letter
+  rule, case/diacritic/width folding, invalid and shadowed engines, empty and
+  over-long input, buffer reuse, benchmark); settings defaults, persistence,
+  return to defaults, fallbacks, switches on user and shadowed engines;
+  history ordering, de-duplication, prefix filter, delete/clear/clear all,
+  both bounds, nothing stored (no bytes written) with history off, stored
+  searches deleted from the file when history is switched off, prune,
+  atomic file beside the engine file, failed save, unusable files kept aside,
+  skipped rows, blocked writes, concurrent records; keyword clashes of each
+  kind with their exact messages, the table-wide form, the shipped table
+  against the app's launcher keywords.
+- Existing tests changed for table version 2: `defaultsAreCompleteAndValid`
+  now lists 19 engines; `StoreTests` used a user-added "MDN" (id and keyword
+  `mdn`) as its custom engine, which now clashes with the shipped one, so its
+  fixture is a "Kagi" engine (`kagi`) instead; and
+  `userEngineCanStillBeEditedAfterADefaultTableUpdateCollides` builds its "v1"
+  table without the shipped MDN. Their assertions are otherwise unchanged.
 
 - Encoding: spaces, `+ & # = % ? /`, quotes and braces, control characters,
   unicode (NFC, CJK, emoji), empty and 10,000-character queries, round trip
@@ -265,7 +501,7 @@ Google only.
 - Parsing: keyword search, case and whitespace handling, hint, unknown keyword,
   empty input, URL rows, fallback configuration, collisions, invalid engines,
   the input cap (at, over, multi-byte, buffer cleared).
-- All 15 defaults present with the stated keywords, valid, and unique.
+- All 19 defaults present with the stated keywords, valid, and unique.
 - Validation: duplicate, reserved, whitespace, length, URL-like keywords,
   empty fields, bad templates.
 - OpenSearch: a typical document, prefixed namespaces, `<Param>` children
@@ -334,3 +570,8 @@ read is, by design, never written).
 - The timings above under real typing, alongside the rest of the pipeline.
 - Integration with the app: the adapter that turns `SearchResult` into rows
   and performs the open is not part of this kit.
+- Search-engine mode: the brand colours (from memory, not brand guides), how
+  the tiles look rendered, the derived palette's taste, the HN template's
+  behaviour, and whether discovery's word rules feel right while typing. The
+  app is not yet wired to any of the new API. Its own tests that assume 15
+  engines or add a custom `mdn` engine will need updating.

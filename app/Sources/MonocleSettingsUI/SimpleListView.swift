@@ -5,12 +5,79 @@ struct ListRow: Equatable {
     var id: String
     /// SF Symbol shown before the title, or nil.
     var symbol: String?
+    /// A picture shown before the title in place of the symbol (an application's icon), or nil.
+    var image: NSImage?
     var title: String
     /// Secondary text at the right edge.
     var detail: String = ""
-    /// Draws a warning sign before the detail text.
-    var isWarning = false
+    /// A small capsule at the right edge, after the detail text ("Scanning", "No Access").
+    var badge: ListBadge?
     var toolTip: String?
+}
+
+/// A state shown as a capsule in a list row.
+struct ListBadge: Equatable {
+    enum Style: Equatable { case progress, warning }
+    var text: String
+    var style: Style
+}
+
+/// The capsule itself: tinted fill, text in the tint; white on the accent colour of a selected row.
+@MainActor
+final class BadgeView: NSView {
+    let badge: ListBadge
+    let label = NSTextField(labelWithString: "")
+    var isOnAccent = false { didSet { if oldValue != isOnAccent { restyle() } } }
+    static let font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+    static let height: CGFloat = 16
+
+    init(badge: ListBadge) {
+        self.badge = badge
+        super.init(frame: .zero)
+        label.stringValue = badge.text
+        label.font = BadgeView.font
+        label.alignment = .center
+        addSubview(label)
+        restyle()
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { true }
+
+    var tint: NSColor { badge.style == .warning ? .systemOrange : .systemBlue }
+
+    /// The width the capsule needs for its text.
+    var fittingWidth: CGFloat { ceil(label.intrinsicContentSize.width) + 12 }
+
+    private func restyle() {
+        // The tint itself is too pale to read as text on its own wash: darker on light, lighter on dark.
+        // Resolved for this view's appearance, which off screen is not the current one.
+        var text = NSColor.labelColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let resolved = tint.usingColorSpace(.sRGB) ?? tint
+            text = (dark ? resolved.highlight(withLevel: 0.35) : resolved.shadow(withLevel: 0.45)) ?? resolved
+        }
+        label.textColor = isOnAccent ? .alternateSelectedControlTextColor : text
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        restyle()
+    }
+
+    override func layout() {
+        super.layout()
+        let h = ceil(label.intrinsicContentSize.height)
+        label.frame = NSRect(x: 0, y: ((bounds.height - h) / 2).rounded(.down), width: bounds.width, height: h)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        (isOnAccent ? NSColor.white.withAlphaComponent(0.25) : tint.withAlphaComponent(0.2)).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
+    }
 }
 
 /// A bordered, scrolling, single-selection list built from plain views.
@@ -142,7 +209,7 @@ final class ListRowView: NSView {
     let row: ListRow
     private let inset: CGFloat
     private let icon = NSImageView()
-    private let warning = NSImageView()
+    private(set) var badgeView: BadgeView?
     let title = NSTextField(labelWithString: "")
     let detail = NSTextField(labelWithString: "")
     var isSelected = false { didSet { if oldValue != isSelected { restyle() } } }
@@ -153,7 +220,11 @@ final class ListRowView: NSView {
         self.row = row
         self.inset = inset
         super.init(frame: .zero)
-        if let name = row.symbol {
+        if let image = row.image {
+            icon.image = image
+            icon.imageScaling = .scaleProportionallyUpOrDown
+            addSubview(icon)
+        } else if let name = row.symbol {
             icon.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
             icon.imageScaling = .scaleProportionallyDown
             addSubview(icon)
@@ -166,11 +237,10 @@ final class ListRowView: NSView {
         detail.lineBreakMode = .byTruncatingTail
         detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         addSubview(detail)
-        if row.isWarning {
-            warning.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Warning")
-            warning.contentTintColor = .systemYellow
-            warning.imageScaling = .scaleProportionallyDown
-            addSubview(warning)
+        if let badge = row.badge {
+            let b = BadgeView(badge: badge)
+            badgeView = b
+            addSubview(b)
         }
         toolTip = row.toolTip
         restyle()
@@ -184,7 +254,9 @@ final class ListRowView: NSView {
         let onAccent = isSelected && isEmphasized
         title.textColor = onAccent ? .alternateSelectedControlTextColor : .labelColor
         detail.textColor = onAccent ? .alternateSelectedControlTextColor : .secondaryLabelColor
-        icon.contentTintColor = onAccent ? .alternateSelectedControlTextColor : .secondaryLabelColor
+        // An application's icon is a picture and keeps its colours; a symbol takes the text colour.
+        icon.contentTintColor = row.image != nil ? nil : onAccent ? .alternateSelectedControlTextColor : .secondaryLabelColor
+        badgeView?.isOnAccent = onAccent
         needsDisplay = true
     }
 
@@ -192,24 +264,32 @@ final class ListRowView: NSView {
         super.layout()
         let h = bounds.height
         var x = inset + 8
-        if row.symbol != nil {
+        if row.image != nil {
+            icon.frame = NSRect(x: x, y: ((h - 18) / 2).rounded(), width: 18, height: 18)
+            x = icon.frame.maxX + 6
+        } else if row.symbol != nil {
             icon.frame = NSRect(x: x, y: ((h - 16) / 2).rounded(), width: 18, height: 16)
             x = icon.frame.maxX + 6
         }
-        let right = bounds.width - inset - 8
+        var right = bounds.width - inset - 8
+        let fullRight = right
+        if let badgeView {
+            let w = badgeView.fittingWidth
+            badgeView.frame = NSRect(x: right - w, y: ((h - BadgeView.height) / 2).rounded(), width: w, height: BadgeView.height)
+            right = badgeView.frame.minX - 6
+        }
         var detailWidth: CGFloat = 0
         if !row.detail.isEmpty {
             let needed = ceil((row.detail as NSString).size(withAttributes: [.font: detail.font as Any]).width) + 6
             detailWidth = min(needed, max(0, (right - x) * 0.65))
             let dh = ceil(detail.intrinsicContentSize.height)
             detail.frame = NSRect(x: right - detailWidth, y: ((h - dh) / 2).rounded(), width: detailWidth, height: dh)
-            if row.isWarning {
-                warning.frame = NSRect(x: detail.frame.minX - 18, y: ((h - 14) / 2).rounded(), width: 14, height: 14)
-                detailWidth += 20
-            }
         } else {
             detail.frame = .zero
         }
+        // Everything right of the title: the detail text and the badge.
+        detailWidth += fullRight - right
+        right = fullRight
         let th = ceil(title.intrinsicContentSize.height)
         let gap: CGFloat = detailWidth > 0 ? 10 : 0
         title.frame = NSRect(x: x, y: ((h - th) / 2).rounded(), width: max(0, right - detailWidth - gap - x), height: th)

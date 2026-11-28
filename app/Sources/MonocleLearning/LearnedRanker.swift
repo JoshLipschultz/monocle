@@ -1,0 +1,386 @@
+import Foundation
+import LearningKit
+import MonocleCore
+
+/// `registrar.clock` as the kit's clock.
+struct KitClock: LearningClock {
+    let clock: any MonocleClock
+    func now() -> Date { clock.now() }
+}
+
+/// One learned association as the settings page lists it.
+struct LearnedPickRow: Equatable {
+    /// The typed text, normalised ("ch").
+    var query: String
+    /// The kit's string for the item (see `StoredID`).
+    var storedID: String
+    /// nil when the stored string was not written by this module.
+    var itemID: ItemID?
+    var count: Int
+    var lastUsed: Date
+    /// The item is the first result for `query` whatever its text score.
+    var isOverride: Bool
+}
+
+/// Monocle's ranker: what the user picked for a typed text ranks higher the next time
+/// (SPEC 13). A thin adapter from `MonocleCore.Ranker` to `LearningKit.LearningStore`.
+///
+/// What a candidate gets, from the kit's per-candidate numbers only (never from the order the kit
+/// would put rows in, because `rerank` is also handed subsets of the rows):
+/// - `score += learnedBoost`: 1.5 units after one pick, growing towards 3, half per character for
+///   a neighbouring text ("c" and "chr" for a pick made under "ch"). One unit is 8 points, see
+///   `LearnedRanker.tuning`.
+/// - `pin = PinLevel.learned` for the item picked twice running for exactly this text. Another
+///   item takes that over only by being picked twice running itself.
+/// - `tieBreak += n * TieBreak.usageStep`, n in 1...32767, from the item's use over time (30-day
+///   half-life). It only orders rows whose scores and kinds are equal; it is never added to the score.
+///
+/// Cost on the keystroke: one byte-wise dictionary lookup per candidate; candidates the store
+/// has never seen stop there. The ones it knows go to the kit's `adjust` through a buffer that is
+/// reused between keystrokes, in runs of at most 64 so the kit stays on its allocation-free sort.
+/// The kit's strings are made once per item (when it is first picked, or at load), not per keystroke.
+@MainActor
+final class LearnedRanker: Ranker {
+    /// The kit's constants as Monocle uses them. `scoreUnit` is 8: one more consecutive character
+    /// in the engine's scale (`ScoringConfig.apps.consecutive`), and twice the gap between a match
+    /// at the start of a name and one at the start of a later word. So a single pick (+12) lifts
+    /// "Google Chrome" over "Chess" for "ch" (60 against 64) but not over a clearly better match.
+    static var tuning: LearningTuning {
+        var t = LearningTuning()
+        t.scoreUnit = Double(ScoringConfig.apps.consecutive)
+        return t
+    }
+
+    /// Rows of these kinds are answers or passing content, not things to come back to:
+    /// a calculation, an inline answer, a row of the action list, a clipboard entry.
+    static let unlearnableKinds: Set<MonocleCore.ItemKind> = [.calculation, .text, .action, .clipboard]
+
+    /// Rows that stand for whatever was typed: the fallback web searches ("Search Google for
+    /// “cats”") and the assistants' Ask rows. Their id is the same for every text, so a pick
+    /// teaches nothing about the text, and keeping it would only put a history of searches and
+    /// questions on disk and on the Learning page. Only their use is counted (as for a bare
+    /// keyword). A search asked for by keyword ("w cats") is learned as usual.
+    static func learnsUsageOnly(_ item: Item) -> Bool {
+        if item.kind == MonocleCore.ItemKind("ai.prompt") { return true }
+        return item.kind == .webSearch && item.id.key.hasPrefix("fallback:")
+    }
+
+    /// Kinds whose rows take a weaker boost from a pick made under a NEIGHBOURING text ("c" for
+    /// a pick under "ch") into their score. Opening an application, a file or a folder is what the
+    /// user came for and costs nothing if it is the wrong one. Every other kind (a command, a
+    /// settings pane, a web search) keeps such a boost out of its score: on a one-letter text
+    /// every name-start match ties at the same score, so any neighbour boost decided row 0, and
+    /// "s" and Return slept the Mac after Sleep had been picked under "sl". Those rows still get
+    /// their usage in `tieBreak`, and everything learned for exactly the text typed.
+    static let neighbourBoostedKinds: Set<MonocleCore.ItemKind> = [.app, .file, .folder]
+
+    /// How many remembered items the pipeline is asked to bring back per keystroke: each costs a
+    /// call to its provider. The override comes first, then the strongest boosts.
+    static let maxLearnedIDs = 24
+
+    private struct ExactPick {
+        var count: Int32
+        var isOverride: Bool
+    }
+
+    private let storage: StorageRoot
+    private let clock: any MonocleClock
+    private let scheduler: any LearningScheduler
+    private let tuning: LearningTuning
+    /// The exclusive keywords in force, for the two calls that get a text and not a `Query`.
+    private let keywords: @MainActor () -> [ProviderKeyword]
+
+    /// nil until `load()`; every method is a no-op until then.
+    private(set) var store: LearningStore?
+    /// The master switch. Off: nothing is recorded and nothing is applied; what was learned is kept.
+    var isEnabled = true
+    /// Called after anything the settings page shows changed.
+    var onChange: (@MainActor () -> Void)?
+    /// Kept so the observation lives as long as the ranker.
+    var settingsObservation: SettingsStore.Observation?
+
+    /// Every item the store knows, by the item's id. Only these are handed to the kit.
+    private var known: [ItemRef: String] = [:]
+    private var itemIDs: [String: ItemID] = [:]
+    /// The picks made under exactly one text: normalised text -> stored id. A mirror of the store,
+    /// rebuilt after every change (never on a keystroke). Used where memory from neighbouring
+    /// texts must not apply, and to answer "is anything learned at all" without asking the kit.
+    private var exact: [String: [String: ExactPick]] = [:]
+    /// Titles seen in this session, for the settings page when a provider cannot name an item.
+    private var titles: [String: String] = [:]
+    private var scratch: [LearningKit.Candidate] = []
+
+    init(storage: StorageRoot, clock: any MonocleClock, scheduler: any LearningScheduler = DispatchScheduler(),
+         tuning: LearningTuning = LearnedRanker.tuning,
+         keywords: @escaping @MainActor () -> [ProviderKeyword] = { [] }) {
+        self.storage = storage
+        self.clock = clock
+        self.scheduler = scheduler
+        self.tuning = tuning
+        self.keywords = keywords
+        scratch.reserveCapacity(64)
+    }
+
+    // MARK: Lifecycle
+
+    /// Reads the store (`registrar.onStart`: before the first keystroke). Nothing is created on
+    /// disk until there is something to save.
+    func load() {
+        let directory = storage.moduleDirectory(LearningModule.moduleName)
+        let store = LearningStore(storage: DirectoryStorage(directory: directory), clock: KitClock(clock: clock),
+                                  scheduler: scheduler, tuning: tuning)
+        switch store.loadStatus {
+        case .noFile, .loaded: break
+        case .repaired(let dropped): Log.line("learning: \(dropped) damaged entries were dropped")
+        case .corruptMovedAside: Log.line("learning: the store could not be read and was moved aside; starting empty")
+        case .newerVersionMovedAside(let v): Log.line("learning: the store is from a newer version (\(v)) and was moved aside; starting empty")
+        case .unreadable: Log.line("learning: the store could not be read; nothing learned in this session will be saved")
+        }
+        self.store = store
+        resync()
+    }
+
+    /// Writes what is pending (`registrar.onStop`).
+    func flush() {
+        guard let store else { return }
+        do { try store.flush() } catch { Log.line("learning: could not save: \(error.localizedDescription)") }
+    }
+
+    /// Rebuilds the mirrors from the store. Runs after a pick, a forget or a reset.
+    private func resync() {
+        exact.removeAll(keepingCapacity: true)
+        known.removeAll(keepingCapacity: true)
+        itemIDs.removeAll(keepingCapacity: true)
+        guard let store else { return }
+        for u in store.usage() {
+            guard let id = StoredID.decode(u.itemID) else { continue }
+            known[ItemRef(id)] = u.itemID
+            itemIDs[u.itemID] = id
+        }
+        for p in store.learnedPicks() {
+            exact[p.query, default: [:]][p.itemID] = ExactPick(count: Int32(clamping: p.count), isOverride: p.isOverride)
+        }
+    }
+
+    private func changed() {
+        resync()
+        onChange?()
+    }
+
+    // MARK: Keywords
+
+    /// Whether memory from neighbouring texts could come from outside the active exclusive
+    /// keyword. With `distance` or fewer characters after the keyword, a neighbour that many
+    /// characters shorter is the keyword alone or less ("w" for "w c", "~" for "~/a"): a text
+    /// typed WITHOUT the keyword. Then only what was learned for exactly this text applies.
+    private func exactOnly(keyword: ProviderKeyword?, text: String) -> Bool {
+        guard keyword != nil else { return false }
+        var n = 0
+        for ch in text where !ch.isWhitespace {
+            n += 1
+            if n > tuning.maxNeighbourDistance { return false }
+        }
+        return true
+    }
+
+    /// The same decision for a bare text (`hasMemory`, `forget`): finds the exclusive keyword the
+    /// way the router does, longest prefix first.
+    private func exactOnly(raw: String) -> Bool {
+        let active = keywords().filter { $0.exclusive && !$0.prefix.isEmpty }.sorted { $0.prefix.count > $1.prefix.count }
+        for k in active {
+            if let rest = QueryRouter.strip(k, from: raw) { return exactOnly(keyword: k, text: rest) }
+        }
+        return false
+    }
+
+    /// A keyword with nothing after it ("emoji ", "quit ", "w "), exclusive or not. Its normalised
+    /// form is the keyword itself, the same key a plain text would have ("quit"), so nothing is
+    /// learned for it or applied to it: only usage counts. (Otherwise Safari picked twice under
+    /// "quit " would be pinned to row 0 of "quit " and of the plain word, whichever app is in front.)
+    func isBareKeyword(_ raw: String) -> Bool {
+        // Cheap test first: a bare keyword ends in its space, or is a short sign ("=", ":", "~/").
+        guard let last = raw.last, last.isWhitespace || raw.count <= 2 else { return false }
+        for k in keywords() where !k.prefix.isEmpty {
+            if let rest = QueryRouter.strip(k, from: raw), !rest.contains(where: { !$0.isWhitespace }) { return true }
+        }
+        return false
+    }
+
+    // MARK: Ranker
+
+    func learnedItemIDs(for query: Query) -> [ItemID] {
+        guard isEnabled, let store, !exact.isEmpty, !isBareKeyword(query.raw) else { return [] }
+        var out: [ItemID] = []
+        if exactOnly(keyword: query.keyword, text: query.text) {
+            guard !query.text.isEmpty, let picks = exact[QueryNormalizer.normalize(query.raw)] else { return [] }
+            let ordered = picks.sorted {
+                if $0.value.isOverride != $1.value.isOverride { return $0.value.isOverride }
+                if $0.value.count != $1.value.count { return $0.value.count > $1.value.count }
+                return $0.key < $1.key
+            }
+            for (stored, _) in ordered.prefix(LearnedRanker.maxLearnedIDs) {
+                if let id = itemIDs[stored] { out.append(id) }
+            }
+            return out
+        }
+        let learned = store.learnedItems(for: query.raw)
+        guard !learned.boostedIDs.isEmpty else { return [] }
+        out.reserveCapacity(min(learned.boostedIDs.count, LearnedRanker.maxLearnedIDs))
+        if let first = learned.overrideID, let id = itemIDs[first] { out.append(id) }
+        for stored in learned.boostedIDs where stored != learned.overrideID {
+            if out.count >= LearnedRanker.maxLearnedIDs { break }
+            if let id = itemIDs[stored] { out.append(id) }
+        }
+        return out
+    }
+
+    func rerank(query: Query, candidates: inout [MonocleCore.Candidate]) {
+        guard isEnabled, let store, !known.isEmpty else { return }
+        // A bare keyword: usage only (exact mode with nothing learned for it).
+        let bare = isBareKeyword(query.raw)
+        let exactMode = bare || exactOnly(keyword: query.keyword, text: query.text)
+        // What was picked under exactly this text: in exact mode the only memory that applies,
+        // otherwise what tells a boost of its own from one carried over from a neighbour.
+        let exactPicks = query.text.isEmpty || bare ? nil : exact[QueryNormalizer.normalize(query.raw)]
+
+        scratch.removeAll(keepingCapacity: true)
+        for i in candidates.indices {
+            guard let stored = known[ItemRef(provider: candidates[i].item.id.provider.rawValue, key: candidates[i].item.id.key)]
+            else { continue }
+            // The kit sorts what it is given; the row's place in `candidates` travels in the text
+            // score (descending, so the kit finds the run already in order).
+            scratch.append(LearningKit.Candidate(id: stored, textScore: -Double(i)))
+            if scratch.count == 64 { apply(store, query.raw, exactMode, exactPicks, &candidates) }
+        }
+        if !scratch.isEmpty { apply(store, query.raw, exactMode, exactPicks, &candidates) }
+    }
+
+    /// Runs the kit over `scratch` and writes each row's own numbers back to its candidate.
+    private func apply(_ store: LearningStore, _ raw: String, _ exactMode: Bool, _ exactPicks: [String: ExactPick]?,
+                       _ candidates: inout [MonocleCore.Candidate]) {
+        store.adjust(query: raw, candidates: &scratch)
+        let usageCap = min(max(tuning.frecencyBonusMax, 0), 0.999) * tuning.scoreUnit
+        for row in scratch {
+            let i = Int(-row.textScore)
+            var boost = row.learnedBoost
+            var isOverride = row.isOverride
+            if exactMode {
+                let pick = exactPicks?[row.id]
+                boost = pick.map { tuning.pickBoostMax * tuning.scoreUnit * (1 - exp2(-Double($0.count))) } ?? 0
+                isOverride = pick?.isOverride ?? false
+            } else if boost > 0, exactPicks?[row.id] == nil,
+                      !LearnedRanker.neighbourBoostedKinds.contains(candidates[i].item.kind) {
+                boost = 0                                    // only a neighbour's: see `neighbourBoostedKinds`
+            }
+            if boost > 0 {
+                let points = max(1, Int64(boost.rounded()))
+                candidates[i].score = Int32(clamping: Int64(candidates[i].score) + points)
+            }
+            if isOverride, candidates[i].pin < PinLevel.learned { candidates[i].pin = PinLevel.learned }
+            if row.usageBonus > 0, usageCap > 0 {
+                let fraction = min(row.usageBonus / usageCap, 1)
+                let wanted = max(1, Int64((fraction * Double(TieBreak.maxUsageSteps)).rounded()))
+                // Whole steps only, and never past Int32: the provider's low 16 bits stay as they are.
+                let current = Int64(candidates[i].tieBreak)
+                let room = (Int64(Int32.max) - current) / Int64(TieBreak.usageStep)
+                let steps = min(wanted, Int64(TieBreak.maxUsageSteps), max(0, room))
+                candidates[i].tieBreak = Int32(current + steps * Int64(TieBreak.usageStep))
+            }
+        }
+        scratch.removeAll(keepingCapacity: true)
+    }
+
+    func recordPick(_ event: PickEvent) {
+        guard isEnabled, let store, !LearnedRanker.unlearnableKinds.contains(event.item.kind) else { return }
+        let stored = known[ItemRef(event.item.id)] ?? StoredID.encode(event.item.id)
+        guard stored.utf8.count <= tuning.maxItemIDBytes else { return }
+        let usageOnly = isBareKeyword(event.query) || LearnedRanker.learnsUsageOnly(event.item)
+        store.recordPick(query: usageOnly ? "" : event.query, itemID: stored)
+        titles[stored] = event.item.title
+        changed()
+    }
+
+    /// Forgets what makes `itemID` rank higher for `query`: the pick made under exactly that
+    /// text and the picks under neighbouring texts that carry a weaker boost to it, so the row is
+    /// back where its text score puts it and `hasMemory` is false afterwards. nil: the item is
+    /// forgotten everywhere, with its usage.
+    func forget(itemID: ItemID, query: String?) {
+        guard let store, let stored = known[ItemRef(itemID)] else { return }
+        guard let query else {
+            store.forget(itemID: stored)
+            changed()
+            return
+        }
+        let key = QueryNormalizer.normalize(query)
+        guard !key.isEmpty, !isBareKeyword(query) else { return }
+        var removed = store.forget(query: key, itemID: stored)
+        if !exactOnly(raw: query) {
+            for (other, picks) in exact where other != key && picks[stored] != nil {
+                if LearnedRanker.areNeighbours(other, key, distance: tuning.maxNeighbourDistance),
+                   store.forget(query: other, itemID: stored) { removed = true }
+            }
+        }
+        if removed { changed() }
+    }
+
+    /// `hasMemory` for a row whose kind is known: a kind that takes no boost from neighbouring
+    /// texts (`neighbourBoostedKinds`) has memory only of what was picked for exactly this text,
+    /// so Forget is not offered on a row that nothing lifts.
+    func hasMemory(of item: Item, query: String) -> Bool {
+        guard hasMemory(of: item.id, query: query) else { return false }
+        if LearnedRanker.neighbourBoostedKinds.contains(item.kind) { return true }
+        guard let stored = known[ItemRef(item.id)] else { return false }
+        return exact[QueryNormalizer.normalize(query)]?[stored] != nil
+    }
+
+    func hasMemory(of itemID: ItemID, query: String) -> Bool {
+        guard isEnabled, let store, !exact.isEmpty, let stored = known[ItemRef(itemID)] else { return false }
+        let key = QueryNormalizer.normalize(query)
+        guard !key.isEmpty, !isBareKeyword(query) else { return false }
+        if exact[key]?[stored] != nil { return true }
+        if exactOnly(raw: query) { return false }
+        return store.learnedItems(for: query).boostedIDs.contains(stored)
+    }
+
+    /// One text is the other with up to `distance` more characters at the end.
+    static func areNeighbours(_ a: String, _ b: String, distance: Int) -> Bool {
+        let x = a.unicodeScalars, y = b.unicodeScalars
+        let (short, long) = x.count <= y.count ? (x, y) : (y, x)
+        return long.count - short.count <= distance && long.starts(with: short)
+    }
+
+    // MARK: For the settings page
+
+    /// Every learned association, most recently used first.
+    func learnedPicks() -> [LearnedPickRow] {
+        guard let store else { return [] }
+        return store.learnedPicks()
+            .map { LearnedPickRow(query: $0.query, storedID: $0.itemID, itemID: itemIDs[$0.itemID] ?? StoredID.decode($0.itemID),
+                                  count: $0.count, lastUsed: $0.lastUsed, isOverride: $0.isOverride) }
+            .sorted {
+                if $0.lastUsed != $1.lastUsed { return $0.lastUsed > $1.lastUsed }
+                if $0.query != $1.query { return $0.query < $1.query }
+                return $0.storedID < $1.storedID
+            }
+    }
+
+    /// Whether the store holds anything at all (picks, or usage alone).
+    var hasAnything: Bool { !known.isEmpty || !exact.isEmpty }
+
+    /// Forgets one row of the settings page: that item for exactly that text.
+    func forget(row: LearnedPickRow) {
+        guard let store, store.forget(query: row.query, itemID: row.storedID) else { return }
+        changed()
+    }
+
+    /// Forgets everything: picks, usage, and copies of unreadable stores that were moved aside.
+    func resetAll() {
+        guard let store else { return }
+        if let error = store.resetAll() { Log.line("learning: could not remove old copies: \(error.localizedDescription)") }
+        titles.removeAll()
+        changed()
+    }
+
+    /// A title seen for the item in this session, if any.
+    func rememberedTitle(for storedID: String) -> String? { titles[storedID] }
+}

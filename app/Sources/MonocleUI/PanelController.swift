@@ -222,22 +222,29 @@ public final class PanelController: NSObject, NSWindowDelegate {
 
     /// What the confirmation alert says: the action's own question, or its title with a
     /// question mark; underneath, what the action says will be lost or changed, or the item's
-    /// title; and the button that goes ahead, named by the action (its own title otherwise).
+    /// title; the button that goes ahead, named by the action (its own title otherwise); and
+    /// whether what it destroys is gone for good (`Action.losesData`: the alert is critical then).
     static func confirmationText(_ action: Action, _ item: Item)
-        -> (message: String, informative: String, button: String, isDestructive: Bool) {
+        -> (message: String, informative: String, button: String, losesData: Bool) {
         (action.confirmationMessage ?? "\(action.title)?", action.confirmationDetail ?? item.title,
-         action.confirmationButton ?? action.title, action.isDestructive)
+         action.confirmationButton ?? action.title, action.losesData)
     }
+
+    /// The alert style for a confirmation: critical only where something is lost for good
+    /// (Force Quit, Empty Trash, Clear Clipboard History); the ordinary style for Restart, Shut
+    /// Down, Quit All and Move to Trash, as in the system's own dialogs.
+    static func alertStyle(losesData: Bool) -> NSAlert.Style { losesData ? .critical : .warning }
 
     /// Asks before an action that says `needsConfirmation`, with the action's own
     /// question, its line about what will be lost and its button name
-    /// (`confirmationText`). The alert looks like the system's own Restart, Shut
-    /// Down and Empty Trash dialogs: the default style, and an ordinary default
-    /// button that goes ahead on Return. No button is marked destructive: AppKit
-    /// may guard such a button against the keyboard, and `Action.isDestructive`
-    /// cannot tell Restart (whose system dialog has a plain default button) from
-    /// an act that loses data for good (see ARCHITECTURE section 5). An alert
-    /// needs an active application, so Monocle
+    /// (`confirmationText`). The alert looks like the system's own Restart and Shut
+    /// Down dialogs: the default style, and an ordinary default button that goes
+    /// ahead on Return. An action that says `losesData` (Force Quit, Empty Trash,
+    /// Clear Clipboard History) gets the critical style instead, the caution mark
+    /// the system puts on questions that cannot be taken back. No button is
+    /// marked destructive either way: AppKit may guard such a button against the
+    /// keyboard, and the user has already pressed Return on the action (see
+    /// ARCHITECTURE section 5). An alert needs an active application, so Monocle
     /// activates for it and hands activation straight back to the application the
     /// user was in: Monocle has no window to be active for, and staying active
     /// would leave the keyboard going nowhere. After Cancel the panel is still
@@ -246,6 +253,7 @@ public final class PanelController: NSObject, NSWindowDelegate {
     private func confirm(_ action: Action, _ item: Item) -> Bool {
         let text = PanelController.confirmationText(action, item)
         let alert = NSAlert()
+        alert.alertStyle = PanelController.alertStyle(losesData: text.losesData)
         alert.messageText = text.message
         alert.informativeText = text.informative
         // The first button goes ahead and Return presses it, said outright so that it does not

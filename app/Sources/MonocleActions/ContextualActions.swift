@@ -66,24 +66,25 @@ public final class ContextualActions: ActionProvider {
         let defaultID = ownsKind ? catalogue.defaultAction(for: state, capabilities: capabilities)?.id : nil
         var list: [MonocleCore.Action] = []
         for action in catalogue.actions(for: state, capabilities: capabilities, usage: nil) where Self.supported.contains(action.id) {
-            list.append(adapt(action, state: state, isDefault: action.id == defaultID, terminal: terminal))
+            list.append(adapt(action, state: state, isDefault: action.id == defaultID, terminal: terminal, host: context.host))
         }
         // The item has gone: the kit has no default then, and the registry would let the first
         // row (Copy Path) stand in for Return. Keep Open as the default; it says what is wrong.
         if ownsKind, defaultID == nil, let open = catalogue.action(StandardActions.openID, for: kind) {
-            list.insert(adapt(open, state: state, isDefault: true, terminal: terminal), at: 0)
+            list.insert(adapt(open, state: state, isDefault: true, terminal: terminal, host: context.host), at: 0)
         }
         return list
     }
 
-    private func adapt(_ action: ActionsKit.Action, state: ItemContext, isDefault: Bool, terminal: URL?) -> MonocleCore.Action {
+    private func adapt(_ action: ActionsKit.Action, state: ItemContext, isDefault: Bool, terminal: URL?,
+                       host: any ActionHost) -> MonocleCore.Action {
         let confirmation = action.confirmationRequest(for: state)
         let kind = state.kind, url = state.url
         let isForceQuit = action.id == StandardActions.forceQuitID
         return MonocleCore.Action(
             id: Self.coreID(action.id),
             title: Self.title(for: action),
-            subtitle: action.subtitle ?? subtitle(for: action.id, state: state, terminal: terminal),
+            subtitle: action.subtitle ?? subtitle(for: action.id, state: state, terminal: terminal, host: host),
             icon: .symbol(Self.symbolName(for: action)),
             isDefault: isDefault,
             needsConfirmation: confirmation != nil,
@@ -91,6 +92,8 @@ public final class ContextualActions: ActionProvider {
             confirmationDetail: isForceQuit ? Self.forceQuitDetail : confirmation?.message,
             confirmationButton: confirmation?.confirmTitle,
             isDestructive: action.isDestructive,
+            // Force Quit is the one act here that cannot be taken back (Move to Trash has Put Back).
+            losesData: isForceQuit,
             // Browsing is navigation, not a choice of this folder over the others.
             countsAsPick: action.id != StandardActions.browseIntoID
         ) { [self] context in
@@ -98,10 +101,19 @@ public final class ContextualActions: ActionProvider {
         }
     }
 
-    /// What the row acts on, in a few words: the thing that will be copied, the place that will
-    /// be shown, the application that will be used.
-    private func subtitle(for id: ActionsKit.ActionID, state: ItemContext, terminal: URL?) -> String {
+    /// What the row does or acts on, in a few words: the application that will open it, the
+    /// thing that will be copied, the place that will be shown. Never the item's own name again
+    /// (the list's header already says it), except for Copy Name, where the name is what is copied.
+    private func subtitle(for id: ActionsKit.ActionID, state: ItemContext, terminal: URL?, host: any ActionHost) -> String {
         switch id {
+        case StandardActions.openID:
+            if state.kind == .folder { return "Opens in Finder" }
+            return host.applications(toOpen: state.url).first.map { "Opens in \(Self.applicationName($0))" } ?? ""
+        case StandardActions.openWithID: return "Choose an app"
+        case StandardActions.quickLookID: return "Shows a preview"
+        case StandardActions.copyFileID: return "Copies the \(state.kind == .folder ? "folder" : "file"), ready to paste in Finder"
+        case StandardActions.copyNameID: return state.displayName
+        case StandardActions.getInfoID: return "Opens Finder’s Info window"
         case StandardActions.revealID: return abbreviated(state.url.deletingLastPathComponent().path)
         case StandardActions.copyPathID: return state.url.path
         case StandardActions.copyBundleIdentifierID: return state.bundleIdentifier ?? ""
@@ -111,7 +123,7 @@ public final class ContextualActions: ActionProvider {
         case StandardActions.hideID: return "Hides \(state.displayName)’s windows"
         case StandardActions.quitID: return "Quits \(state.displayName); it can ask about unsaved changes first"
         case StandardActions.forceQuitID: return "Ends \(state.displayName) at once; unsaved changes are lost"
-        default: return state.displayName
+        default: return ""
         }
     }
 
@@ -150,8 +162,10 @@ public final class ContextualActions: ActionProvider {
         case StandardActions.openWithID:
             return openWith(url, name: name, host: host)
         case StandardActions.quickLookID:
+            // The preview panel takes the keyboard, and the launcher hides when it loses it:
+            // say so rather than promise to stay open.
             host.quickLook(url)
-            return .keepOpen
+            return .dismiss
         case StandardActions.copyPathID:
             host.copyToPasteboard(url.path)
             return .dismiss

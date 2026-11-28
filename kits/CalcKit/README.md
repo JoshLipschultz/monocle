@@ -112,7 +112,12 @@ an unknown currency or a missing rate. No error is ever surfaced.
   number 1.2.
 - **`%`** is a percent sign unless an operand follows it: `150 + 20%` is 180,
   `10 % 3` is 1 (remainder, sign of the dividend).
-- **`e`** is the constant unless glued between digits: `2e3` is 2000, `2e` is 2×e.
+- **`e`** is the constant unless glued to digits: `2e3` is 2000, and `2e` at the very end of
+  the input (also `2e+`, `2e-`) is an exponent still being typed, so it has no answer: the
+  number is left out and the rest of the input stands (`2+3*1e` is 5, partial). `2 e`, `2*e`
+  and `2e` followed by anything else are 2×e.
+- **A percentage of nothing yet** has no answer: `50% off` and `20% of` are on their way to
+  `50% off 80`, and showing 0.5 for a keystroke would be a wrong answer flashing by.
 - **`in`** after a bare number is inches only when no unit name follows:
   `5 in to cm`, `5 in in cm`, `5 in * 2`. In `5 km in mi` it is the keyword.
 - **`m`** is metres, `min` minutes, `mi` miles, `mo` months, `ms` milliseconds.
@@ -244,8 +249,9 @@ defences, both tested:
   on other machines or compiler versions: the figures above are from this Mac
   and this toolchain. The stack check adapts; the 24-level limit does not.
 - **How answers look and feel in the launcher**: whether hiding `isTrivial`
-  results, the 10-digit precision, the `1.5e21` form, or the brief `2e` = 5.43…
-  flash while typing `2e3` are right in use. That needs a human at the keyboard.
+  results, the 10-digit precision and the `1.5e21` form are right in use. That
+  needs a human at the keyboard. (The `2e` = 5.43… flash while typing `2e3` is
+  gone: a number with its exponent still to come has no answer.)
 - **Detector false positives against the real app and file corpus.** The
   reject list is hand-picked; it was not run over the real index names.
   Known remaining ones: `1 e` and `2 e` (2.718…, 5.436…: a number times the

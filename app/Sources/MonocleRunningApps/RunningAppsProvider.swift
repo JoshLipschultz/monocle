@@ -64,9 +64,10 @@ enum RunningAppsCommand: String, CaseIterable {
 /// to a later word such as "others" or "all" (`commandAnswers`). Under "running" and "quit"
 /// the user has asked for these rows, and the engine's looser matching applies.
 ///
-/// **"running" and "quit" are exclusive; "switch" is not**, because a System Settings page is
-/// called Switch Control: everyone else still answers the text as typed, and the running apps
-/// are pinned above those rows (`PinLevel.answer`), since the keyword asked for them.
+/// **None of the three is exclusive.** A System Settings page is called Switch Control, a file
+/// may be called "Running Log" or "Quit Plan", and "quit smoking" is something to search the web
+/// for: everyone else still answers the text as typed, and the running apps are pinned above
+/// those rows (`PinLevel.answer`), since the keyword asked for them.
 ///
 /// **Under "quit" Return quits** the selected app (`RunningAppsActions`), so each row says so
 /// in its subtitle ("Return quits Safari").
@@ -80,8 +81,10 @@ public final class RunningAppsProvider: Provider, RunningAppsService {
     /// "Quit All Other Apps" and "Hide Others".
     public static let commandKind: ItemKind = "runningAppsCommand"
 
-    public static let runningKeyword = ProviderKeyword(prefix: "running", requiresSpace: true, title: "Running Apps")
-    public static let quitKeyword = ProviderKeyword(prefix: "quit", requiresSpace: true, title: "Quit an App")
+    public static let runningKeyword = ProviderKeyword(prefix: "running", requiresSpace: true, exclusive: false,
+                                                       title: "Running Apps")
+    public static let quitKeyword = ProviderKeyword(prefix: "quit", requiresSpace: true, exclusive: false,
+                                                    title: "Quit an App")
     public static let switchKeyword = ProviderKeyword(prefix: "switch", requiresSpace: true, exclusive: false,
                                                       title: "Switch to an App")
 

@@ -119,8 +119,14 @@ final class GeneralPaneViewController: NSViewController {
     private func updateHeight() {
         guard isViewLoaded else { return }
         let size = NSSize(width: PaneMetrics.width, height: form.fittingHeight())
-        if size != preferredContentSize { preferredContentSize = size }
+        if size != preferredContentSize {
+            preferredContentSize = size
+            onSizeChange?()
+        }
     }
+
+    /// Told when the tab's height changed, for a container that is not a tab view (the first launch).
+    var onSizeChange: (() -> Void)?
 
     /// The label column, for layout tests.
     var formLabels: [NSTextField] { form.labels }

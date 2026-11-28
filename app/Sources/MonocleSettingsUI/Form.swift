@@ -151,6 +151,28 @@ final class Form {
         return r
     }
 
+    /// A control too wide for the control column (a table with several columns): its label on a
+    /// line of its own, then the control across both columns, both starting at the left margin.
+    @discardableResult
+    func wideRow(_ label: String, _ control: NSView) -> NSGridRow {
+        if !label.isEmpty {
+            let l = NSTextField(labelWithString: label.hasSuffix(":") ? String(label.dropLast()) : label)
+            let caption = grid.addRow(with: [l, NSGridCell.emptyContentView])
+            caption.mergeCells(in: NSRange(location: 0, length: 2))
+            caption.cell(at: 0).xPlacement = .leading
+            caption.bottomPadding = -4
+        }
+        let r = grid.addRow(with: [control, NSGridCell.emptyContentView])
+        r.mergeCells(in: NSRange(location: 0, length: 2))
+        r.rowAlignment = .none
+        r.yPlacement = .top
+        r.cell(at: 0).xPlacement = .leading
+        return r
+    }
+
+    /// The width of both columns and the space between them.
+    var fullWidth: CGFloat { labelWidth + PaneMetrics.columnSpacing + controlWidth }
+
     /// A hairline across both columns, with extra room above and below.
     func separator() {
         let line = NSBox()

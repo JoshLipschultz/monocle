@@ -343,7 +343,7 @@ public final class FilesProvider: Provider, IndexStatusSource {
         let path = FileCatalog.join(folder, name)
         // `isDirectory` is given, so making the URL never asks the disk what the path is.
         return Item(id: ItemID(provider: id, key: path), kind: kind == FileCatalog.folderKind ? .folder : .file,
-                    title: name, subtitle: FilesText.abbreviate(folder, homes: homes), icon: .fileIcon(path: path),
+                    title: name, subtitle: FilesText.parentName(folder), icon: .fileIcon(path: path),
                     payload: .file(URL(fileURLWithPath: path, isDirectory: kind != FileCatalog.fileKind)))
     }
 

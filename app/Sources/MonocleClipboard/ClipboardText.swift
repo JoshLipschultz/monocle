@@ -2,19 +2,20 @@ import Foundation
 import MonocleCore
 import ClipboardKit
 
-/// How a history item reads as a row: the kit's one-line title, and under it what it is, when
-/// it was copied and from which application.
+/// How a history item reads as a row: the kit's one-line title, and under it when it was
+/// copied and from which application.
 enum ClipboardText {
     static func item(_ item: ClipboardItem, now: Date) -> Item {
         Item(id: ItemID(provider: ClipboardProvider.providerID, key: item.id), kind: .clipboard,
              title: item.title, subtitle: subtitle(item, now: now), icon: icon(item))
     }
 
-    /// "Pinned · Text · 5 minutes ago · Safari"
+    /// "Pinned · 5 minutes ago · Safari". What the item is shows in its icon, so the line says it
+    /// only where the icon cannot: how many files a several-file item holds ("3 files").
     static func subtitle(_ item: ClipboardItem, now: Date) -> String {
         var parts: [String] = []
         if item.isPinned { parts.append("Pinned") }
-        parts.append(kindName(item))
+        if item.kind == .files, item.filePaths.count > 1 { parts.append("\(item.filePaths.count) files") }
         parts.append(age(of: item.date, now: now))
         if let app = item.sourceApp {
             let name = app.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -23,20 +24,12 @@ enum ClipboardText {
         return parts.joined(separator: " · ")
     }
 
-    static func kindName(_ item: ClipboardItem) -> String {
-        switch item.kind {
-        case .text, .richText: return "Text"
-        case .files: return item.filePaths.count == 1 ? "File" : "\(item.filePaths.count) Files"
-        case .image: return "Image"
-        }
-    }
-
     static func icon(_ item: ClipboardItem) -> ItemIcon {
         switch item.kind {
         case .text, .richText: return .symbol("doc.plaintext")
         case .files:
             if item.filePaths.count == 1, let path = item.filePaths.first { return .fileIcon(path: path) }
-            return .symbol("doc.on.doc.fill")
+            return .symbol("doc")
         case .image: return .symbol("photo")
         }
     }

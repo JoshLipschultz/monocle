@@ -77,7 +77,8 @@ final class SettingsPanesTests: XCTestCase {
         for d in all {
             let id = ItemID(provider: "settingsPanes", key: d.id)
             let item = provider.item(for: id)
-            XCTAssertEqual(item?.title, d.title)
+            // A pane named like a command says it is the settings ("Lock Screen Settings").
+            XCTAssertEqual(item?.title, d.title == "Lock Screen" ? "Lock Screen Settings" : d.title)
             XCTAssertEqual(item?.payload, .url(d.url))
             XCTAssertEqual(item?.payload.url?.scheme, "x-apple.systempreferences")
             XCTAssertFalse(item?.title.isEmpty ?? true)

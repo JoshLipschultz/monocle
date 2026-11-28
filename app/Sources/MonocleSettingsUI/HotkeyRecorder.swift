@@ -21,7 +21,7 @@ enum HotkeyRecorderModel {
     /// Command, Shift, Caps Lock, Option, Control, their right-hand twins and Fn.
     static let modifierKeyCodes: Set<Int> = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63]
 
-    static let needsModifierMessage = "Hold Command, Option or Control as well. A key on its own would be taken away from every app."
+    static let needsModifierMessage = "Add ⌘, ⌥ or ⌃ to the shortcut."
     static let unusableKeyMessage = "That key can’t be used in a shortcut. Try another one."
 
     /// Carbon's modifier mask for AppKit's flags (Caps Lock, Fn and the keypad flag are not part of a chord).
@@ -53,14 +53,19 @@ enum HotkeyRecorderModel {
     }
 }
 
-/// The hotkey field: shows the current chord; click it (or press Space) and
-/// type a new one. Escape or clicking elsewhere keeps the old chord.
+/// The hotkey field (DESIGN 6.4): a rounded field about 120 pt wide that shows the current
+/// chord. Click it (or press Space) and type a new one; Escape or clicking elsewhere keeps the
+/// old chord. While another chord than the default is set, an `xmark.circle.fill` button inside
+/// the trailing edge puts the default back.
 ///
 /// While it listens the global hotkey is released through `suspend`, so the
 /// chord being replaced reaches this control instead of toggling the launcher;
 /// `resume` is called every time listening ends, however it ends.
 @MainActor
 final class HotkeyRecorderControl: NSView {
+    static let size = NSSize(width: 120, height: 22)
+    static let defaultChord = HotkeyChord.optionSpace
+
     private(set) var chord: HotkeyChord
     private(set) var isRecording = false
     /// Modifiers held so far while recording, shown as the user builds the chord.
@@ -68,7 +73,7 @@ final class HotkeyRecorderControl: NSView {
     var keyName: (Int) -> String
     /// Recording starts / ends: the owner suspends and resumes the global hotkey.
     var onRecordingChange: ((Bool) -> Void)?
-    /// A valid chord was typed. Called before recording ends.
+    /// A valid chord was typed (or the clear button put the default back). Called before recording ends.
     var onCommit: ((HotkeyChord) -> Void)?
     /// A key was refused (the text says why), or nil when the message should clear.
     var onMessage: ((String?) -> Void)?
@@ -79,7 +84,7 @@ final class HotkeyRecorderControl: NSView {
     init(chord: HotkeyChord, keyName: @escaping (Int) -> String) {
         self.chord = chord
         self.keyName = keyName
-        super.init(frame: NSRect(x: 0, y: 0, width: 150, height: 24))
+        super.init(frame: NSRect(origin: .zero, size: HotkeyRecorderControl.size))
         setContentHuggingPriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .vertical)
         toolTip = "Click to record a new shortcut"
@@ -87,9 +92,10 @@ final class HotkeyRecorderControl: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: 150, height: 24) }
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { HotkeyRecorderControl.size }
     override var acceptsFirstResponder: Bool { true }
-    override var firstBaselineOffsetFromTop: CGFloat { 16 }
+    override var firstBaselineOffsetFromTop: CGFloat { 15 }
     override var focusRingMaskBounds: NSRect { bounds }
     override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill() }
 
@@ -99,6 +105,15 @@ final class HotkeyRecorderControl: NSView {
             return heldModifiers == 0 ? HotkeyRecorderControl.placeholder : HotkeyRecorderModel.modifierGlyphs(heldModifiers)
         }
         return HotkeyRecorderModel.display(chord, keyName: keyName)
+    }
+
+    /// The clear button shows while a chord other than the default is set and nothing is being recorded.
+    var showsClearButton: Bool { !isRecording && chord != HotkeyRecorderControl.defaultChord }
+
+    /// Where the clear button is drawn and clicked.
+    var clearButtonRect: NSRect {
+        let side: CGFloat = 14
+        return NSRect(x: bounds.maxX - side - 5, y: ((bounds.height - side) / 2).rounded(), width: side, height: side)
     }
 
     func setChord(_ new: HotkeyChord) {
@@ -123,6 +138,16 @@ final class HotkeyRecorderControl: NSView {
         guard isRecording else { return }
         isRecording = false
         onRecordingChange?(false)
+        needsDisplay = true
+    }
+
+    /// The clear button: the default chord again.
+    func clear() {
+        cancelRecording()
+        guard chord != HotkeyRecorderControl.defaultChord else { return }
+        chord = HotkeyRecorderControl.defaultChord
+        onMessage?(nil)
+        onCommit?(chord)
         needsDisplay = true
     }
 
@@ -152,7 +177,10 @@ final class HotkeyRecorderControl: NSView {
     // MARK: Events
 
     override func mouseDown(with event: NSEvent) {
-        if isRecording {
+        let point = convert(event.locationInWindow, from: nil)
+        if showsClearButton, clearButtonRect.insetBy(dx: -3, dy: -3).contains(point) {
+            clear()
+        } else if isRecording {
             cancelRecording()
         } else {
             window?.makeFirstResponder(self)
@@ -213,6 +241,13 @@ final class HotkeyRecorderControl: NSView {
 
     // MARK: Drawing
 
+    /// The chord as it is drawn: glyphs, a thin space, then the key ("⌥ Space").
+    var drawnText: String {
+        let text = displayText
+        guard !isRecording, let split = text.firstIndex(where: { !"⌃⌥⇧⌘".contains($0) }), split != text.startIndex else { return text }
+        return String(text[..<split]) + "\u{2009}" + String(text[split...])
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let box = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
         NSColor.controlBackgroundColor.setFill()
@@ -220,19 +255,27 @@ final class HotkeyRecorderControl: NSView {
         if isRecording {
             NSColor.controlAccentColor.setStroke()
             box.lineWidth = 2
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 5.5, yRadius: 5.5).stroke()
         } else {
             NSColor.separatorColor.setStroke()
             box.lineWidth = 1
+            box.stroke()
         }
-        box.stroke()
         let showsPlaceholder = isRecording && heldModifiers == 0
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
-            .foregroundColor: showsPlaceholder ? NSColor.secondaryLabelColor : NSColor.labelColor,
+            .foregroundColor: showsPlaceholder ? NSColor.placeholderTextColor : NSColor.labelColor,
         ]
-        let text = displayText as NSString
+        let text = drawnText as NSString
         let size = text.size(withAttributes: attributes)
-        text.draw(at: NSPoint(x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded()),
+        // Centred in the room the clear button leaves.
+        let room = showsClearButton ? clearButtonRect.minX - 4 : bounds.width
+        text.draw(at: NSPoint(x: max(6, ((room - size.width) / 2).rounded()), y: ((bounds.height - size.height) / 2).rounded()),
                   withAttributes: attributes)
+        if showsClearButton,
+           let mark = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Use Default Shortcut")?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .regular).applying(.init(paletteColors: [.tertiaryLabelColor]))) {
+            mark.draw(in: clearButtonRect)
+        }
     }
 }

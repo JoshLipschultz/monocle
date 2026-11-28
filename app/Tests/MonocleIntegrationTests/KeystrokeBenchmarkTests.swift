@@ -31,7 +31,7 @@ final class KeystrokeBenchmarkTests: XCTestCase {
         let everything = await AppHarness()
         let appsOnly = await AppHarness(only: ["Apps"])
         defer { everything.remove(); appsOnly.remove() }
-        XCTAssertEqual(everything.registrar.providers.count, 10)
+        XCTAssertEqual(everything.registrar.providers.count, 11)    // Instant Send's explainer row answers only after a hold
         XCTAssertEqual(appsOnly.registrar.providers.count, 1)
 
         var keys: [String] = []
@@ -158,7 +158,7 @@ final class KeystrokeBenchmarkTests: XCTestCase {
         })
         defer { h.remove() }
         let files = try XCTUnwrap(h.files)
-        XCTAssertEqual(h.registrar.providers.count, 10)
+        XCTAssertEqual(h.registrar.providers.count, 11)
         XCTAssertGreaterThan(files.entryCount, 59_000)
         XCTAssertTrue(h.pipeline.ranker is MonocleLearningRanker)
 

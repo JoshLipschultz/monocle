@@ -59,11 +59,11 @@ final class RunningAppsActions: ActionProvider {
                                            perform: single(.hide, failure: "“\(name)” could not be hidden")))
         }
         // Quit and Force Quit are marked destructive: the launcher lists them after everything else.
-        list.append(MonocleCore.Action(id: "quit", title: "Quit", subtitle: "Quits \(name); it can ask about unsaved changes first",
+        list.append(MonocleCore.Action(id: "quit", title: "Quit", subtitle: "\(name) may ask to save changes",
                                        icon: .symbol("xmark.circle"), isDefault: quitIsDefault,
                                        isDestructive: true,
                                        perform: single(.quit, failure: "“\(name)” did not accept the request to quit")))
-        list.append(MonocleCore.Action(id: "forceQuit", title: "Force Quit", subtitle: "Ends \(name) at once; unsaved changes are lost",
+        list.append(MonocleCore.Action(id: "forceQuit", title: "Force Quit", subtitle: "Unsaved changes are lost",
                                        icon: .symbol("xmark.octagon"),
                                        needsConfirmation: true,
                                        confirmationMessage: RunningAppsText.forceQuitQuestion(name: name),

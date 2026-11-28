@@ -55,7 +55,7 @@ final class EmojiActions: ActionProvider {
                 let forms = searcher.variants(of: entry)
                 let tones = EmojiSkinTone.allCases
                 guard forms.count == tones.count else { return .failed("\(name) has no skin tones") }
-                return .showActions(title: "Skin Tone for \(name)", actions: zip(tones, forms).map { tone, form in
+                return .showActions(title: "Skin Tone for “\(entry.name)”", actions: zip(tones, forms).map { tone, form in
                     Action(id: EmojiActions.toneActionID(tone),
                            title: EmojiActions.toneName(tone),
                            subtitle: tone == current ? "Current" : "",

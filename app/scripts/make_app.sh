@@ -57,6 +57,11 @@ for f in Monocle.icns MonocleTemplate.pdf MonocleTemplate.png MonocleTemplate@2x
     cp "$ROOT/Resources/$f" "$CONTENTS/Resources/$f"
 done
 
+# NSAppleEventsUsageDescription covers both uses of Apple Events: the system commands (Finder and
+# System Events) and Instant Send (SPEC 20), which asks Finder for its selection only while the
+# shortcut is held. Without the key macOS refuses the event (-1743) without asking. The app is
+# signed without the hardened runtime (no --options runtime below), so the
+# com.apple.security.automation.apple-events entitlement is not needed; add it if that changes.
 cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -97,7 +102,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <key>NSSupportsSuddenTermination</key>
     <false/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Monocle asks Finder and System Events to carry out the commands you choose, such as Get Info, Empty Trash, Restart or Log Out.</string>
+    <string>Monocle asks Finder and System Events to carry out the commands you choose, such as Get Info, Empty Trash, Restart or Log Out. When you press and hold the Monocle shortcut, it also asks Finder which files you have selected, so you can open, move or send them. It reads nothing at any other time.</string>
     <key>NSDesktopFolderUsageDescription</key>
     <string>Monocle indexes the names of files on your Desktop so you can find and open them from the launcher.</string>
     <key>NSDocumentsFolderUsageDescription</key>

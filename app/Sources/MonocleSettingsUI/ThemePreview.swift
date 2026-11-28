@@ -10,10 +10,10 @@ enum ThemePreview {
     /// Made-up results: the preview never shows what is on this Mac.
     static let sampleQuery = "notes"
     static let sampleRows: [(title: String, subtitle: String, symbol: String)] = [
-        // What real rows say: an application's bundle path, a file's folder as "~/…".
-        ("Notes", "/Applications/Notes.app", "note.text"),
-        ("Meeting Notes.pages", "~/Documents", "doc.text"),
-        ("Release Notes.md", "~/Documents", "doc.richtext"),
+        // What real rows say (SPEC 19): an application alone, a file with its folder's name.
+        ("Notes", "", "note.text"),
+        ("Meeting Notes.pages", "Documents", "doc.text"),
+        ("Release Notes.md", "Documents", "doc.richtext"),
     ]
 
     /// Looks a theme up by name. The app's catalog is MonocleUI's `ThemeStore`,
@@ -22,13 +22,24 @@ enum ThemePreview {
         (catalog as? ThemeStore)?.find(name)
     }
 
+    /// The width of the launcher in a theme thumbnail: narrower than the real panel, so the
+    /// field and the rows are still recognisable at the size of a thumbnail.
+    static let thumbnailWidth: Double = 340
+
+    /// The launcher with two rows at a narrow width, for the theme chooser's thumbnails.
+    static func thumbnail(for theme: Theme) -> CGImage? {
+        var narrow = theme
+        narrow.window.width = thumbnailWidth
+        return image(for: narrow, rows: 2)
+    }
+
     /// The launcher with three rows, at the theme's own width, one pixel per point.
-    static func image(for theme: Theme) -> CGImage? {
-        let content = LauncherContentView(theme: theme, visibleRows: sampleRows.count, scale: 1)
+    static func image(for theme: Theme, rows count: Int = sampleRows.count) -> CGImage? {
+        let content = LauncherContentView(theme: theme, visibleRows: count, scale: 1)
         content.text = sampleQuery
         content.textDidChange()
-        let rows = sampleRows.enumerated().map { i, r in
-            RowModel(key: r.title, title: r.title, subtitle: r.subtitle, hint: "⌘\(i + 1)",
+        let rows = sampleRows.prefix(count).map { r in
+            RowModel(key: r.title, title: r.title, subtitle: r.subtitle, hint: "",
                      icon: symbolMask(r.symbol, pixels: 80), iconIsTemplate: true)
         }
         content.setRows(rows, selectedSlot: 0, indicator: nil)

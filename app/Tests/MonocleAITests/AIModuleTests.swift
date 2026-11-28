@@ -21,9 +21,8 @@ final class AIModuleTests: XCTestCase {
     private static let claudeOnly = FixedAppResolver([HandoffApp.claude.bundleIdentifier: claudeApp])
     private static let geminiOnly = FixedAppResolver([HandoffApp.gemini.bundleIdentifier: geminiApp])
 
-    private static let claudeAskSubtitle = "Opens a new chat with your text filled in. Press Return in Claude to send it."
-    private static let geminiAskSubtitle =
-        "Copies your text, replacing the clipboard, and opens a new chat. Press ⌘V, then Return."
+    private static let claudeAskSubtitle = "Opens Claude with your text filled in"
+    private static let geminiAskSubtitle = "Copies your text and opens Gemini"
 
     override func tearDown() async throws {
         if let storage { TemporaryStorage.remove(storage) }
@@ -226,7 +225,7 @@ final class AIModuleTests: XCTestCase {
         setUpModule()
         let long = "tell me " + String(repeating: "a", count: 14_100)
         let row = try XCTUnwrap(rows("ask " + long).first).item
-        XCTAssertEqual(row.subtitle, "Opens a new chat with the first 14,000 characters filled in. Press Return in Claude to send it.")
+        XCTAssertEqual(row.subtitle, "Opens Claude with the first 14,000 characters filled in")
         XCTAssertEqual(row.title.count, "Ask Claude: ".count + AIProvider.titlePromptLimit + 1)
         XCTAssertTrue(row.title.hasSuffix("…"))
         XCTAssertEqual(runDefault(row), .dismiss)

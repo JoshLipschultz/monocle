@@ -124,90 +124,47 @@ struct Rendered {
     let image: CGImage
 }
 
-/// Lays a tab out at its own size inside a backdrop and draws it into a bitmap at 2x.
-/// No window is created and nothing is put on screen.
+/// The app's icon (concept A, SPEC 18) as the bundle carries it, for the About tab and the first-run window.
+@MainActor
+let appIcon: NSImage? = NSImage(contentsOf: packageRoot.appendingPathComponent("Resources/Monocle.icns"))
+
+/// Lays a tab out at the size it asks for inside a backdrop and draws it into a bitmap at 2x.
+/// SwiftUI settles its layout over a turn of the run loop, and a tab that sizes itself to its
+/// content reports that size only then. No window is created and nothing is put on screen.
 @MainActor
 func render(_ controller: NSViewController, dark: Bool = false, file: StaticString = #filePath, line: UInt = #line) throws -> Rendered {
     let view = controller.view
-    let size = controller.preferredContentSize
-    XCTAssertGreaterThan(size.width, 0, file: file, line: line)
-    let host = Backdrop(frame: NSRect(origin: .zero, size: size))
+    let host = Backdrop(frame: NSRect(origin: .zero, size: CGSize(width: max(controller.preferredContentSize.width, 100), height: 400)))
     host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
     view.frame = host.bounds
     host.addSubview(view)
+    for _ in 0..<2 {
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let size = controller.preferredContentSize
+        if size.width > 0, size.height > 0, size != host.frame.size {
+            host.frame.size = size
+            view.frame = host.bounds
+        }
+    }
     host.layoutSubtreeIfNeeded()
-    host.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    let size = host.frame.size
+    XCTAssertGreaterThan(controller.preferredContentSize.height, 0, file: file, line: line)
     let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
                                              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                              colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
     rep.size = size
     host.cacheDisplay(in: host.bounds, to: rep)
-    return Rendered(host: host, image: try XCTUnwrap(rep.cgImage))
+    let image = try XCTUnwrap(rep.cgImage)
+    view.removeFromSuperview()
+    return Rendered(host: host, image: image)
 }
 
 func writeSnapshot(_ image: CGImage, _ name: String) throws {
     try FileManager.default.createDirectory(at: snapshotDirectory, withIntermediateDirectories: true)
     let data = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
     try data.write(to: snapshotDirectory.appendingPathComponent(name))
-}
-
-@MainActor
-func allSubviews(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + allSubviews($0) } }
-
-@MainActor
-func isInsideScrollView(_ view: NSView) -> Bool {
-    var v = view.superview
-    while let s = v { if s is NSScrollView { return true }; v = s.superview }
-    return false
-}
-
-/// Nothing is cut off: every label and button is at least as large as its text needs, and
-/// every visible view lies inside the tab (views inside a scroll view may scroll out).
-@MainActor
-func assertNothingClipped(_ root: NSView, file: StaticString = #filePath, line: UInt = #line) {
-    for v in allSubviews(root) where !v.isHiddenOrHasHiddenAncestor {
-        if !isInsideScrollView(v), v.bounds.width > 0 {
-            let r = v.convert(v.bounds, to: root)
-            XCTAssertTrue(root.bounds.insetBy(dx: -0.5, dy: -0.5).contains(r),
-                          "\(type(of: v)) \(describe(v)) at \(r) is outside \(root.bounds)", file: file, line: line)
-        }
-        if let label = v as? NSTextField, !label.isEditable, !label.stringValue.isEmpty {
-            let wraps = label.cell?.wraps == true
-            let truncates = [.byTruncatingTail, .byTruncatingMiddle, .byTruncatingHead].contains(label.lineBreakMode)
-            if wraps {
-                let need = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: label.bounds.width, height: 10_000)).height ?? 0
-                XCTAssertLessThanOrEqual(need, label.bounds.height + 1, "wrapped text cut off: \(label.stringValue)", file: file, line: line)
-            } else if !truncates {
-                XCTAssertLessThanOrEqual(label.intrinsicContentSize.width, label.bounds.width + 1,
-                                         "label cut off: \(label.stringValue)", file: file, line: line)
-            }
-        }
-        if let button = v as? NSButton, !button.title.isEmpty {
-            if button.cell?.wraps == true {
-                let need = button.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: button.bounds.width, height: 10_000)) ?? .zero
-                XCTAssertLessThanOrEqual(need.height, button.bounds.height + 1, "wrapped title cut off: \(button.title)", file: file, line: line)
-                XCTAssertLessThanOrEqual(need.width, button.bounds.width + 1, "wrapped title cut off: \(button.title)", file: file, line: line)
-            } else {
-                XCTAssertLessThanOrEqual(button.intrinsicContentSize.width, button.bounds.width + 1,
-                                         "button cut off: \(button.title)", file: file, line: line)
-            }
-        }
-    }
-}
-
-@MainActor
-func describe(_ v: NSView) -> String {
-    if let t = v as? NSTextField { return "\"\(t.stringValue)\"" }
-    if let b = v as? NSButton { return "\"\(b.title)\"" }
-    return ""
-}
-
-/// The labels of the first column all end at the same x.
-@MainActor
-func assertLabelColumn(_ labels: [NSTextField], in root: NSView, file: StaticString = #filePath, line: UInt = #line) {
-    let edges = labels.filter { !$0.isHiddenOrHasHiddenAncestor }.map { $0.convert($0.bounds, to: root).maxX }
-    guard let first = edges.first else { return XCTFail("no labels", file: file, line: line) }
-    for e in edges { XCTAssertEqual(e, first, accuracy: 0.5, "label column is ragged: \(edges)", file: file, line: line) }
 }
 
 @MainActor

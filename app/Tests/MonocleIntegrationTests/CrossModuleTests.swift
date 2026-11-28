@@ -32,7 +32,7 @@ final class CrossModuleTests: XCTestCase {
         let rows = h.rows("budget")
         XCTAssertEqual(rows.prefix(2).map(\.item.title), ["Budget 2026.xlsx", "Budget 2025.xlsx"], summary(rows))
         XCTAssertEqual(rows.prefix(2).map(\.item.kind), [.file, .file])
-        XCTAssertEqual(rows[0].item.subtitle, "~/Documents", "the folder, the home folder as ~")
+        XCTAssertEqual(rows[0].item.subtitle, "Documents", "the name of the folder it is in, not its path")
         XCTAssertEqual(rows.last?.item.title, "Search Google for “budget”", "and the web search under everything")
         // Return opens it (MonocleActions owns the kind); the recording host opens nothing.
         let open = try XCTUnwrap(h.actions(for: rows[0].item, query: "budget").first)
@@ -43,9 +43,9 @@ final class CrossModuleTests: XCTestCase {
         // A folder by name, and a file in a subfolder with its folder shown.
         XCTAssertEqual(h.top("garden")?.title, "Garden Shed")
         XCTAssertEqual(h.top("garden")?.kind, .folder)
-        XCTAssertEqual(h.top("garden")?.subtitle, "~/Projects")
+        XCTAssertEqual(h.top("garden")?.subtitle, "Projects")
         XCTAssertEqual(h.top("pancak")?.title, "Pancakes.md")
-        XCTAssertEqual(h.top("pancak")?.subtitle, "~/Documents/Recipes")
+        XCTAssertEqual(h.top("pancak")?.subtitle, "Recipes")
         // An indexed folder itself is found by its name.
         XCTAssertEqual(h.rows("projects").first { $0.item.kind == .folder }?.item.title, "Projects")
     }
@@ -459,7 +459,6 @@ final class CrossModuleTests: XCTestCase {
         let relay = IndexChangeRelay()
         let tab = IndexPaneViewController(services: .init(
             store: fresh.settings, indexStatus: { source }, relay: relay, locale: Locale(identifier: "en_US"), manageFolders: {}))
-        _ = tab.view
         tab.activate()
         defer { tab.deactivate() }
         let folders = FoldersPageModel(services: FoldersPageServices(
@@ -467,15 +466,14 @@ final class CrossModuleTests: XCTestCase {
             clock: fresh.clock, home: home, locale: Locale(identifier: "en_US")))
         folders.activate()
         defer { folders.deactivate() }
-        XCTAssertEqual(tab.enableCheckbox.state, .off)
-        XCTAssertEqual(tab.summaryLabel.stringValue, IndexPaneModel.offMessage)
+        XCTAssertFalse(tab.model.isEnabled)
+        XCTAssertEqual(tab.model.summary, IndexPaneModel.offMessage)
 
         // The first-run step: untick Desktop and Downloads' neighbours, keep Documents, Done.
-        let step = FileSearchStepViewController(services: .init(store: fresh.settings, index: { source }, home: home))
-        _ = step.view
+        let step = FileSearchStepModel(services: .init(store: fresh.settings, index: { source }, home: home))
         XCTAssertEqual(step.ticks, [true, true, true, false, false])
-        step.folderCheckboxes[0].performClick(nil)                      // Desktop off
-        step.folderCheckboxes[2].performClick(nil)                      // Downloads off
+        step.setTick(0, false)                                          // Desktop off
+        step.setTick(2, false)                                          // Downloads off
         XCTAssertFalse(source.isEnabled, "nothing is read while the user is choosing")
         XCTAssertEqual(fresh.rows("budget").filter { $0.item.kind == .file }.count, 0)
         step.apply()                                                    // Done
@@ -485,7 +483,7 @@ final class CrossModuleTests: XCTestCase {
         XCTAssertEqual(fresh.top("budget")?.title, "Budget 2026.xlsx")
         XCTAssertNil(fresh.rows("garden").first { $0.item.kind == .folder }, "Projects was not chosen")
         // The tab and the page followed: the box is ticked and the folder has its count.
-        XCTAssertEqual(tab.enableCheckbox.state, .on)
+        XCTAssertTrue(tab.model.isEnabled)
         XCTAssertTrue(folders.isEnabled)
         XCTAssertEqual(folders.rows.map(\.title), ["~/Documents"])
         XCTAssertTrue(folders.rows[0].detail.hasPrefix("9 items"), folders.rows[0].detail)
@@ -497,9 +495,9 @@ final class CrossModuleTests: XCTestCase {
         XCTAssertEqual(folders.rows.map(\.title), ["~/Documents", "~/Projects", "~/Nowhere"])
         XCTAssertEqual(folders.rows[2].badge?.text, "Not Found")
         XCTAssertEqual(folders.rows[2].toolTip, "Folder not found")
-        XCTAssertTrue(tab.summaryLabel.stringValue.contains("in 3 folders."), "the tab's summary followed: \(tab.summaryLabel.stringValue)")
-        // The box on the tab switches it off again; the folders stay listed.
-        tab.enableCheckbox.performClick(nil)
+        XCTAssertTrue(tab.model.summary.contains("in 3 folders."), "the tab's summary followed: \(tab.model.summary)")
+        // The switch on the tab turns it off again; the folders stay listed.
+        tab.model.setFileSearch(false)
         XCTAssertFalse(source.isEnabled)
         XCTAssertEqual(fresh.rows("budget").filter { $0.item.kind == .file }.count, 0)
         XCTAssertEqual(fresh.settings.settings.indexedFolders.count, 3)

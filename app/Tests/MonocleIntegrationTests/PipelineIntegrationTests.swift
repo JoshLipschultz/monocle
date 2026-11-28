@@ -18,6 +18,8 @@ import HandoffKit
 @testable import MonocleRunningApps
 @testable import MonocleSettingsPanes
 @testable import MonocleSystemCommands
+@testable import MonocleSelection
+import SelectionKit
 
 /// Every module registered together (over fakes; see `AppHarness`): what the user gets for
 /// typical queries, who stays quiet when, and that the modules do not trip over each other.
@@ -58,9 +60,11 @@ final class PipelineIntegrationTests: XCTestCase {
         let registrar = ModuleRegistrar(storage: storage, settings: SettingsStore(storage: storage),
                                         clock: FixedClock(date: AppHarness.now))
         let modules: [any MonocleModule.Type] = [
+            InstantSendModule.self,
             AppsModule.self, RunningAppsModule.self, FilesModule.self, CalcModule.self, CurrencyModule.self,
             WebSearchModule.self, ClipboardModule.self, EmojiModule.self, SystemCommandsModule.self,
-            SettingsPanesModule.self, ActionsModule.self, AIModule.self, LearningModule.self, SettingsUIModule.self,
+            SettingsPanesModule.self, ActionsModule.self, AIModule.self, InstantSendTargetsModule.self,
+            LearningModule.self, SettingsUIModule.self,
         ]
         registrar.register(modules: modules)
         XCTAssertEqual(registrar.registeredModules, AppHarness.moduleOrder)
@@ -79,7 +83,8 @@ final class PipelineIntegrationTests: XCTestCase {
 
     func testProvidersKeywordsAndPagesDoNotClash() {
         XCTAssertEqual(h.registrar.providers.map(\.id.rawValue),
-                       ["apps", "runningApps", "files", "calc", "websearch", "clipboard", "emoji", "system", "settingsPanes", "ai"])
+                       ["instantSend", "apps", "runningApps", "files", "calc", "websearch", "clipboard", "emoji", "system",
+                        "settingsPanes", "ai"])
         XCTAssertEqual(h.pipeline.keywordConflicts, [], "two providers claim the same exclusive keyword")
         // No keyword at all is claimed twice, exclusive or not.
         var owners: [String: [String]] = [:]
@@ -195,7 +200,7 @@ final class PipelineIntegrationTests: XCTestCase {
 
     func testLockFindsTheCommandBeforeThePaneOfTheSameName() async throws {
         let rows = h.rows("lock")
-        XCTAssertEqual(rows.prefix(3).map(\.item.title), ["Lockbox", "Lock Screen", "Lock Screen"], summary(rows))
+        XCTAssertEqual(rows.prefix(3).map(\.item.title), ["Lockbox", "Lock Screen", "Lock Screen Settings"], summary(rows))
         XCTAssertEqual(rows.prefix(3).map(\.item.kind), [.app, .systemCommand, .settingsPane])
         XCTAssertNotEqual(rows[1].item.subtitle, rows[2].item.subtitle, "the two rows say which is which")
 
@@ -256,7 +261,7 @@ final class PipelineIntegrationTests: XCTestCase {
         XCTAssertEqual(rows.map(\.item.kind), [.aiPrompt, .aiPrompt, .webSearch])
         XCTAssertTrue(rows.allSatisfy { $0.pin == PinLevel.fallback })
         let claude = rows[0].item
-        XCTAssertTrue(claude.subtitle.contains("Press Return in Claude"), "the row says the text is filled in, not sent")
+        XCTAssertTrue(claude.subtitle.contains("filled in"), "the row says the text is filled in, not sent")
         let ask = try XCTUnwrap(h.actions(for: claude, query: "ask why is the sky blue?").first)
         XCTAssertEqual(ask.perform(ActionContext(item: claude, query: "ask why is the sky blue?", host: h.actionHost)), .dismiss)
         XCTAssertEqual(h.actionHost.effects, [.openURL(URL(string: "claude://claude.ai/new?q=why%20is%20the%20sky%20blue%3F")!)],
@@ -468,7 +473,10 @@ final class PipelineIntegrationTests: XCTestCase {
                                              "ai": ["new gem", "ask x", "why is the sky blue?"],
                                              "files": ["budget", "garden", "~/Projects/"],
                                              "websearch": ["w cats", "example.com", "w", "zzzzqq"],
-                                             "clipboard": ["clip ", "clip meeting", "clear clip"]]
+                                             "clipboard": ["clip ", "clip meeting", "clear clip"],
+                                             "instantSend": [""]]
+        // Instant Send's only row is the explainer after a hold that needed a permission.
+        h.instantSend?.notices.show(PermissionNotice(permission: .finderAutomation, status: .denied))
         for p in h.registrar.providers {
             _ = p.status
             for text in texts[p.id] ?? ["s"] {

@@ -39,7 +39,7 @@ final class FilesIndexTests: XCTestCase {
         let file = try XCTUnwrap(f.rows("budget").first)
         XCTAssertEqual(f.titles("budget"), ["Budget 2026.txt"], "hidden files and node_modules are left out")
         XCTAssertEqual(file.item.kind, .file)
-        XCTAssertEqual(file.item.subtitle, "~/Documents/Plans", "the folder it is in, the home folder as ~")
+        XCTAssertEqual(file.item.subtitle, "Plans", "the name of the folder it is in, not its path")
         let path = f.home.canonical + "/Documents/Plans/Budget 2026.txt"
         XCTAssertEqual(file.item.id, ItemID(provider: "files", key: path))
         XCTAssertEqual(file.item.icon, .fileIcon(path: path))
@@ -57,7 +57,7 @@ final class FilesIndexTests: XCTestCase {
 
         let root = try XCTUnwrap(f.rows("documents").first)
         XCTAssertEqual(root.item.title, "Documents", "the indexed folder itself can be found")
-        XCTAssertEqual(root.item.subtitle, "~")
+        XCTAssertEqual(root.item.subtitle, (f.home.canonical as NSString).lastPathComponent, "the home folder by its name")
         XCTAssertEqual(root.item.kind, .folder)
 
         XCTAssertEqual(f.titles(""), [], "an empty field shows no files")
@@ -78,7 +78,7 @@ final class FilesIndexTests: XCTestCase {
         let rows = pipeline.setQuery("report")
         XCTAssertEqual(rows.map(\.item.kind), [.app, .file, .file, .file])
         XCTAssertEqual(Set(rows.map(\.score)).count, 1, "all four match equally well")
-        XCTAssertEqual(rows.dropFirst().map(\.item.subtitle), ["~/Documents/2026", "~/Documents/2025", "~/Documents/2024"],
+        XCTAssertEqual(rows.dropFirst().map(\.item.subtitle), ["2026", "2025", "2024"],
                        "equal names: newest first, told apart by their folders")
         XCTAssertEqual(Set(rows.map(\.item.id)).count, 4)
         // With the application's own tuning the application simply scores higher.
@@ -136,7 +136,7 @@ final class FilesIndexTests: XCTestCase {
         // A renamed folder takes its contents along.
         try FileManager.default.moveItem(atPath: docs + "/Plans", toPath: docs + "/Archive")
         await f.send([(docs + "/Plans", [.itemRenamed, .itemIsDir]), (docs + "/Archive", [.itemRenamed, .itemIsDir])])
-        XCTAssertEqual(f.rows("receipt").map(\.item.subtitle), ["~/Documents/Archive"])
+        XCTAssertEqual(f.rows("receipt").map(\.item.subtitle), ["Archive"])
         XCTAssertEqual(f.rows("receipt").map(\.item.id.key), [docs + "/Archive/receipt-march.txt"])
         XCTAssertEqual(f.titles("plans"), [])
         XCTAssertNotNil(f.provider.item(for: ItemID(provider: "files", key: docs + "/Archive/first.txt")))
@@ -310,7 +310,7 @@ final class FilesIndexTests: XCTestCase {
         // The text Browse Into puts in the field: everything in the folder, by name; nobody else answers.
         XCTAssertEqual(pipeline.setQuery("~/Documents/Plans/").map(\.item.title), ["Agenda.txt", "budget.txt", "Old"])
         XCTAssertEqual(pipeline.results.map(\.item.kind), [.file, .file, .folder])
-        XCTAssertEqual(pipeline.results.map(\.item.subtitle), Array(repeating: "~/Documents/Plans", count: 3))
+        XCTAssertEqual(pipeline.results.map(\.item.subtitle), Array(repeating: "Plans", count: 3))
         // Typing on filters the folder's own entries only.
         XCTAssertEqual(pipeline.setQuery("~/Documents/Plans/bud").map(\.item.title), ["budget.txt"])
         XCTAssertEqual(pipeline.setQuery("~/Documents/Plans/Old/").map(\.item.title), ["budget-2019.txt"])

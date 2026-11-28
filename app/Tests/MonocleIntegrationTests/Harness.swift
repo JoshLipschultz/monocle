@@ -23,6 +23,8 @@ import SystemCommandsKit
 @testable import MonocleSystemCommands
 @testable import MonocleUI
 @testable import MonocleWebSearch
+import MonocleSelection
+import SelectionKit
 
 let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 let shippedThemes = packageRoot.appendingPathComponent("Themes")
@@ -143,8 +145,8 @@ final class AppHarness {
     static let geminiApp = URL(fileURLWithPath: "/Fixtures/Applications/Gemini.app", isDirectory: true)
 
     /// The registration order this harness uses: the names in `allModules`, in order.
-    static let moduleOrder = ["Apps", "RunningApps", "Files", "Calc", "Currency", "WebSearch", "Clipboard", "Emoji",
-                              "SystemCommands", "SettingsPanes", "Actions", "AI", "Learning", "SettingsUI"]
+    static let moduleOrder = ["InstantSend", "Apps", "RunningApps", "Files", "Calc", "Currency", "WebSearch", "Clipboard", "Emoji",
+                              "SystemCommands", "SettingsPanes", "Actions", "AI", "InstantSendTargets", "Learning", "SettingsUI"]
 
     let storage: StorageRoot
     let settings: SettingsStore
@@ -174,6 +176,8 @@ final class AppHarness {
     /// What the fake clipboard holds at the start, newest last.
     static let clipboardCopies = ["Meeting moved to Thursday at 10", "https://example.org/tickets/4711", "0xDEADBEEF"]
     private(set) var registered: [String] = []
+    /// Instant Send over fakes (see InstantSendFixture.swift); no subject until a test makes one.
+    private(set) var instantSend: InstantSend?
 
     static let runningApps: [RunningApp] = [
         RunningApp(pid: 101, bundleID: "fixture.safari", name: "Safari",
@@ -212,6 +216,8 @@ final class AppHarness {
 
         for name in AppHarness.moduleOrder where only?.contains(name) ?? true {
             switch name {
+            case "InstantSend": instantSend = InstantSendFixture.register(in: registrar)
+            case "InstantSendTargets": InstantSendTargetsModule.register(in: registrar)
             case "Apps":
                 registrar.add(provider: apps)
                 registrar.add(actions: AppActions(), for: [.app])

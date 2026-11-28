@@ -74,7 +74,7 @@ final class AppsTests: XCTestCase {
         let item = rows[0].item
         XCTAssertEqual(item.id, ItemID(provider: "apps", key: safari))
         XCTAssertEqual(item.kind, .app)
-        XCTAssertEqual(item.subtitle, "~/Applications/Safari.app", "paths under the home folder are abbreviated")
+        XCTAssertEqual(item.subtitle, "", "an application row has no subtitle: no path (SPEC 19)")
         XCTAssertEqual(item.icon, .fileIcon(path: safari))
         XCTAssertEqual(item.payload.fileURL?.path, safari)
         XCTAssertEqual(provider.item(for: item.id), item)

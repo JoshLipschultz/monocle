@@ -1,276 +1,285 @@
 import AppKit
+import Observation
+import SwiftUI
 import MonocleCore
 
-/// Draws a module's `SettingsField`s with native controls in the standard
-/// two-column form. After every change the fields are asked for again, so a
-/// field can appear, disappear or change with the state.
+/// A module's `SettingsField`s as a grouped form. After every change the fields are asked for
+/// again, so a field can appear, disappear or change with the state.
+///
+/// The fields are grouped into sections (`groups`): a page's leading switch stands alone with its
+/// help as the footnote (unless more switches follow it); each list (`.applicationList`, `.table`) is a section of its own, titled
+/// by its label; everything else shares a section, each row with its help as a second line.
 @MainActor
-final class ModuleFieldsView: FlippedView {
-    static let labelWidth: CGFloat = 120
-    static let topMargin: CGFloat = 8
+@Observable
+final class ModuleFieldsModel {
+    struct Group: Identifiable {
+        var id: String
+        var header: String?
+        var fields: [SettingsField]
+        var footer: String?
+    }
 
-    private let fields: () -> [SettingsField]
-    private let services: ModuleFieldServices
-    private let controlWidth: CGFloat
-    private var form: Form?
-    /// Controls by field id, for tests and for keeping focus out of rebuilt fields.
-    private(set) var controls: [String: NSView] = [:]
+    @ObservationIgnored private let fields: () -> [SettingsField]
+    @ObservationIgnored let services: ModuleFieldServices
+    /// The window an open panel or a question is attached to; nil off screen.
+    @ObservationIgnored var window: () -> NSWindow? = { nil }
+
+    /// The fields as last read.
     private(set) var currentFields: [SettingsField] = []
-    /// How each field's control takes a new value without being rebuilt.
-    private var updaters: [String: (JSONValue) -> Void] = [:]
-    var onHeightChange: (() -> Void)?
+    /// Each field's value as last read.
+    private(set) var values: [String: JSONValue] = [:]
+    /// How often the page was laid out again because a field appeared, went or changed.
+    private(set) var rebuilds = 0
+    /// How often the fields were read.
+    private(set) var reads = 0
+    /// What is being typed into a text or number field, by field id; written on Return or when the field is left.
+    var drafts: [String: String] = [:]
+    /// A table's rows as edited. The table keeps its own rows while it is on screen: a row that
+    /// was just added is still empty, and a module is free to drop empty rows from what it stores.
+    private(set) var tables: [String: [[String]]] = [:]
+    /// The selected row of a list, by field id (a bundle identifier, or a table row's index).
+    var listSelection: [String: String] = [:]
 
-    init(width: CGFloat, services: ModuleFieldServices = .inert, fields: @escaping () -> [SettingsField]) {
+    init(services: ModuleFieldServices = .inert, fields: @escaping () -> [SettingsField]) {
         self.fields = fields
         self.services = services
-        controlWidth = width - 2 * PaneMetrics.margin - ModuleFieldsView.labelWidth - PaneMetrics.columnSpacing
-        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 10))
-        rebuild()
-    }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    var formLabels: [NSTextField] { form?.labels ?? [] }
-
-    /// Height the form needs, margins included.
-    var fittingHeight: CGFloat {
-        guard let form else { return 0 }
-        layoutSubtreeIfNeeded()
-        return form.fittingHeight(top: ModuleFieldsView.topMargin)
-    }
-
-    func rebuild() {
-        form?.grid.removeFromSuperview()
-        controls = [:]
-        updaters = [:]
-        let form = Form(labelWidth: ModuleFieldsView.labelWidth, controlWidth: controlWidth)
-        self.form = form
-        currentFields = fields()
-        if currentFields.isEmpty {
-            form.row("", Form.text("Nothing to set here.", width: controlWidth))
-        }
-        for field in currentFields { add(field, to: form) }
-        form.install(in: self, top: ModuleFieldsView.topMargin)
-        setFrameSize(NSSize(width: frame.width, height: fittingHeight))
-        onHeightChange?()
-    }
-
-    private func changed(_ field: SettingsField, _ value: JSONValue) {
-        field.set(value)
         sync()
-    }
-
-    /// A button was pressed. One that deletes or resets something asks first; the question is
-    /// read now (it may count what is about to go), and `set` runs only on a yes.
-    func pressed(_ field: SettingsField, from control: NSView? = nil) {
-        // The page may have changed since the button was drawn: ask the field as it is now.
-        let current = fields().first { $0.id == field.id } ?? field
-        guard let question = current.confirmation else { return changed(current, .null) }
-        services.confirmer.confirm(question, attachedTo: (control ?? self).window) { [weak self] yes in
-            if yes { self?.changed(current, .null) }
-        }
     }
 
     private static func shape(_ fields: [SettingsField]) -> [String] {
         fields.map { "\($0.id)|\($0.kind)|\($0.label)|\($0.help)" }
     }
 
-    /// Asks for the fields again. While the same fields come back, the controls
-    /// only take their new values (so the keyboard focus stays where it is);
-    /// when a field appeared, went or changed, the form is built again.
+    private func rebuild(_ new: [SettingsField]) {
+        currentFields = new
+        rebuilds += 1
+        tables = [:]
+        for field in new {
+            if case .table(let columns) = field.kind { tables[field.id] = ModuleFieldsModel.rows(field.get(), columns: columns.count) }
+        }
+        listSelection = listSelection.filter { id, _ in new.contains { $0.id == id } }
+    }
+
+    /// Asks for the fields again. While the same fields come back only their values change (a
+    /// text being typed and a table being edited stay as they are); when a field appeared, went
+    /// or changed, the page is laid out again.
     func sync() {
+        reads += 1
         let new = fields()
-        guard ModuleFieldsView.shape(new) == ModuleFieldsView.shape(currentFields) else {
-            // Not inside a control's own action: that control is about to be replaced.
-            DispatchQueue.main.async { [weak self] in self?.rebuild() }
+        if ModuleFieldsModel.shape(new) != ModuleFieldsModel.shape(currentFields) { rebuild(new) } else { currentFields = new }
+        values = Dictionary(new.map { ($0.id, $0.get()) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    func value(_ id: String) -> JSONValue { values[id] ?? .null }
+
+    func field(_ id: String) -> SettingsField? { currentFields.first { $0.id == id } }
+
+    /// The sections the page is drawn in.
+    var groups: [Group] {
+        var out: [Group] = []
+        var plain: [SettingsField] = []
+        func flush() {
+            if !plain.isEmpty { out.append(Group(id: "fields-\(out.count)", header: nil, fields: plain, footer: nil)) }
+            plain = []
+        }
+        for (i, field) in currentFields.enumerated() {
+            switch field.kind {
+            // The page's main switch: the first field, a switch, not followed by more switches
+            // (a page that is a list of switches keeps them together).
+            case .toggle where i == 0 && !(currentFields.count > 1 && currentFields[1].kind == .toggle):
+                out.append(Group(id: field.id, header: nil, fields: [field], footer: field.help.isEmpty ? nil : field.help))
+            case .applicationList, .table:
+                flush()
+                out.append(Group(id: field.id, header: field.label.isEmpty ? nil : field.label, fields: [field],
+                                 footer: field.help.isEmpty ? nil : field.help))
+            default:
+                plain.append(field)
+            }
+        }
+        flush()
+        return out
+    }
+
+    // MARK: Changes
+
+    func set(_ id: String, _ value: JSONValue) {
+        guard let field = field(id) else { return }
+        field.set(value)
+        sync()
+    }
+
+    /// Writes whatever is still being typed: the page is going away (another feature was
+    /// selected, the window closed) and a half-typed value is kept, as Return would.
+    func commitAllDrafts() {
+        for id in Array(drafts.keys) { commitText(id) }
+    }
+
+    /// Return in a text field, or the field was left.
+    func commitText(_ id: String) {
+        guard let field = field(id), let text = drafts.removeValue(forKey: id) else { return }
+        switch field.kind {
+        case .text:
+            if text != (value(id).stringValue ?? "") { set(id, .string(text)) }
+        case .number(let min, let max, _):
+            let parsed = Double(text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ""))
+            guard let parsed else { return }
+            let clamped = Swift.min(Swift.max(parsed, min), max)
+            if clamped != value(id).numberValue { set(id, .number(clamped)) }
+        default:
+            break
+        }
+    }
+
+    /// The number a stepper moved to, kept within the field's range.
+    func step(_ id: String, to v: Double) {
+        guard let field = field(id), case .number(let min, let max, _) = field.kind else { return }
+        let clamped = Swift.min(Swift.max(v, min), max)
+        drafts[id] = nil
+        if clamped != value(id).numberValue { set(id, .number(clamped)) }
+    }
+
+    /// A button was pressed. One that deletes or resets something asks first; the question is
+    /// read now (it may count what is about to go), and `set` runs only on a yes.
+    func press(_ id: String) {
+        // The page may have changed since the button was drawn: ask the field as it is now.
+        guard let current = fields().first(where: { $0.id == id }) ?? field(id) else { return }
+        guard let question = current.confirmation else {
+            current.set(.null)
+            sync()
             return
         }
-        for field in new { updaters[field.id]?(field.get()) }
-        resize()
-    }
-
-    private func resize() {
-        let height = fittingHeight
-        guard height != frame.height else { return }
-        setFrameSize(NSSize(width: frame.width, height: height))
-        onHeightChange?()
-    }
-
-    private func add(_ field: SettingsField, to form: Form) {
-        let value = field.get()
-        switch field.kind {
-        case .toggle:
-            let box = NSButton(checkboxWithTitle: field.label, target: nil, action: nil)
-            box.state = value.boolValue == true ? .on : .off
-            // A long sentence wraps under itself instead of being cut off.
-            box.cell?.wraps = true
-            box.cell?.lineBreakMode = .byWordWrapping
-            box.translatesAutoresizingMaskIntoConstraints = false
-            if box.intrinsicContentSize.width > controlWidth {
-                box.widthAnchor.constraint(equalToConstant: controlWidth).isActive = true
-                let height = box.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: controlWidth, height: 1000)).height ?? 18
-                box.heightAnchor.constraint(equalToConstant: ceil(height)).isActive = true
-            }
-            form.onAction(box) { [weak self] c in self?.changed(field, .bool((c as? NSButton)?.state == .on)) }
-            form.row("", box)
-            controls[field.id] = box
-            updaters[field.id] = { [weak box] v in box?.state = v.boolValue == true ? .on : .off }
-
-        case .text(let placeholder):
-            let text = NSTextField(string: value.stringValue ?? "")
-            text.placeholderString = placeholder
-            text.translatesAutoresizingMaskIntoConstraints = false
-            text.widthAnchor.constraint(equalToConstant: min(260, controlWidth)).isActive = true
-            text.cell?.isScrollable = true
-            text.cell?.wraps = false
-            form.onAction(text) { [weak self] c in
-                guard c.stringValue != (field.get().stringValue ?? "") else { return }
-                self?.changed(field, .string(c.stringValue))
-            }
-            form.row(field.label, text)
-            controls[field.id] = text
-            updaters[field.id] = { [weak text] v in
-                if let text, text.currentEditor() == nil { text.stringValue = v.stringValue ?? "" }
-            }
-
-        case .number(let min, let max, let step):
-            let number = NSTextField(string: "")
-            number.alignment = .right
-            number.translatesAutoresizingMaskIntoConstraints = false
-            number.widthAnchor.constraint(equalToConstant: 64).isActive = true
-            let formatter = NumberFormatter()
-            formatter.numberStyle = .decimal
-            formatter.usesGroupingSeparator = false
-            formatter.minimum = NSNumber(value: min)
-            formatter.maximum = NSNumber(value: max)
-            formatter.maximumFractionDigits = step.rounded() == step ? 0 : 3
-            number.formatter = formatter
-            number.doubleValue = value.numberValue ?? min
-            let stepper = NSStepper()
-            stepper.minValue = min
-            stepper.maxValue = max
-            stepper.increment = step > 0 ? step : 1
-            stepper.valueWraps = false
-            stepper.doubleValue = value.numberValue ?? min
-            let apply: (NSControl) -> Void = { [weak self] c in
-                let v = Swift.min(Swift.max(c.doubleValue, min), max)
-                guard v != field.get().numberValue else { return }
-                self?.changed(field, .number(v))
-            }
-            form.onAction(number, apply)
-            form.onAction(stepper, apply)
-            form.row(field.label, hstack([number, stepper], spacing: 4))
-            controls[field.id] = number
-            updaters[field.id] = { [weak number, weak stepper] v in
-                stepper?.doubleValue = v.numberValue ?? min
-                if let number, number.currentEditor() == nil { number.doubleValue = v.numberValue ?? min }
-            }
-
-        case .choice(let options):
-            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-            popup.addItems(withTitles: options)
-            if let current = value.stringValue, options.contains(current) { popup.selectItem(withTitle: current) }
-            form.onAction(popup) { [weak self] c in
-                guard let title = (c as? NSPopUpButton)?.titleOfSelectedItem, .string(title) != field.get() else { return }
-                self?.changed(field, .string(title))
-            }
-            form.row(field.label, popup)
-            controls[field.id] = popup
-            updaters[field.id] = { [weak popup] v in
-                if let current = v.stringValue, options.contains(current) { popup?.selectItem(withTitle: current) }
-            }
-
-        case .table(let columns):
-            let rows = (value.arrayValue ?? []).map { ($0.arrayValue ?? []).map { $0.stringValue ?? "" } }
-            // Three columns and more do not fit beside the label column (a URL would show a
-            // dozen characters): such a table gets the whole width, with its label above it.
-            let isWide = columns.count >= 3
-            let editor = TextTableEditor(columns: columns, rows: rows, width: isWide ? form.fullWidth : controlWidth)
-            // The editor keeps its own rows while it is on screen: a row that was just added is
-            // still empty, and a module is free to drop empty rows from what it stores. The other
-            // fields of the page are read again (a status line that says what is wrong with a row).
-            editor.onChange = { [weak self] rows in
-                field.set(.array(rows.map { .array($0.map { .string($0) }) }))
+        services.confirmer.confirm(question, attachedTo: window()) { [weak self] yes in
+            if yes {
+                current.set(.null)
                 self?.sync()
             }
-            if isWide { form.wideRow(field.label, editor) } else { form.row(field.label, editor, top: true) }
-            controls[field.id] = editor
-
-        case .button(let title):
-            let button = NSButton(title: title, target: nil, action: nil)
-            form.onAction(button) { [weak self] control in self?.pressed(field, from: control) }
-            // A label that only repeats the button says nothing; the column stays empty then.
-            form.row(field.label == title ? "" : field.label, button)
-            controls[field.id] = button
-
-        case .application(let placeholder):
-            let picker = ApplicationPicker(path: value.stringValue ?? "", placeholder: placeholder,
-                                           catalog: services.applications, width: controlWidth)
-            picker.onChange = { [weak self] path in self?.changed(field, .string(path)) }
-            // The picker is a row of views without a baseline of its own: the label is set
-            // against its top edge, on the line of the application's name.
-            form.row(field.label, picker, top: true, labelOffset: ApplicationPicker.labelOffset)
-            controls[field.id] = picker
-            updaters[field.id] = { [weak picker] v in picker?.setPath(v.stringValue ?? "") }
-
-        case .applicationList:
-            let ids = (value.arrayValue ?? []).compactMap(\.stringValue)
-            let editor = ApplicationListEditor(bundleIDs: ids, catalog: services.applications, width: controlWidth)
-            editor.onChange = { [weak self] ids in self?.changed(field, .array(ids.map { .string($0) })) }
-            form.row(field.label, editor, top: true, labelOffset: 8)
-            controls[field.id] = editor
-            updaters[field.id] = { [weak editor] v in editor?.setBundleIDs((v.arrayValue ?? []).compactMap(\.stringValue)) }
-
-        case .info:
-            let text = Form.text(value.stringValue ?? "", width: controlWidth)
-            text.isSelectable = true
-            form.row(field.label, text)
-            controls[field.id] = text
-            updaters[field.id] = { [weak text] v in text?.stringValue = v.stringValue ?? "" }
         }
-        if !field.help.isEmpty { form.note(field.help) }
+    }
+
+    // MARK: One application
+
+    struct ApplicationDisplay: Equatable {
+        var name: String
+        var icon: NSImage?
+        /// The application is not where the field says (shown with an outlined icon).
+        var isMissing: Bool
+        var toolTip: String?
+        /// Another application than the default is set: Use Default is offered.
+        var isSet: Bool
+    }
+
+    func application(_ id: String) -> ApplicationDisplay {
+        guard let field = field(id), case .application(let placeholder) = field.kind else {
+            return ApplicationDisplay(name: "", icon: nil, isMissing: false, toolTip: nil, isSet: false)
+        }
+        let path = value(id).stringValue ?? ""
+        let catalog = services.applications
+        func bareName(_ p: String) -> String {
+            var name = (p as NSString).lastPathComponent
+            if name.hasSuffix(".app") { name.removeLast(4) }
+            return name.isEmpty ? p : name
+        }
+        if path.isEmpty {
+            // None chosen: the default application, drawn as itself. A placeholder that is a path names it.
+            if placeholder.contains("/"), let app = catalog.application(path: placeholder) {
+                return ApplicationDisplay(name: app.name, icon: app.icon, isMissing: false, toolTip: placeholder, isSet: false)
+            }
+            return ApplicationDisplay(name: bareName(placeholder), icon: nil, isMissing: false,
+                                      toolTip: placeholder.contains("/") ? placeholder : nil, isSet: false)
+        }
+        if let app = catalog.application(path: path) {
+            return ApplicationDisplay(name: app.name, icon: app.icon, isMissing: false, toolTip: path, isSet: true)
+        }
+        return ApplicationDisplay(name: bareName(path), icon: nil, isMissing: true, toolTip: path, isSet: true)
+    }
+
+    func chooseApplication(_ id: String) {
+        services.applications.chooseApplications(attachedTo: window(), allowsMultiple: false) { [weak self] apps in
+            if let app = apps.first { self?.set(id, .string(app.path)) }
+        }
+    }
+
+    func useDefaultApplication(_ id: String) { set(id, .string("")) }
+
+    // MARK: A list of applications
+
+    func bundleIDs(_ id: String) -> [String] { (value(id).arrayValue ?? []).compactMap(\.stringValue) }
+
+    func applicationRows(_ id: String) -> [ListRow] {
+        ApplicationFields.rows(bundleIDs: bundleIDs(id), catalog: services.applications)
+    }
+
+    func addApplications(_ id: String) {
+        services.applications.chooseApplications(attachedTo: window(), allowsMultiple: true) { [weak self] apps in
+            self?.add(apps, to: id)
+        }
+    }
+
+    func add(_ apps: [ApplicationInfo], to id: String) {
+        let before = bundleIDs(id)
+        let after = ApplicationFields.adding(apps, to: before)
+        guard after != before else { return }
+        set(id, .array(after.map { .string($0) }))
+        listSelection[id] = after.last
+    }
+
+    /// Takes an app off the list. Nothing is done to the app itself, so there is nothing to confirm.
+    func removeSelectedApplication(_ id: String) {
+        var ids = bundleIDs(id)
+        guard let selected = listSelection[id], let index = ids.firstIndex(of: selected) else { return }
+        ids.remove(at: index)
+        set(id, .array(ids.map { .string($0) }))
+        listSelection[id] = ids.isEmpty ? nil : ids[min(index, ids.count - 1)]
+    }
+
+    // MARK: A table of text
+
+    static func rows(_ value: JSONValue, columns: Int) -> [[String]] {
+        (value.arrayValue ?? []).map { row in
+            let cells = (row.arrayValue ?? []).map { $0.stringValue ?? "" }
+            return (0..<columns).map { $0 < cells.count ? cells[$0] : "" }
+        }
+    }
+
+    private func writeTable(_ id: String) {
+        guard let field = field(id), let rows = tables[id] else { return }
+        field.set(.array(rows.map { .array($0.map { .string($0) }) }))
+        // The other fields of the page are read again (a status line about a row); the table keeps its rows.
+        sync()
+    }
+
+    func editCell(_ id: String, row: Int, column: Int, to text: String) {
+        guard var rows = tables[id], rows.indices.contains(row), rows[row].indices.contains(column), rows[row][column] != text else { return }
+        rows[row][column] = text
+        tables[id] = rows
+        writeTable(id)
+    }
+
+    func addRow(_ id: String) {
+        guard let field = field(id), case .table(let columns) = field.kind else { return }
+        tables[id, default: []].append(Array(repeating: "", count: columns.count))
+        listSelection[id] = String((tables[id]?.count ?? 1) - 1)
+        writeTable(id)
+    }
+
+    func removeRow(_ id: String, _ row: Int) {
+        guard var rows = tables[id], rows.indices.contains(row) else { return }
+        rows.remove(at: row)
+        tables[id] = rows
+        listSelection[id] = rows.isEmpty ? nil : String(min(row, rows.count - 1))
+        writeTable(id)
+    }
+
+    func removeSelectedRow(_ id: String) {
+        guard let s = listSelection[id], let row = Int(s) else { return }
+        removeRow(id, row)
     }
 }
 
-/// A small editable table of text cells: a header, one line of fields per row
-/// with a remove button, and an add button. Used for keyword tables.
-@MainActor
-final class TextTableEditor: NSView {
-    private let columns: [String]
-    private(set) var rows: [[String]]
-    private let width: CGFloat
-    private var trampolines: [ActionTrampoline] = []
-    private let stack = NSStackView()
-    private(set) var fields: [[NSTextField]] = []
-    var onChange: (([[String]]) -> Void)?
-
-    init(columns: [String], rows: [[String]], width: CGFloat) {
-        self.columns = columns
-        self.rows = rows.map { row in (0..<columns.count).map { $0 < row.count ? row[$0] : "" } }
-        self.width = width
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 6
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            widthAnchor.constraint(equalToConstant: width),
-        ])
-        build()
-    }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    /// The width of each column, decided when the rows are laid out: every column but the
-    /// widest takes what its longest text needs (a keyword column is a few letters wide, a name
-    /// is shown whole), and the widest, a URL, takes what is left, which is never less than
-    /// three tenths of the table. When that does not fit, the columns share the width equally.
-    private(set) var columnWidths: [CGFloat] = []
-
+/// How wide each column of a table of text is: every column but the widest takes what its
+/// longest text needs, and the widest (a URL) takes what is left, never less than three tenths
+/// of the table. When that does not fit, the columns share the width equally.
+enum TableColumnLayout {
     static func widths(natural: [CGFloat], available: CGFloat) -> [CGFloat] {
         let n = natural.count
         guard n > 0 else { return [] }
@@ -285,7 +294,8 @@ final class TextTableEditor: NSView {
         return out
     }
 
-    private func measureColumns() {
+    /// The natural widths of `columns` holding `rows`, in the form's fonts.
+    static func natural(columns: [String], rows: [[String]]) -> [CGFloat] {
         let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
         let small = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
         var natural = columns.map { ceil(($0 as NSString).size(withAttributes: [.font: small]).width) + 4 }
@@ -295,98 +305,277 @@ final class TextTableEditor: NSView {
                 natural[c] = max(natural[c], ceil((text as NSString).size(withAttributes: [.font: font]).width) + 18)
             }
         }
-        let n = CGFloat(max(columns.count, 1))
-        columnWidths = TextTableEditor.widths(natural: natural, available: width - 28 - 6 * n)
+        return natural
     }
+}
 
-    private func cellWidth(_ column: Int) -> CGFloat { columnWidths.indices.contains(column) ? columnWidths[column] : 60 }
+// MARK: Views
 
-    private func action(_ control: NSControl, _ handler: @escaping (NSControl) -> Void) {
-        let t = ActionTrampoline(handler)
-        trampolines.append(t)
-        control.target = t
-        control.action = #selector(ActionTrampoline.fire(_:))
+extension ModuleFieldsModel {
+    /// The whole page in a view as tall as its content, for a picture of a page longer than the tab.
+    func wholePageView(title: String?) -> NSView {
+        let host = NSHostingView(rootView: ModuleFieldsPage(model: self, title: title))
+        host.frame.size = host.fittingSize
+        return host
     }
+}
 
-    private func build() {
-        trampolines = []
-        fields = []
-        for v in stack.arrangedSubviews { stack.removeArrangedSubview(v); v.removeFromSuperview() }
-        measureColumns()
-        let header = NSStackView()
-        header.orientation = .horizontal
-        header.spacing = 6
-        for (c, name) in columns.enumerated() {
-            let l = NSTextField(labelWithString: name)
-            l.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-            l.textColor = .secondaryLabelColor
-            l.translatesAutoresizingMaskIntoConstraints = false
-            l.widthAnchor.constraint(equalToConstant: cellWidth(c)).isActive = true
-            header.addArrangedSubview(l)
-        }
-        stack.addArrangedSubview(header)
-        for (r, row) in rows.enumerated() {
-            let line = NSStackView()
-            line.orientation = .horizontal
-            line.alignment = .firstBaseline
-            line.spacing = 6
-            var lineFields: [NSTextField] = []
-            for (c, text) in row.enumerated() {
-                let f = NSTextField(string: text)
-                f.cell?.wraps = false
-                if c == row.count - 1, row.count > 2 {
-                    // The last, long column (a URL): cut in the middle with an ellipsis while it is
-                    // not being edited, the whole text in its tooltip; the field editor scrolls.
-                    f.usesSingleLineMode = true
-                    f.lineBreakMode = .byTruncatingMiddle
-                    f.toolTip = text.isEmpty ? nil : text
-                } else {
-                    f.cell?.isScrollable = true
+/// A module's page on its own, as tall as its content: for a picture of the whole page.
+struct ModuleFieldsPage: View {
+    var model: ModuleFieldsModel
+    var title: String?
+    var width: CGFloat = PaneMetrics.featuresSize.width - PaneMetrics.featureListWidth - 20
+    var body: some View {
+        Form { ModuleFieldsSections(model: model, title: title) }.paneForm(width: width)
+    }
+}
+
+/// The sections of a module's page, for use inside a `Form`.
+struct ModuleFieldsSections: View {
+    @Bindable var model: ModuleFieldsModel
+    /// The page's tile and name above its first section.
+    var title: String?
+    var symbol: String?
+    var tint: Color = .gray
+    @FocusState private var focus: String?
+
+    var body: some View {
+        let groups = model.groups
+        ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+            Section {
+                ForEach(group.fields, id: \.id) { field in row(field, standalone: group.fields.count == 1 && group.footer != nil) }
+            } header: {
+                if index == 0, let title {
+                    HStack(spacing: 8) {
+                        if let symbol { SymbolTile(symbol: symbol, color: tint, side: 24) }
+                        Text(title).font(.title3.weight(.semibold)).foregroundStyle(.primary)
+                    }
+                    .padding(.bottom, 4)
+                    .accessibilityAddTraits(.isHeader)
+                } else if let header = group.header {
+                    Text(header)
                 }
-                f.translatesAutoresizingMaskIntoConstraints = false
-                f.widthAnchor.constraint(equalToConstant: cellWidth(c)).isActive = true
-                action(f) { [weak self] control in self?.edit(row: r, column: c, to: control.stringValue) }
-                line.addArrangedSubview(f)
-                lineFields.append(f)
+            } footer: {
+                if let footer = group.footer { NoteText(text: footer) }
             }
-            let remove = NSButton(image: NSImage(systemSymbolName: "minus.circle", accessibilityDescription: "Remove") ?? NSImage(),
-                                  target: nil, action: nil)
-            remove.isBordered = false
-            remove.toolTip = "Remove"
-            action(remove) { [weak self] _ in self?.removeRow(r) }
-            line.addArrangedSubview(remove)
-            fields.append(lineFields)
-            stack.addArrangedSubview(line)
         }
-        // A plus under the list, as on the Index tab and in System Settings' own lists.
-        let add = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "Add") ?? NSImage(),
-                           target: nil, action: nil)
-        add.bezelStyle = .smallSquare
-        add.controlSize = .small
-        add.toolTip = "Add"
-        add.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([add.widthAnchor.constraint(equalToConstant: 24), add.heightAnchor.constraint(equalToConstant: 22)])
-        action(add) { [weak self] _ in self?.addRow() }
-        stack.addArrangedSubview(add)
+        .onChange(of: focus) { old, _ in
+            if let old { model.commitText(old) }
+        }
     }
 
-    func edit(row: Int, column: Int, to text: String) {
-        guard rows.indices.contains(row), rows[row].indices.contains(column), rows[row][column] != text else { return }
-        rows[row][column] = text
-        onChange?(rows)
+    /// One field. `standalone`: its help is the section's footnote, not a second line.
+    @ViewBuilder
+    private func row(_ field: SettingsField, standalone: Bool) -> some View {
+        let detail = standalone ? "" : field.help
+        switch field.kind {
+        case .toggle:
+            Toggle(isOn: Binding(get: { model.value(field.id).boolValue == true }, set: { model.set(field.id, .bool($0)) })) {
+                RowLabel(title: field.label, detail: detail)
+            }
+            .settingsSwitch()
+
+        case .text(let placeholder):
+            LabeledContent {
+                TextField(field.label, text: textBinding(field), prompt: Text(placeholder))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 220)
+                    .focused($focus, equals: field.id)
+                    .onSubmit { model.commitText(field.id) }
+            } label: {
+                RowLabel(title: field.label, detail: detail)
+            }
+
+        case .number(let min, let max, let step):
+            LabeledContent {
+                HStack(spacing: 4) {
+                    TextField(field.label, text: textBinding(field))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 56)
+                        .focused($focus, equals: field.id)
+                        .onSubmit { model.commitText(field.id) }
+                    Stepper(field.label, value: Binding(get: { model.value(field.id).numberValue ?? min },
+                                                        set: { model.step(field.id, to: $0) }),
+                            in: min...max, step: step > 0 ? step : 1)
+                        .labelsHidden()
+                }
+            } label: {
+                RowLabel(title: field.label, detail: detail)
+            }
+
+        case .choice(let options):
+            Picker(selection: Binding(get: { model.value(field.id).stringValue ?? "" }, set: { model.set(field.id, .string($0)) })) {
+                ForEach(options, id: \.self) { Text($0).tag($0) }
+            } label: {
+                RowLabel(title: field.label, detail: detail)
+            }
+
+        case .info:
+            infoRow(field, detail: detail)
+
+        case .button(let title):
+            if field.label.isEmpty || field.label == title {
+                HStack(alignment: .center) {
+                    if !detail.isEmpty {
+                        Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
+                    Button(title) { model.press(field.id) }
+                }
+            } else {
+                LabeledContent {
+                    Button(title) { model.press(field.id) }
+                } label: {
+                    RowLabel(title: field.label, detail: detail)
+                }
+            }
+
+        case .application:
+            let app = model.application(field.id)
+            LabeledContent {
+                HStack(spacing: 6) {
+                    ApplicationIcon(icon: app.icon, missing: app.isMissing)
+                    Text(app.name).lineLimit(1).truncationMode(.middle).help(app.toolTip ?? "")
+                    Button("Choose…") { model.chooseApplication(field.id) }
+                    if app.isSet { Button("Use Default") { model.useDefaultApplication(field.id) } }
+                }
+            } label: {
+                RowLabel(title: field.label, detail: detail)
+            }
+
+        case .applicationList:
+            ApplicationListRows(model: model, id: field.id)
+
+        case .table(let columns):
+            TableRows(model: model, id: field.id, columns: columns)
+        }
     }
 
-    func removeRow(_ row: Int) {
-        guard rows.indices.contains(row) else { return }
-        rows.remove(at: row)
-        build()
-        onChange?(rows)
+    private func textBinding(_ field: SettingsField) -> Binding<String> {
+        Binding(get: {
+            if let draft = model.drafts[field.id] { return draft }
+            let v = model.value(field.id)
+            if case .number(_, _, let step) = field.kind, let n = v.numberValue {
+                return step.rounded() == step && n.rounded() == n ? String(Int(n)) : String(n)
+            }
+            return v.stringValue ?? ""
+        }, set: { model.drafts[field.id] = $0 })
     }
 
-    func addRow() {
-        rows.append(Array(repeating: "", count: columns.count))
-        build()
-        onChange?(rows)
-        if let first = fields.last?.first { window?.makeFirstResponder(first) }
+    @ViewBuilder
+    private func infoRow(_ field: SettingsField, detail: String) -> some View {
+        let text = model.value(field.id).stringValue ?? ""
+        let isProblem = ["problem", "last problem"].contains(field.label.lowercased())
+        if field.label.isEmpty {
+            Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else if isProblem {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                ProblemMark()
+                Text(text).foregroundStyle(Color(nsColor: .systemRed)).fixedSize(horizontal: false, vertical: true)
+            }
+            .help(field.label)
+        } else {
+            LabeledContent {
+                Text(text)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            } label: {
+                RowLabel(title: field.label, detail: detail)
+            }
+        }
+    }
+}
+
+/// An application's icon in a row, or an outline when the application is not on this Mac.
+struct ApplicationIcon: View {
+    var icon: NSImage?
+    var missing = false
+    var body: some View {
+        if let icon {
+            Image(nsImage: icon).resizable().interpolation(.high).frame(width: 16, height: 16)
+        } else if missing {
+            Image(systemName: "app.dashed").foregroundStyle(.tertiary).frame(width: 16, height: 16)
+        } else {
+            Image(nsImage: NSWorkspace.shared.icon(for: .applicationBundle)).resizable().frame(width: 16, height: 16)
+        }
+    }
+}
+
+/// A list of applications as rows of its section, with + and − along the bottom.
+struct ApplicationListRows: View {
+    @Bindable var model: ModuleFieldsModel
+    var id: String
+
+    var body: some View {
+        let rows = model.applicationRows(id)
+        if rows.isEmpty {
+            Text("No apps. Click + to add one.")
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 6)
+        }
+        ForEach(rows, id: \.id) { row in
+            let selected = model.listSelection[id] == row.id
+            SelectableRow(isSelected: selected, select: { model.listSelection[id] = row.id }) {
+                HStack(spacing: 8) {
+                    ApplicationIcon(icon: row.image, missing: row.image == nil)
+                    Text(row.title).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    if !row.detail.isEmpty {
+                        Text(row.detail)
+                            .foregroundStyle(selected ? AnyShapeStyle(Color.white.opacity(0.85)) : AnyShapeStyle(.secondary))
+                    }
+                }
+            }
+            .help(row.toolTip ?? "")
+        }
+        PlusMinusBar(addHelp: "Add App…", removeHelp: "Remove App", canRemove: model.listSelection[id] != nil,
+                     add: { model.addApplications(id) }, remove: { model.removeSelectedApplication(id) }) { EmptyView() }
+    }
+}
+
+/// A table of text fields as rows of its section, with column titles and + and − along the bottom.
+struct TableRows: View {
+    @Bindable var model: ModuleFieldsModel
+    var id: String
+    var columns: [String]
+
+    /// The room the cells share inside a section of the Features tab.
+    static let available: CGFloat = 450
+
+    static func width(_ widths: [CGFloat], _ c: Int) -> CGFloat { widths.indices.contains(c) ? widths[c] : 60 }
+
+    var body: some View {
+        let rows = model.tables[id] ?? []
+        let gaps = CGFloat(max(columns.count - 1, 0)) * 8
+        let widths = TableColumnLayout.widths(natural: TableColumnLayout.natural(columns: columns, rows: rows),
+                                              available: TableRows.available - gaps)
+        ColumnTitles {
+            ForEach(Array(columns.enumerated()), id: \.offset) { c, title in
+                Text(title).frame(width: TableRows.width(widths, c), alignment: .leading)
+            }
+        }
+        ForEach(Array(rows.enumerated()), id: \.offset) { r, row in
+            SelectableRow(isSelected: model.listSelection[id] == String(r), select: { model.listSelection[id] = String(r) }) {
+                HStack(spacing: 8) {
+                    ForEach(Array(row.enumerated()), id: \.offset) { c, text in
+                        TextField(columns.indices.contains(c) ? columns[c] : "", text: Binding(
+                            get: { text }, set: { model.editCell(id, row: r, column: c, to: $0) }))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .truncationMode(.middle)
+                            .frame(width: TableRows.width(widths, c))
+                            .help(text)
+                    }
+                }
+            }
+        }
+        PlusMinusBar(addHelp: "Add Row", removeHelp: "Remove Row", canRemove: model.listSelection[id] != nil,
+                     add: { model.addRow(id) }, remove: { model.removeSelectedRow(id) }) { EmptyView() }
     }
 }

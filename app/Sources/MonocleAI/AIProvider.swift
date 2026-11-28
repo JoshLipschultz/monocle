@@ -84,7 +84,7 @@ final class AIProvider: Provider {
             .filter { $0.intent != .openApp }
         commands = actions.map { action in
             Item(id: ItemID(provider: id, key: action.id), kind: .aiCommand, title: AIText.title(for: action),
-                 subtitle: AIText.subtitle(action.subtitle),
+                 subtitle: AIText.subtitle(for: action),
                  icon: environment.icon(for: action.app, fallback: Self.symbol(for: action.intent)))
         }
         commandActions = Dictionary(uniqueKeysWithValues: actions.map { ($0.id, $0) })
@@ -160,13 +160,13 @@ final class AIProvider: Provider {
              payload: .text(text))
     }
 
-    /// The kit's honest line, or, when Claude's prompt limit will cut the text, a line that says so.
+    /// The row's one-clause line (`AIText`), or, when Claude's prompt limit will cut the text, a line that says so.
     static func askSubtitle(_ action: HandoffAction, text: String, limits: HandoffLimits = .default) -> String {
         if action.app == .claude, let limit = limits.maxTextLength, text.utf16.count > limit {
             let shown = limit.formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US")))
-            return "Opens a new chat with the first \(shown) characters filled in. Press Return in Claude to send it."
+            return "Opens Claude with the first \(shown) characters filled in"
         }
-        return AIText.subtitle(action.subtitle)
+        return AIText.subtitle(for: action)
     }
 
     /// One line for the row: line breaks become spaces, and a long prompt ends in an ellipsis.

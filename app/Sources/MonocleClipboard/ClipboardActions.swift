@@ -86,14 +86,14 @@ final class ClipboardActions: ActionProvider {
         let title: String, subtitle: String
         switch (item.kind, files.count) {
         case (.files, 1):
-            (title, subtitle) = ("Copy File", "Copies to the clipboard; press ⌘V to paste")
+            (title, subtitle) = ("Copy File", "Ready to paste with ⌘V")
         case (.files, _):
             // Several files cannot be put back as files (see ClipboardRestore), and the row says so.
-            (title, subtitle) = ("Copy Paths", "Copies the \(files.count) paths as text; press ⌘V to paste")
+            (title, subtitle) = ("Copy Paths", "Copies the \(files.count) paths as text")
         case (.image, _):
-            (title, subtitle) = ("Copy Image", "Copies to the clipboard; press ⌘V to paste")
+            (title, subtitle) = ("Copy Image", "Ready to paste with ⌘V")
         default:
-            (title, subtitle) = ("Copy Text", "Copies to the clipboard; press ⌘V to paste")
+            (title, subtitle) = ("Copy Text", "Ready to paste with ⌘V")
         }
         list.append(Action(id: Self.copyID, title: title, subtitle: subtitle, icon: .symbol("doc.on.doc"), isDefault: true,
                            countsAsPick: copyCountsAsPick) { ctx in
@@ -127,7 +127,7 @@ final class ClipboardActions: ActionProvider {
             })
         }
 
-        list.append(Action(id: Self.deleteID, title: "Delete from Clipboard History", subtitle: "Removes this item; this can’t be undone",
+        list.append(Action(id: Self.deleteID, title: "Delete from Clipboard History", subtitle: "This can’t be undone",
                            icon: .symbol("trash"), isDestructive: true, countsAsPick: false) { _ in
             store.delete(id: key) ? .keepOpen : .failed(Self.goneMessage)
         })

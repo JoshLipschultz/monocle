@@ -31,10 +31,12 @@ final class SettingsUIModuleTests: XCTestCase {
         var opened: [URL] = []
         let presenter = SettingsWindowPresenter(registrar: registrar, launchAtLogin: FakeLogin(), chooser: FakeChooser(),
                                                 openURL: { opened.append($0) })
-        XCTAssertNil(presenter.makeWelcome(keyName: KeyNames.usANSI), "no file search: the first launch is the General tab alone")
+        let bare = presenter.makeWelcome(keyName: KeyNames.usANSI)
+        XCTAssertEqual(bare.model.steps, [.shortcut, .theme], "no file search: no folders to choose")
+        bare.deactivate()
         var tabs = presenter.makeTabs(version: "1.2", icon: nil, keyName: KeyNames.usANSI)
         XCTAssertEqual(tabs.map(\.id), ["general", "about"],
-                       "no Index tab without a file index, no Features tab when no module registered a page")
+                       "no File Search tab without a file index, no Features tab when no module registered a page")
         XCTAssertEqual(tabs.map { $0.controller.title }, ["General", "About"])
         XCTAssertFalse(presenter.hasIndex)
 
@@ -50,32 +52,31 @@ final class SettingsUIModuleTests: XCTestCase {
         registrar.provide(IndexStatusSource.self, FakeIndex([]))
         tabs = presenter.makeTabs(version: "1.2", icon: nil, keyName: KeyNames.usANSI)
         XCTAssertTrue(presenter.hasIndex)
-        XCTAssertEqual(tabs.map(\.id), ["general", "index", "commands", "about"])
-        XCTAssertEqual(tabs.map { $0.controller.title }, ["General", "File Search", "Features", "About"])
-        XCTAssertEqual((tabs[2].controller as? CommandsPaneViewController)?.panes.map(\.id), ["X"], "the empty page is left out")
+        XCTAssertEqual(tabs.map(\.id), ["general", "commands", "index", "about"])
+        XCTAssertEqual(tabs.map { $0.controller.title }, ["General", "Features", "File Search", "About"])
+        XCTAssertEqual((tabs[1].controller as? CommandsPaneViewController)?.panes.map(\.id), ["X"], "the empty page is left out")
         let general = try XCTUnwrap(tabs[0].controller as? GeneralPaneViewController)
-        _ = general.view
-        XCTAssertNotNil(general.previewView.image, "the app's catalog is a ThemeStore: the preview is drawn")
+        XCTAssertTrue(general.model.hasThumbnails, "the app's catalog is a ThemeStore: the thumbnails are drawn")
+        XCTAssertNotNil(general.model.thumbnail("System"))
         for tab in tabs { XCTAssertNotNil(NSImage(systemSymbolName: tab.symbol, accessibilityDescription: nil), tab.symbol) }
         XCTAssertFalse(FileManager.default.fileExists(atPath: WindowPlacement.file(in: storage).path))
 
         // The File Search tab is the switch and Manage Folders…; the Folders page of the Index &
         // Keywords window reaches System Settings through the presenter's hook and no other way.
-        let index = try XCTUnwrap(tabs[1].controller as? IndexPaneViewController)
-        _ = index.view
-        XCTAssertEqual(index.manageButton.title, "Manage Folders…")
+        let index = try XCTUnwrap(tabs[2].controller as? IndexPaneViewController)
+        XCTAssertEqual(IndexPaneViewController.manageTitle, "Manage Folders…")
+        XCTAssertTrue(index.model.hasIndex)
         let services = presenter.indexKeywordsServices(window: { nil })
         let folders = FoldersPageModel(services: services.folders)
         XCTAssertTrue(opened.isEmpty)
         folders.openPrivacySettings()
         XCTAssertEqual(opened, [IndexPaneModel.filesAndFoldersURL])
-        XCTAssertEqual((tabs[3].controller as? AboutPaneViewController)?.taglineLabel.stringValue, AboutPaneViewController.taglineWithFiles)
+        XCTAssertEqual((tabs[3].controller as? AboutPaneViewController)?.tagline, AboutPaneViewController.taglineWithFiles)
 
-        // With file search the first launch has two steps.
-        let welcome = try XCTUnwrap(presenter.makeWelcome(keyName: KeyNames.usANSI))
-        _ = welcome.view
-        XCTAssertTrue(welcome.currentStep === welcome.general)
-        XCTAssertTrue(welcome.general.hotkeyNote.stringValue.hasPrefix("Press ⌥Space anywhere"))
+        // With file search the first launch has three steps.
+        let welcome = presenter.makeWelcome(keyName: KeyNames.usANSI)
+        XCTAssertEqual(welcome.model.steps, [.shortcut, .folders, .theme])
+        XCTAssertTrue(welcome.model.general.hotkeyNote.hasPrefix("Press ⌥Space anywhere"))
         welcome.deactivate()
         XCTAssertEqual(opened.count, 1)
     }
@@ -119,6 +120,32 @@ final class SettingsUIModuleTests: XCTestCase {
                        CGPoint(x: 2000, y: 600))
         XCTAssertNil(WindowPlacement.origin(savedTopLeft: CGPoint(x: 1, y: 1), size: size, visibleFrames: []))
     }
+
+    /// The tab shown last is saved with the corner; a file from before has no tab and still loads.
+    func testTheLastTabIsRemembered() throws {
+        let storage = TemporaryStorage.make("monocle-settingsui")
+        defer { TemporaryStorage.remove(storage) }
+        try storage.write(Data(#"{"x":120,"y":800}"#.utf8), to: WindowPlacement.file(in: storage))
+        XCTAssertEqual(WindowPlacement.load(from: storage), CGPoint(x: 120, y: 800))
+        XCTAssertNil(WindowPlacement.loadTab(from: storage))
+        XCTAssertTrue(WindowPlacement.save(topLeft: CGPoint(x: 10, y: 700), tab: "commands", to: storage))
+        XCTAssertEqual(WindowPlacement.loadTab(from: storage), "commands")
+        // Moving the window keeps the tab.
+        XCTAssertTrue(WindowPlacement.save(topLeft: CGPoint(x: 20, y: 700), to: storage))
+        XCTAssertEqual(WindowPlacement.loadTab(from: storage), "commands")
+        XCTAssertEqual(WindowPlacement.load(from: storage), CGPoint(x: 20, y: 700))
+
+        let tabs = SettingsTabViewController(tabs: [
+            .init(id: "general", symbol: "gearshape", controller: NSViewController.blank("General")),
+            .init(id: "about", symbol: "info.circle", controller: NSViewController.blank("About")),
+        ])
+        _ = tabs.view
+        var heard: [String] = []
+        tabs.onTabChange = { heard.append($0) }
+        tabs.select(tab: "about")
+        XCTAssertEqual(tabs.selectedTabID, "about")
+        XCTAssertEqual(heard, ["about"])
+    }
 }
 
 @MainActor
@@ -133,6 +160,7 @@ final class HotkeyRecorderTests: XCTestCase {
         XCTAssertEqual(HotkeyRecorderModel.evaluate(keyCode: 0, modifiers: []), .refused(HotkeyRecorderModel.needsModifierMessage))
         XCTAssertEqual(HotkeyRecorderModel.evaluate(keyCode: 0, modifiers: .shift), .refused(HotkeyRecorderModel.needsModifierMessage))
         XCTAssertEqual(HotkeyRecorderModel.evaluate(keyCode: 200, modifiers: .command), .refused(HotkeyRecorderModel.unusableKeyMessage))
+        XCTAssertEqual(HotkeyRecorderModel.needsModifierMessage, "Add ⌘, ⌥ or ⌃ to the shortcut.")
         XCTAssertEqual(HotkeyRecorderModel.carbonModifiers([.command, .shift, .option, .control]), 256 + 512 + 2048 + 4096)
     }
 
@@ -148,20 +176,20 @@ final class HotkeyRecorderTests: XCTestCase {
         XCTAssertTrue(Set(KeyNames.usPrintable.keys).isDisjoint(with: KeyNames.special.keys))
     }
 
-    private func rig(_ change: (inout Settings) -> Void = { _ in }) -> (GeneralPaneViewController, SettingsStore, FakeHotkey, FakeLogin, StorageRoot) {
+    private func rig(_ change: (inout MonocleCore.Settings) -> Void = { _ in }) -> (GeneralPaneModel, SettingsStore, FakeHotkey, FakeLogin, StorageRoot) {
         let (storage, store) = makeStore(change)
         let hotkey = FakeHotkey(), login = FakeLogin()
-        let vc = GeneralPaneViewController(services: .init(store: store, hotkey: hotkey, themes: NamesOnlyCatalog(), launchAtLogin: login,
-                                                           keyName: KeyNames.usANSI, themePreview: { _ in nil }))
-        _ = vc.view
-        vc.activate()
-        return (vc, store, hotkey, login, storage)
+        let model = GeneralPaneModel(services: .init(store: store, hotkey: hotkey, themes: NamesOnlyCatalog(), launchAtLogin: login,
+                                                     keyName: KeyNames.usANSI, themePreview: { _ in nil }))
+        model.activate()
+        return (model, store, hotkey, login, storage)
     }
 
     func testRecordingSuspendsCommitsAndResumes() throws {
         let (vc, store, hotkey, _, storage) = rig()
         defer { TemporaryStorage.remove(storage) }
         let recorder = vc.recorder
+        XCTAssertEqual(recorder.intrinsicContentSize, NSSize(width: 120, height: 22))
         XCTAssertFalse(recorder.handleKey(keyCode: 40, modifiers: .command), "keys are ignored until recording starts")
         recorder.beginRecording()
         XCTAssertEqual(hotkey.calls, ["suspend"])
@@ -171,7 +199,8 @@ final class HotkeyRecorderTests: XCTestCase {
         XCTAssertEqual(recorder.displayText, "⌥")
         recorder.handleKey(keyCode: 40, modifiers: [])
         XCTAssertTrue(recorder.isRecording)
-        XCTAssertEqual(vc.hotkeyNote.stringValue, HotkeyRecorderModel.needsModifierMessage)
+        XCTAssertEqual(vc.hotkeyNote, HotkeyRecorderModel.needsModifierMessage)
+        XCTAssertTrue(vc.hotkeyNoteIsProblem)
         XCTAssertEqual(store.settings.hotkey, .optionSpace)
         // A valid chord: written to the settings, then the hotkey is resumed.
         recorder.handleKey(keyCode: 40, modifiers: [.control, .command])
@@ -179,8 +208,15 @@ final class HotkeyRecorderTests: XCTestCase {
         XCTAssertEqual(store.settings.hotkey, try HotkeyChord.validated(keyCode: 40, modifiers: 4096 + 256).get())
         XCTAssertEqual(hotkey.calls, ["suspend", "resume"])
         XCTAssertEqual(recorder.displayText, "⌃⌘K")
-        XCTAssertEqual(vc.hotkeyNote.stringValue, GeneralPaneViewController.hotkeyHelp)
+        XCTAssertEqual(recorder.drawnText, "⌃⌘\u{2009}K", "drawn with a thin space before the key")
+        XCTAssertEqual(vc.hotkeyNote, GeneralPaneModel.hotkeyHelp)
+        XCTAssertFalse(vc.hotkeyNoteIsProblem)
         XCTAssertEqual(SettingsStore(storage: storage).settings.hotkey, store.settings.hotkey, "saved at once")
+        // The clear button puts the default back.
+        XCTAssertTrue(recorder.showsClearButton)
+        recorder.clear()
+        XCTAssertEqual(store.settings.hotkey, .optionSpace)
+        XCTAssertFalse(recorder.showsClearButton, "the default has nothing to clear")
         vc.deactivate()
     }
 
@@ -220,12 +256,14 @@ final class HotkeyRecorderTests: XCTestCase {
         // What the app does when registration fails: it writes the working chord back.
         store.update { $0.hotkey = .optionSpace }
         XCTAssertEqual(vc.recorder.displayText, "⌥Space")
-        XCTAssertEqual(vc.hotkeyNote.stringValue, "⌘K is not available; another app or the system may be using it. Still using ⌥Space.")
+        XCTAssertEqual(vc.hotkeyNote, "⌘K is in use by another app or by macOS. Monocle still opens with ⌥Space.")
+        XCTAssertTrue(vc.hotkeyNoteIsProblem)
         // A later, unrelated change of the hotkey (a hand edit) is not reported as a failure.
         vc.showHotkeyMessage(nil, isProblem: false)
         store.update { $0.hotkey = .optionCommandSpace }
-        XCTAssertEqual(vc.hotkeyNote.stringValue, GeneralPaneViewController.hotkeyHelp)
+        XCTAssertEqual(vc.hotkeyNote, GeneralPaneModel.hotkeyHelp)
         XCTAssertEqual(vc.recorder.displayText, "⌥⌘Space")
+        XCTAssertEqual(vc.shortcut, "⌥⌘Space", "the Instant Send line names the shortcut as it is now")
         vc.deactivate()
     }
 
@@ -234,58 +272,107 @@ final class HotkeyRecorderTests: XCTestCase {
     func testTheFirstLaunchSaysWhichShortcutOpensTheLauncher() {
         let (storage, store) = makeStore()
         defer { TemporaryStorage.remove(storage) }
-        let vc = GeneralPaneViewController(services: .init(store: store, hotkey: FakeHotkey(), themes: NamesOnlyCatalog(),
-                                                           launchAtLogin: FakeLogin(), keyName: KeyNames.usANSI, showsWelcome: true,
-                                                           themePreview: { _ in nil }))
-        _ = vc.view
-        XCTAssertEqual(vc.hotkeyNote.stringValue,
-                       "Press ⌥Space anywhere to open Monocle. To change it, click the shortcut, then press the keys you want.")
+        let vc = GeneralPaneModel(services: .init(store: store, hotkey: FakeHotkey(), themes: NamesOnlyCatalog(),
+                                                  launchAtLogin: FakeLogin(), keyName: KeyNames.usANSI, showsWelcome: true,
+                                                  themePreview: { _ in nil }))
+        XCTAssertEqual(vc.hotkeyNote, "Press ⌥Space anywhere to open Monocle. Click the shortcut to choose another.")
         vc.showHotkeyMessage(HotkeyRecorderModel.needsModifierMessage, isProblem: true)
-        XCTAssertEqual(vc.hotkeyNote.stringValue, HotkeyRecorderModel.needsModifierMessage)
+        XCTAssertEqual(vc.hotkeyNote, HotkeyRecorderModel.needsModifierMessage)
         vc.showHotkeyMessage(nil, isProblem: false)
-        XCTAssertTrue(vc.hotkeyNote.stringValue.hasPrefix("Press ⌥Space anywhere"))
-        XCTAssertEqual(vc.formLabels.first?.stringValue, "Shortcut:")
-        XCTAssertTrue(GeneralPaneViewController.hotkeyHelp.contains("Escape keeps the current one"))
+        XCTAssertTrue(vc.hotkeyNote.hasPrefix("Press ⌥Space anywhere"))
+        XCTAssertEqual(GeneralPaneModel.hotkeyHelp, "Click to record a new shortcut.")
     }
 
     func testThemeRowsAndLogin() throws {
         let (vc, store, _, login, storage) = rig()
         defer { TemporaryStorage.remove(storage) }
-        vc.themePopup.selectItem(withTitle: "Monocle")
-        _ = vc.themePopup.target?.perform(vc.themePopup.action, with: vc.themePopup)
+        XCTAssertEqual(vc.themeNames, ["System", "Claude Dark", "Claude Light", "Monocle"], "the saved theme is listed, System themes first")
+        XCTAssertFalse(vc.hasThumbnails)
+        vc.setTheme("Monocle")
         XCTAssertEqual(store.settings.themeName, "Monocle")
+        XCTAssertEqual(vc.themeName, "Monocle")
 
-        vc.rowsStepper.integerValue = 10
-        _ = vc.rowsStepper.target?.perform(vc.rowsStepper.action, with: vc.rowsStepper)
+        vc.setRows(10)
         XCTAssertEqual(store.settings.visibleRowCount, 10)
-        XCTAssertEqual(vc.rowsField.integerValue, 10)
-        vc.rowsField.integerValue = 99
-        _ = vc.rowsField.target?.perform(vc.rowsField.action, with: vc.rowsField)
+        XCTAssertEqual(vc.visibleRows, 10)
+        vc.setRows(99)
         XCTAssertEqual(store.settings.visibleRowCount, 20, "clamped to the allowed range")
-        XCTAssertEqual(vc.rowsField.integerValue, 20)
-        XCTAssertEqual(vc.rowsStepper.minValue, 3)
-        XCTAssertEqual(vc.rowsStepper.maxValue, 20)
+        XCTAssertEqual(vc.visibleRows, 20)
+        vc.setRows(0)
+        XCTAssertEqual(vc.visibleRows, 3)
 
         // A change made elsewhere (the status menu) shows up.
         store.update { $0.themeName = "Claude Light"; $0.visibleRowCount = 5 }
-        XCTAssertEqual(vc.themePopup.titleOfSelectedItem, "Claude Light")
-        XCTAssertEqual(vc.rowsStepper.integerValue, 5)
+        XCTAssertEqual(vc.themeName, "Claude Light")
+        XCTAssertEqual(vc.visibleRows, 5)
 
-        vc.loginCheckbox.state = .on
-        _ = vc.loginCheckbox.target?.perform(vc.loginCheckbox.action, with: vc.loginCheckbox)
+        vc.setOpensAtLogin(true)
         XCTAssertEqual(login.requests, [true])
-        XCTAssertEqual(vc.loginCheckbox.state, .on)
-        // A refusal is shown and the box goes back to what is true.
+        XCTAssertTrue(vc.opensAtLogin)
+        // A refusal is shown and the switch goes back to what is true.
         login.failure = "Monocle could not be removed from the login items: denied"
-        vc.loginCheckbox.state = .off
-        _ = vc.loginCheckbox.target?.perform(vc.loginCheckbox.action, with: vc.loginCheckbox)
+        vc.setOpensAtLogin(false)
         XCTAssertEqual(login.requests, [true, false])
-        XCTAssertEqual(vc.loginCheckbox.state, .on)
-        XCTAssertEqual(vc.loginNote.stringValue, "Monocle could not be removed from the login items: denied")
+        XCTAssertTrue(vc.opensAtLogin)
+        XCTAssertEqual(vc.loginNote, "Monocle could not be removed from the login items: denied")
+        XCTAssertTrue(vc.loginNoteIsProblem)
         login.failure = nil
         login.state = .requiresApproval
         vc.refreshLogin(error: nil)
-        XCTAssertEqual(vc.loginNote.stringValue, SystemLaunchAtLogin.approvalMessage)
+        XCTAssertEqual(vc.loginNote, SystemLaunchAtLogin.approvalMessage)
+        XCTAssertFalse(vc.loginNoteIsProblem)
+        login.state = .unavailable("Not an app")
+        vc.refreshLogin(error: nil)
+        XCTAssertFalse(vc.canChangeLogin)
+        vc.deactivate()
+    }
+
+    /// The three new values are written to settings.json under their own top-level keys, as
+    /// plain JSON, and nothing is written for them until the user changes one.
+    func testPanelMaterialHintsAndInstantSendAreWrittenToTheFile() throws {
+        let (vc, store, _, _, storage) = rig { $0.visibleRowCount = 7 }
+        defer { TemporaryStorage.remove(storage) }
+        func file() throws -> [String: Any] {
+            let data = try Data(contentsOf: storage.settingsFile)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        // Defaults, and none of the keys in the file.
+        XCTAssertEqual(vc.material, .glass)
+        XCTAssertFalse(vc.showRowShortcuts)
+        XCTAssertFalse(vc.instantSendText)
+        XCTAssertTrue(vc.materialApplies)
+        let before = try file()
+        for key in ["panelMaterial", "showRowShortcuts", "instantSendText"] { XCTAssertNil(before[key], key) }
+
+        vc.setMaterial(.vibrancy)
+        vc.setShowRowShortcuts(true)
+        vc.setInstantSendText(true)
+        XCTAssertEqual(vc.material, .vibrancy)
+        XCTAssertTrue(vc.showRowShortcuts)
+        XCTAssertTrue(vc.instantSendText)
+        let after = try file()
+        XCTAssertEqual(after["panelMaterial"] as? String, "vibrancy")
+        XCTAssertEqual((after["showRowShortcuts"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() }, true, "a JSON Boolean")
+        XCTAssertEqual(after["showRowShortcuts"] as? Bool, true)
+        XCTAssertEqual(after["instantSendText"] as? Bool, true)
+        XCTAssertEqual(after["themeName"] as? String, "System", "the other settings are untouched")
+        // Read back by a fresh store, as the app reads them.
+        let reread = SettingsStore(storage: storage).settings
+        XCTAssertEqual(ExtraSettings.panelMaterial(in: reread), .vibrancy)
+        XCTAssertTrue(ExtraSettings.showRowShortcuts(in: reread))
+        XCTAssertTrue(ExtraSettings.instantSendText(in: reread))
+
+        // A hand edit shows up; a value the page does not know reads as the default.
+        store.update { ExtraSettings.set(.string("Frosted"), for: ExtraSettings.panelMaterialKey, in: &$0) }
+        XCTAssertEqual(vc.material, .glass)
+        vc.setInstantSendText(false)
+        XCTAssertEqual(try file()["instantSendText"] as? Bool, false)
+
+        // The material applies to the System themes only.
+        vc.setTheme("Claude Dark")
+        XCTAssertFalse(vc.materialApplies)
+        XCTAssertTrue(ExtraSettings.isSystemTheme("system dark"))
+        XCTAssertFalse(ExtraSettings.isSystemTheme("Systemic"))
         vc.deactivate()
     }
 }
@@ -501,22 +588,6 @@ final class IndexPaneTests: XCTestCase {
         store.update { $0.exclusions.hiddenFiles = false }
         XCTAssertTrue(vc.hiddenFiles, "a closed page no longer follows the store")
     }
-
-    func testListSelectionWithKeys() {
-        let list = SimpleListView()
-        list.setRows([ListRow(id: "a", title: "A"), ListRow(id: "b", title: "B"), ListRow(id: "c", title: "C")], selecting: nil)
-        var changes: [String?] = []
-        list.onSelectionChange = { changes.append($0) }
-        list.moveSelection(by: 1)
-        list.moveSelection(by: 1)
-        list.moveSelection(by: 1)
-        list.moveSelection(by: 1)
-        XCTAssertEqual(list.selectedID, "c", "the selection stops at the end")
-        list.moveSelection(by: -1)
-        XCTAssertEqual(changes, ["a", "b", "c", "b"])
-        list.setRows([ListRow(id: "a", title: "A")], selecting: "b")
-        XCTAssertNil(list.selectedID)
-    }
 }
 
 @MainActor
@@ -533,34 +604,30 @@ final class ModuleFieldsTests: XCTestCase {
                            get: { .null }, set: { _ in cleared += 1 }),
              SettingsField(id: "update", label: "Update Now", kind: .button(title: "Update Now"), get: { .null }, set: { _ in updated += 1 })]
         }
-        func fire(_ c: NSControl) { _ = c.target?.perform(c.action, with: c) }
-
         let confirmer = FakeConfirmer()
-        let view = ModuleFieldsView(width: 440, services: ModuleFieldServices(applications: NoApplications(), confirmer: confirmer),
-                                    fields: fields)
-        let clear = try XCTUnwrap(view.controls["clear"] as? NSButton)
+        let page = ModuleFieldsModel(services: ModuleFieldServices(applications: NoApplications(), confirmer: confirmer), fields: fields)
         // Cancel: nothing happens.
-        fire(clear)
+        page.press("clear")
         XCTAssertEqual(confirmer.asked.map(\.message), ["Clear the history?"])
         XCTAssertEqual(cleared, 0)
         // The question is the field's as it is now, not as it was when the page was drawn.
         items = 7
         confirmer.answer = true
-        fire(clear)
+        page.press("clear")
         XCTAssertEqual(confirmer.asked.last?.detail, "All 7 items will be deleted.")
         XCTAssertEqual(confirmer.asked.last?.button, "Clear History")
         XCTAssertEqual(confirmer.asked.last?.losesData, true)
         XCTAssertEqual(cleared, 1)
         // A button without a question acts at once and asks nobody.
-        fire(try XCTUnwrap(view.controls["update"] as? NSButton))
+        page.press("update")
         XCTAssertEqual(updated, 1)
         XCTAssertEqual(confirmer.asked.count, 2)
 
         // Drawn with nobody to ask: refused.
-        let offscreen = ModuleFieldsView(width: 440, fields: fields)
-        fire(try XCTUnwrap(offscreen.controls["clear"] as? NSButton))
+        let offscreen = ModuleFieldsModel(fields: fields)
+        offscreen.press("clear")
         XCTAssertEqual(cleared, 1, "a button that must ask first never runs unasked")
-        fire(try XCTUnwrap(offscreen.controls["update"] as? NSButton))
+        offscreen.press("update")
         XCTAssertEqual(updated, 2)
     }
 
@@ -568,93 +635,86 @@ final class ModuleFieldsTests: XCTestCase {
     func testApplicationFields() throws {
         var values: [String: JSONValue] = ["term": "", "keep": ["fixture.quill", "com.fixture.missing"]]
         let apps = FakeApplications()
-        let view = ModuleFieldsView(width: 440, services: ModuleFieldServices(applications: apps, confirmer: RefusingConfirmer())) {
+        let page = ModuleFieldsModel(services: ModuleFieldServices(applications: apps, confirmer: RefusingConfirmer())) {
             [SettingsField(id: "term", label: "Terminal app", kind: .application(placeholder: "Terminal"),
                            get: { values["term"]! }, set: { values["term"] = $0 }),
              SettingsField(id: "keep", label: "Keep running", kind: .applicationList, get: { values["keep"]! }, set: { values["keep"] = $0 })]
         }
-        func fire(_ c: NSControl) { _ = c.target?.perform(c.action, with: c) }
-
         // One application: the placeholder while none is chosen, then the chosen one by name.
-        let picker = try XCTUnwrap(view.controls["term"] as? ApplicationPicker)
-        XCTAssertEqual(picker.shownName, "Terminal")
-        XCTAssertTrue(picker.resetButton.isHidden, "nothing to go back from")
-        fire(picker.chooseButton)                          // cancelled
+        XCTAssertEqual(page.application("term").name, "Terminal")
+        XCTAssertFalse(page.application("term").isSet, "nothing to go back from")
+        page.chooseApplication("term")                       // cancelled
         XCTAssertEqual(values["term"], "")
         apps.answer = [FakeApplications.lantern]
-        fire(picker.chooseButton)
+        page.chooseApplication("term")
         XCTAssertEqual(apps.asked, [false, false], "one application: a single selection")
         XCTAssertEqual(values["term"], .string("/Fixtures/Applications/Lantern.app"))
-        XCTAssertEqual(picker.shownName, "Lantern")
-        XCTAssertFalse(picker.resetButton.isHidden)
-        XCTAssertEqual(picker.resetButton.title, "Use Default")
-        fire(picker.resetButton)
+        XCTAssertEqual(page.application("term").name, "Lantern")
+        XCTAssertNotNil(page.application("term").icon)
+        XCTAssertTrue(page.application("term").isSet)
+        page.useDefaultApplication("term")
         XCTAssertEqual(values["term"], "")
-        XCTAssertEqual(picker.shownName, "Terminal")
+        XCTAssertEqual(page.application("term").name, "Terminal")
         // A path nothing is installed at is shown by its name, not hidden.
         values["term"] = "/Fixtures/Applications/Gone.app"
-        view.sync()
-        XCTAssertEqual(picker.shownName, "Gone")
+        page.sync()
+        XCTAssertEqual(page.application("term").name, "Gone")
+        XCTAssertTrue(page.application("term").isMissing)
 
         // A list: names for what is installed, the identifier itself for what is not.
-        let list = try XCTUnwrap(view.controls["keep"] as? ApplicationListEditor)
-        XCTAssertEqual(list.list.rows.map(\.title), ["Quill", "com.fixture.missing"])
-        XCTAssertEqual(list.list.rows.map(\.toolTip), ["fixture.quill", "com.fixture.missing. " + ApplicationFields.notInstalledToolTip])
-        XCTAssertEqual(list.list.rows.map(\.detail), ["", ApplicationFields.notInstalled])
+        var rows = page.applicationRows("keep")
+        XCTAssertEqual(rows.map(\.title), ["Quill", "com.fixture.missing"])
+        XCTAssertEqual(rows.map(\.toolTip), ["fixture.quill", "com.fixture.missing. " + ApplicationFields.notInstalledToolTip])
+        XCTAssertEqual(rows.map(\.detail), ["", ApplicationFields.notInstalled])
         // A password manager Monocle ships in a list is named even when it is not installed.
         XCTAssertEqual(ApplicationFields.rows(bundleIDs: ["com.bitwarden.desktop"], catalog: NoApplications()).map(\.title), ["Bitwarden"])
-        XCTAssertNil(list.list.rows[1].image, "an outlined placeholder, not somebody's icon")
-        XCTAssertNotNil(list.list.rows[0].image)
-        XCTAssertFalse(list.addRemove.isEnabled(forSegment: 1), "nothing selected: nothing to remove")
+        XCTAssertNil(rows[1].image, "an outlined placeholder, not somebody's icon")
+        XCTAssertNotNil(rows[0].image)
+        XCTAssertNil(page.listSelection["keep"], "nothing selected: nothing to remove")
         // Plus: the open panel (many at once); one that is already listed is not added twice.
         apps.answer = [FakeApplications.harbor, FakeApplications.quill,
                        ApplicationInfo(name: "No Identifier", bundleID: nil, path: "/Fixtures/Applications/None.app")]
-        list.choose()
+        page.addApplications("keep")
         XCTAssertEqual(apps.asked.last, true)
         XCTAssertEqual(values["keep"], ["fixture.quill", "com.fixture.missing", "fixture.harbormail"])
-        XCTAssertEqual(list.list.selectedID, "fixture.harbormail")
-        XCTAssertTrue(list.addRemove.isEnabled(forSegment: 1))
-        // Minus (or Delete): the next row takes the selection.
-        list.list.select("com.fixture.missing")
-        list.list.onDelete?("com.fixture.missing")
+        XCTAssertEqual(page.listSelection["keep"], "fixture.harbormail")
+        // Minus: the next row takes the selection.
+        page.listSelection["keep"] = "com.fixture.missing"
+        page.removeSelectedApplication("keep")
         XCTAssertEqual(values["keep"], ["fixture.quill", "fixture.harbormail"])
-        XCTAssertEqual(list.list.selectedID, "fixture.harbormail")
-        XCTAssertTrue(view.controls["keep"] === list, "the same control: the list keeps its place and selection")
+        XCTAssertEqual(page.listSelection["keep"], "fixture.harbormail")
         // A change made elsewhere is shown.
         values["keep"] = ["fixture.lantern"]
-        view.sync()
-        XCTAssertEqual(list.list.rows.map(\.title), ["Lantern"])
+        page.sync()
+        rows = page.applicationRows("keep")
+        XCTAssertEqual(rows.map(\.title), ["Lantern"])
+        XCTAssertEqual(page.groups.map(\.header), [nil, "Keep running"], "a list is a section of its own, titled by its label")
     }
 
     /// A table's columns are as wide as what they hold: a keyword column is narrow and the URL
     /// column gets the room, instead of three equal thirds.
     func testTableColumnsFitTheirContent() throws {
-        XCTAssertEqual(TextTableEditor.widths(natural: [60, 60], available: 300), [60, 240], "ties: the later column takes the rest")
-        XCTAssertEqual(TextTableEditor.widths(natural: [40, 120, 400], available: 360), [44, 120, 196])
-        XCTAssertEqual(TextTableEditor.widths(natural: [400, 40, 120], available: 360), [196, 44, 120], "wherever the widest column is")
-        XCTAssertEqual(TextTableEditor.widths(natural: [300, 300, 300], available: 300), [100, 100, 100], "nothing to give: equal shares")
-        XCTAssertEqual(TextTableEditor.widths(natural: [150, 150, 400], available: 360), [120, 120, 120], "the widest keeps at least three tenths, or all share")
-        XCTAssertEqual(TextTableEditor.widths(natural: [200], available: 300), [300])
-        let editor = TextTableEditor(columns: ["Keyword", "Name", "URL"],
-                                     rows: [["g", "Google", "https://www.google.com/search?q={searchTerms}"],
-                                            ["maps", "Google Maps", "https://www.google.com/maps/search/{searchTerms}"]], width: 400)
-        let w = editor.columnWidths
-        XCTAssertEqual(w.count, 3)
-        XCTAssertLessThan(w[0], w[1])
-        XCTAssertLessThan(w[1], w[2])
-        XCTAssertGreaterThan(w[2], 180, "the URL column has the room")
-        let name = ("Google Maps" as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)]).width
-        XCTAssertGreaterThanOrEqual(w[1], name + 10, "a name is shown whole")
-        XCTAssertEqual(w.reduce(0, +), 400 - 28 - 18, accuracy: 1)
+        XCTAssertEqual(TableColumnLayout.widths(natural: [60, 60], available: 300), [60, 240], "ties: the later column takes the rest")
+        XCTAssertEqual(TableColumnLayout.widths(natural: [40, 120, 400], available: 360), [44, 120, 196])
+        XCTAssertEqual(TableColumnLayout.widths(natural: [400, 40, 120], available: 360), [196, 44, 120], "wherever the widest column is")
+        XCTAssertEqual(TableColumnLayout.widths(natural: [300, 300, 300], available: 300), [100, 100, 100], "nothing to give: equal shares")
+        XCTAssertEqual(TableColumnLayout.widths(natural: [150, 150, 400], available: 360), [120, 120, 120], "the widest keeps at least three tenths, or all share")
+        XCTAssertEqual(TableColumnLayout.widths(natural: [200], available: 300), [300])
+        let natural = TableColumnLayout.natural(columns: ["Keyword", "Name", "URL"],
+                                                rows: [["g", "Google", "https://www.google.com/search?q={searchTerms}"],
+                                                       ["maps", "Google Maps", "https://www.google.com/maps/search/{searchTerms}"]])
+        XCTAssertLessThan(natural[0], natural[1])
+        XCTAssertLessThan(natural[1], natural[2])
     }
 
     func testEveryKindWritesItsValue() throws {
         var values: [String: JSONValue] = ["t": false, "s": "old", "n": 5, "c": "One", "rows": [["a", "b"]]]
         var pressed = 0
         var showExtra = false
-        let view = ModuleFieldsView(width: 440) {
+        let page = ModuleFieldsModel {
             var fields = [
-                SettingsField(id: "t", label: "Toggle", kind: .toggle, get: { values["t"]! }, set: { values["t"] = $0; showExtra = $0 == true }),
+                SettingsField(id: "t", label: "Toggle", help: "Turns it on.", kind: .toggle, get: { values["t"]! },
+                              set: { values["t"] = $0; showExtra = $0 == true }),
                 SettingsField(id: "s", label: "Text", kind: .text(placeholder: "x"), get: { values["s"]! }, set: { values["s"] = $0 }),
                 SettingsField(id: "n", label: "Number", kind: .number(min: 0, max: 10, step: 1), get: { values["n"]! }, set: { values["n"] = $0 }),
                 SettingsField(id: "c", label: "Choice", kind: .choice(["One", "Two"]), get: { values["c"]! }, set: { values["c"] = $0 }),
@@ -664,49 +724,104 @@ final class ModuleFieldsTests: XCTestCase {
             if showExtra { fields.append(SettingsField(id: "x", label: "Extra", kind: .info, get: { "now visible" })) }
             return fields
         }
-        func fire(_ c: NSControl) { _ = c.target?.perform(c.action, with: c) }
+        // The page's leading switch stands alone with its help as the footnote; the table is its
+        // own section; the rest share one.
+        XCTAssertEqual(page.groups.map { $0.fields.map(\.id) }, [["t"], ["s", "n", "c"], ["rows"], ["b"]])
+        XCTAssertEqual(page.groups.first?.footer, "Turns it on.")
 
-        let text = try XCTUnwrap(view.controls["s"] as? NSTextField)
-        text.stringValue = "new"
-        fire(text)
+        // Typed text is written on Return or when the field is left, not on every key.
+        page.drafts["s"] = "new"
+        XCTAssertEqual(values["s"], "old")
+        page.commitText("s")
         XCTAssertEqual(values["s"], "new")
-        XCTAssertTrue(view.controls["s"] === text, "same fields: the control is kept, so the focus is too")
+        XCTAssertNil(page.drafts["s"])
+        let rebuilds = page.rebuilds
 
-        let number = try XCTUnwrap(view.controls["n"] as? NSTextField)
-        number.doubleValue = 50
-        fire(number)
+        page.drafts["n"] = "50"
+        page.commitText("n")
         XCTAssertEqual(values["n"], 10, "clamped to the field's range")
-        XCTAssertEqual(number.doubleValue, 10)
+        page.step("n", to: -3)
+        XCTAssertEqual(values["n"], 0)
+        page.drafts["n"] = "not a number"
+        page.commitText("n")
+        XCTAssertEqual(values["n"], 0, "nothing written for text that is not a number")
 
-        let popup = try XCTUnwrap(view.controls["c"] as? NSPopUpButton)
-        popup.selectItem(withTitle: "Two")
-        fire(popup)
+        page.set("c", "Two")
         XCTAssertEqual(values["c"], "Two")
 
-        let button = try XCTUnwrap(view.controls["b"] as? NSButton)
-        fire(button)
+        page.press("b")
         XCTAssertEqual(pressed, 1)
 
-        let table = try XCTUnwrap(view.controls["rows"] as? TextTableEditor)
-        table.edit(row: 0, column: 1, to: "c")
+        page.editCell("rows", row: 0, column: 1, to: "c")
         XCTAssertEqual(values["rows"], [["a", "c"]])
-        table.addRow()
+        page.addRow("rows")
         XCTAssertEqual(values["rows"], [["a", "c"], ["", ""]])
-        XCTAssertEqual(table.fields.count, 2)
-        table.removeRow(0)
+        XCTAssertEqual(page.tables["rows"]?.count, 2)
+        XCTAssertEqual(page.listSelection["rows"], "1")
+        page.removeRow("rows", 0)
         XCTAssertEqual(values["rows"], [["", ""]])
+        XCTAssertEqual(page.rebuilds, rebuilds, "same fields: the page stays as it is")
 
-        // A change that makes another field appear rebuilds the form (on the next turn of the run loop).
-        let toggle = try XCTUnwrap(view.controls["t"] as? NSButton)
-        toggle.state = .on
-        fire(toggle)
+        // A change that makes another field appear lays the page out again.
+        page.set("t", true)
         XCTAssertEqual(values["t"], true)
-        XCTAssertNil(view.controls["x"])
-        let rebuilt = expectation(description: "rebuilt")
-        DispatchQueue.main.async { rebuilt.fulfill() }
-        wait(for: [rebuilt], timeout: 2)
-        XCTAssertEqual((view.controls["x"] as? NSTextField)?.stringValue, "now visible")
-        XCTAssertEqual((view.controls["t"] as? NSButton)?.state, .on)
+        XCTAssertEqual(page.value("x"), "now visible")
+        XCTAssertEqual(page.rebuilds, rebuilds + 1)
+        XCTAssertEqual(page.value("t"), true)
+    }
+
+    /// The Features tab: a list of the features and the selected one's page.
+    func testFeaturesList() throws {
+        var on = true
+        let panes = [
+            SettingsPane(id: "Learning", title: "Learning", symbol: "brain") {
+                [SettingsField(id: "on", label: "Learn from what you pick", kind: .toggle, get: { .bool(on) }, set: { on = $0.boolValue ?? on })]
+            },
+            SettingsPane(id: "Calc", title: "Calculator", symbol: "equal.square") {
+                [SettingsField(id: "on", label: "Show calculations in results", kind: .toggle, get: { .bool(true) })]
+            },
+            SettingsPane(id: "Later", title: "A Later Module", symbol: "star") {
+                [SettingsField(id: "i", label: "Info", kind: .info, get: { "x" })]
+            },
+        ]
+        let vc = CommandsPaneViewController(panes: CommandsModel.panes(settingsPanes: panes))
+        XCTAssertEqual(vc.panes.map(\.id), ["Calc", "Learning", "Later"])
+        XCTAssertEqual(vc.selectedPaneID, "Calc")
+        vc.sidebar.select("Learning")
+        XCTAssertEqual(vc.sidebar.selectedID, "Learning")
+        XCTAssertEqual(vc.fieldsView?.currentFields.map(\.id), ["on"])
+        // Clicking the empty part of the list keeps the page.
+        vc.sidebar.select(nil)
+        XCTAssertEqual(vc.selectedPaneID, "Learning")
+        vc.model.moveSelection(by: 1)
+        XCTAssertEqual(vc.selectedPaneID, "Later")
+        vc.model.moveSelection(by: 5)
+        XCTAssertEqual(vc.selectedPaneID, "Later", "the selection stops at the end")
+        // DESIGN 6.3's tiles; a module this table does not know keeps its own symbol.
+        XCTAssertEqual(CommandsModel.tile(for: panes[0]).symbol, "sparkles")
+        XCTAssertEqual(CommandsModel.tile(for: panes[2]).symbol, "star")
+        for (id, tile) in CommandsModel.tiles {
+            XCTAssertNotNil(NSImage(systemSymbolName: tile.symbol, accessibilityDescription: nil), id)
+        }
+        // Something half typed is kept when another feature is selected.
+        var limit: JSONValue = 5
+        let typed = CommandsPaneViewController(panes: [
+            SettingsPane(id: "A", title: "A", symbol: "star") {
+                [SettingsField(id: "n", label: "Limit", kind: .number(min: 0, max: 10, step: 1), get: { limit }, set: { limit = $0 })]
+            },
+            SettingsPane(id: "B", title: "B", symbol: "star") { [SettingsField(id: "i", label: "Info", kind: .info, get: { "x" })] },
+        ])
+        typed.fieldsView?.drafts["n"] = "8"
+        typed.sidebar.select("B")
+        XCTAssertEqual(limit, 8)
+
+        // A page the module says changed is read again only while it shows.
+        let fields = try XCTUnwrap(vc.fieldsView)
+        let reads = fields.reads
+        vc.paneDidChange("Calc")
+        XCTAssertEqual(fields.reads, reads)
+        vc.paneDidChange("Later")
+        XCTAssertEqual(fields.reads, reads + 1)
     }
 }
 
@@ -715,18 +830,16 @@ final class WelcomeTests: XCTestCase {
     /// File search as a fresh installation has it: off, nothing read yet.
     private let source = FakeIndex([], enabled: false)
 
-    private func rig(_ change: (inout Settings) -> Void = { _ in })
-        -> (WelcomeViewController, SettingsStore, FakeHotkey, StorageRoot) {
+    private func rig(index: Bool = true, _ change: (inout MonocleCore.Settings) -> Void = { _ in })
+        -> (WelcomeModel, SettingsStore, FakeHotkey, StorageRoot) {
         let (storage, store) = makeStore(change)
         let hotkey = FakeHotkey()
         let source = self.source
-        let general = GeneralPaneViewController(services: .init(store: store, hotkey: hotkey, themes: NamesOnlyCatalog(),
-                                                                launchAtLogin: FakeLogin(), keyName: KeyNames.usANSI, showsWelcome: true,
-                                                                themePreview: { _ in nil }))
-        let files = FileSearchStepViewController(services: .init(store: store, index: { source }, home: fixtureHome))
-        let vc = WelcomeViewController(general: general, files: files)
-        _ = vc.view
-        return (vc, store, hotkey, storage)
+        let general = GeneralPaneModel(services: .init(store: store, hotkey: hotkey, themes: NamesOnlyCatalog(),
+                                                       launchAtLogin: FakeLogin(), keyName: KeyNames.usANSI, showsWelcome: true,
+                                                       themePreview: { _ in nil }))
+        let files = index ? FileSearchStepModel(services: .init(store: store, index: { source }, home: fixtureHome)) : nil
+        return (WelcomeModel(general: general, files: files), store, hotkey, storage)
     }
 
     func testStepsAndDone() throws {
@@ -736,50 +849,50 @@ final class WelcomeTests: XCTestCase {
         vc.onFinish = { finished += 1 }
 
         // Step 1: the shortcut.
-        XCTAssertEqual(vc.title, "Welcome to Monocle")
-        XCTAssertEqual(vc.stepLabel.stringValue, "Step 1 of 2")
-        XCTAssertTrue(vc.backButton.isHidden)
-        XCTAssertEqual(vc.nextButton.title, "Continue")
-        XCTAssertEqual(vc.nextButton.keyEquivalent, "\r")
-        XCTAssertTrue(vc.general.view.superview === vc.view)
-        XCTAssertEqual(vc.preferredContentSize.height, vc.general.preferredContentSize.height + WelcomeViewController.barHeight)
+        XCTAssertEqual(WelcomeModel.windowTitle, "Welcome to Monocle")
+        XCTAssertEqual(vc.steps, [.shortcut, .folders, .theme])
+        XCTAssertEqual(vc.step, .shortcut)
+        XCTAssertFalse(vc.canGoBack)
+        XCTAssertEqual(vc.nextTitle, "Continue")
 
         // Continue while the recorder is listening: recording stops and the hotkey is given back.
         vc.general.recorder.beginRecording()
         XCTAssertEqual(hotkey.calls, ["suspend"])
-        vc.nextButton.performClick(nil)
+        vc.next()
         XCTAssertEqual(hotkey.calls, ["suspend", "resume"])
-        XCTAssertEqual(vc.stepIndex, 1)
-        XCTAssertEqual(vc.stepLabel.stringValue, "Step 2 of 2")
-        XCTAssertFalse(vc.backButton.isHidden)
-        XCTAssertEqual(vc.nextButton.title, "Done")
-        XCTAssertNil(vc.general.view.superview)
-        XCTAssertTrue(vc.files.view.superview === vc.view)
-        XCTAssertEqual(vc.preferredContentSize.height, vc.files.preferredContentSize.height + WelcomeViewController.barHeight)
+        XCTAssertEqual(vc.step, .folders)
+        XCTAssertTrue(vc.canGoBack)
+        XCTAssertEqual(vc.nextTitle, "Continue")
 
         // Step 2: the defaults are ticked, nothing is written while the user is choosing.
-        XCTAssertEqual(vc.files.enableCheckbox.state, .on)
-        XCTAssertEqual(vc.files.folderCheckboxes.map(\.title), ["Desktop", "Documents", "Downloads", "Pictures", "Movies"])
-        XCTAssertEqual(vc.files.ticks, [true, true, true, false, false])
-        XCTAssertEqual(vc.files.noteLabel.stringValue, FileSearchStepViewController.permissionNote)
-        vc.files.folderCheckboxes[1].performClick(nil)
-        vc.files.folderCheckboxes[3].performClick(nil)
-        XCTAssertEqual(store.settings.indexedFolders, Settings.defaultIndexedFolders)
+        let files = try XCTUnwrap(vc.files)
+        XCTAssertTrue(files.isEnabled)
+        XCTAssertEqual(files.folders.map(\.title), ["Desktop", "Documents", "Downloads", "Pictures", "Movies"])
+        XCTAssertEqual(files.ticks, [true, true, true, false, false])
+        XCTAssertEqual(files.note, FileSearchStepModel.permissionNote)
+        files.setTick(1, false)
+        files.setTick(3, true)
+        XCTAssertEqual(store.settings.indexedFolders, MonocleCore.Settings.defaultIndexedFolders)
         XCTAssertEqual(source.switched, [], "file search is still off: macOS has been asked nothing")
 
         // Back and forth keeps the choice.
-        vc.backButton.performClick(nil)
-        XCTAssertEqual(vc.stepIndex, 0)
-        XCTAssertTrue(vc.general.view.superview === vc.view)
-        vc.nextButton.performClick(nil)
-        XCTAssertEqual(vc.files.ticks, [true, false, true, true, false])
+        vc.back()
+        XCTAssertEqual(vc.step, .shortcut)
+        vc.next()
+        XCTAssertEqual(files.ticks, [true, false, true, true, false])
 
-        // Done writes the folders, then switches file search on (this is when the index starts and
-        // macOS asks), and finishes.
+        // Step 3: the theme, then Done writes the folders, switches file search on (this is when
+        // the index starts and macOS asks), and finishes.
+        vc.next()
+        XCTAssertEqual(vc.step, .theme)
+        XCTAssertEqual(vc.nextTitle, "Done")
+        vc.general.setTheme("Monocle")
+        XCTAssertEqual(store.settings.themeName, "Monocle", "the theme applies at once, as in Settings")
         XCTAssertEqual(finished, 0)
+        XCTAssertEqual(source.switched, [])
         var foldersAtSwitch: [String] = []
         source.onChange = { foldersAtSwitch = store.settings.indexedFolders }
-        vc.nextButton.performClick(nil)
+        vc.next()
         XCTAssertEqual(store.settings.indexedFolders, ["~/Desktop", "~/Downloads", "~/Pictures"])
         XCTAssertEqual(source.switched, [true])
         XCTAssertEqual(foldersAtSwitch, ["~/Desktop", "~/Downloads", "~/Pictures"], "the index is made over the folders that were ticked")
@@ -788,47 +901,95 @@ final class WelcomeTests: XCTestCase {
         vc.deactivate()
     }
 
+    func testWithoutFileSearch() throws {
+        let (vc, _, _, storage) = rig(index: false)
+        defer { TemporaryStorage.remove(storage) }
+        XCTAssertEqual(vc.steps, [.shortcut, .theme])
+        var finished = 0
+        vc.onFinish = { finished += 1 }
+        vc.next()
+        XCTAssertEqual(vc.nextTitle, "Done")
+        vc.next()
+        XCTAssertEqual(finished, 1)
+        XCTAssertEqual(source.switched, [], "no file search: nothing switched")
+    }
+
     func testTurningFileSearchOff() throws {
         let (vc, store, _, storage) = rig { $0.indexedFolders = ["~/Desktop", "~/Documents", "~/Downloads", "/Volumes/Fixture"] }
         defer { TemporaryStorage.remove(storage) }
-        vc.show(step: 1)
-        let files = vc.files
-        let tall = files.preferredContentSize.height
+        let files = try XCTUnwrap(vc.files)
         XCTAssertEqual(files.chosenFolders, ["~/Desktop", "~/Documents", "~/Downloads", "/Volumes/Fixture"], "a folder of the user's own is kept")
 
-        for box in files.folderCheckboxes where box.state == .on { box.performClick(nil) }
+        for i in files.ticks.indices { files.setTick(i, false) }
         XCTAssertEqual(files.chosenFolders, ["/Volumes/Fixture"])
-        XCTAssertEqual(files.noteLabel.stringValue, FileSearchStepViewController.permissionNote, "the user's own folder is still searched")
+        XCTAssertEqual(files.note, FileSearchStepModel.permissionNote, "the user's own folder is still searched")
         store.update { $0.indexedFolders = [] }
-        files.refresh()
-        XCTAssertEqual(files.noteLabel.stringValue, FileSearchStepViewController.noFoldersNote)
+        XCTAssertEqual(files.note, FileSearchStepModel.noFoldersNote)
         XCTAssertFalse(files.turnsFileSearchOn, "nowhere to look: Done leaves it off")
-        files.folderCheckboxes[0].performClick(nil)
-        XCTAssertEqual(files.noteLabel.stringValue, FileSearchStepViewController.permissionNote)
+        files.setTick(0, true)
+        XCTAssertEqual(files.note, FileSearchStepModel.permissionNote)
         store.update { $0.indexedFolders = ["~/Desktop", "/Volumes/Fixture"] }
 
-        files.enableCheckbox.performClick(nil)
+        files.setEnabled(false)
         XCTAssertFalse(files.isEnabled)
-        XCTAssertEqual(files.folderCheckboxes.map(\.isEnabled), [false, false, false, false, false])
-        XCTAssertEqual(files.noteLabel.stringValue, FileSearchStepViewController.offNote)
-        XCTAssertLessThanOrEqual(files.preferredContentSize.height, tall)
-        XCTAssertEqual(vc.preferredContentSize.height, files.preferredContentSize.height + WelcomeViewController.barHeight,
-                       "the window follows the step")
+        XCTAssertEqual(files.note, FileSearchStepModel.offNote)
+        vc.show(step: 2)
         vc.next()
         XCTAssertEqual(source.switched, [false], "off: nothing is read, so macOS has nothing to ask about")
         XCTAssertFalse(source.isEnabled)
         XCTAssertEqual(store.settings.indexedFolders, ["~/Desktop", "/Volumes/Fixture"], "the list is kept for when it is turned on")
     }
 
-    /// Ticked, but with no folder to look in: Done leaves file search off and the list alone.
+    /// Switched on, but with no folder to look in: Done leaves file search off and the list alone.
     func testDoneWithNoFolderTickedLeavesFileSearchOff() throws {
         let (vc, store, _, storage) = rig()
         defer { TemporaryStorage.remove(storage) }
-        vc.show(step: 1)
-        for box in vc.files.folderCheckboxes where box.state == .on { box.performClick(nil) }
-        XCTAssertEqual(vc.files.noteLabel.stringValue, FileSearchStepViewController.noFoldersNote)
+        let files = try XCTUnwrap(vc.files)
+        for i in files.ticks.indices { files.setTick(i, false) }
+        XCTAssertEqual(files.note, FileSearchStepModel.noFoldersNote)
+        vc.show(step: 2)
         vc.next()
         XCTAssertEqual(source.switched, [false])
-        XCTAssertEqual(store.settings.indexedFolders, Settings.defaultIndexedFolders)
+        XCTAssertEqual(store.settings.indexedFolders, MonocleCore.Settings.defaultIndexedFolders)
+    }
+}
+
+@MainActor
+final class FileSearchTabTests: XCTestCase {
+    func testTheSwitchAndTheSummary() throws {
+        let (storage, store) = makeStore()
+        defer { TemporaryStorage.remove(storage) }
+        let source = FakeIndex([], enabled: false)
+        var manage = 0
+        let tab = IndexPaneViewController(services: .init(store: store, indexStatus: { source }, relay: IndexChangeRelay(),
+                                                          locale: Locale(identifier: "en_US"), manageFolders: { manage += 1 }))
+        tab.activate()
+        XCTAssertFalse(tab.model.isEnabled)
+        XCTAssertEqual(tab.model.summary, IndexPaneModel.offMessage)
+        tab.model.setFileSearch(true)
+        XCTAssertEqual(source.switched, [true])
+        XCTAssertTrue(tab.model.isEnabled)
+        XCTAssertEqual(tab.model.summary, "0 items in 3 folders.")
+        tab.model.manageFolders()
+        XCTAssertEqual(manage, 1, "Manage Folders… opens the Folders page")
+        XCTAssertEqual(IndexPaneViewController.manageDetail(folders: 3), "3 folders chosen")
+        XCTAssertEqual(IndexPaneViewController.manageDetail(folders: 1), "1 folder chosen")
+        XCTAssertNotNil(source.onChange)
+        tab.deactivate()
+        XCTAssertNil(source.onChange, "the index's one listener slot is given back")
+
+        let none = IndexPaneViewController(services: .init(store: store, indexStatus: { nil }, relay: IndexChangeRelay(),
+                                                           locale: Locale(identifier: "en_US"), manageFolders: {}))
+        XCTAssertFalse(none.model.hasIndex)
+        XCTAssertEqual(none.model.summary, IndexPaneModel.noIndexMessage)
+    }
+}
+
+extension NSViewController {
+    static func blank(_ title: String) -> NSViewController {
+        let c = NSViewController()
+        c.view = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        c.title = title
+        return c
     }
 }

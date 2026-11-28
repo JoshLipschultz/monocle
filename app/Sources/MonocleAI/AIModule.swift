@@ -117,4 +117,15 @@ enum AIText {
         guard text.hasSuffix("."), !text.dropLast().contains(". ") else { return text }
         return String(text.dropLast())
     }
+
+    /// The ask rows' lines, one clause each (DESIGN 9). The kit's are two sentences that nearly
+    /// fill the row; what to press next is the assistant's own business once it is in front.
+    private static let subtitles: [String: String] = [
+        "handoff.claude.ask": "Opens Claude with your text filled in",
+        "handoff.gemini.ask": "Copies your text and opens Gemini",
+    ]
+
+    static func subtitle(for action: HandoffAction) -> String {
+        subtitles[action.id] ?? subtitle(action.subtitle)
+    }
 }

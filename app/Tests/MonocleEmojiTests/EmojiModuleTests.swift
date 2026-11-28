@@ -207,7 +207,7 @@ final class EmojiModuleTests: XCTestCase {
         guard case .showActions(let title, let tones) = try run(EmojiActions.skinToneID, on: item, query: ":thumbs up", f) else {
             return XCTFail("expected a further list")
         }
-        XCTAssertEqual(title, "Skin Tone for Thumbs up", "the name as the list above it shows it")
+        XCTAssertEqual(title, "Skin Tone for “thumbs up”", "the emoji’s name in sentence case, quoted")
         XCTAssertEqual(tones.map(\.title), ["Default", "Light", "Medium-Light", "Medium", "Medium-Dark", "Dark"])
         XCTAssertEqual(tones.map(\.icon), ["👍", "👍🏻", "👍🏼", "👍🏽", "👍🏾", "👍🏿"].map { .glyph($0) })
         XCTAssertEqual(tones.map(\.subtitle), ["Current"] + Array(repeating: "", count: 5))

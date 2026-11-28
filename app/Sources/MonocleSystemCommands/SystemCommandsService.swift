@@ -234,9 +234,9 @@ enum SystemCommandText {
     static func losesData(_ command: SystemCommand) -> Bool { command.id == .emptyTrash }
 
     private static let details: [SystemCommandID: String] = [
-        .lock: "Locks the screen; apps keep running",
+        .lock: "Apps keep running",
         .sleep: "Puts this Mac to sleep",
-        .sleepDisplays: "Turns the displays off; the Mac stays awake",
+        .sleepDisplays: "The Mac stays awake",
         .screenSaver: "Starts the screen saver",
         .restart: "Quits all apps and restarts this Mac",
         .shutDown: "Quits all apps and turns this Mac off",
@@ -247,7 +247,7 @@ enum SystemCommandText {
         .mute: "Mutes sound output",
         .unmute: "Turns sound output back on",
         .showDesktop: "Moves all windows aside to show the desktop",
-        .toggleHiddenFiles: "Shows or hides hidden files; Finder relaunches",
+        .toggleHiddenFiles: "Finder relaunches to apply it",
         .restartFinder: "Quits and reopens Finder",
         .restartDock: "Quits and reopens the Dock",
     ]

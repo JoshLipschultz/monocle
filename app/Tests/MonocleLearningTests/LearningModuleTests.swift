@@ -128,7 +128,7 @@ final class LearningModuleTests: XCTestCase {
         let rig = Rig(storage: storage)
         var changes = 0
         rig.registrar.observeSettingsPanes { if $0 == "Learning" { changes += 1 } }
-        XCTAssertEqual(rig.pane.symbol, "brain")
+        XCTAssertEqual(rig.pane.symbol, "sparkles")
         XCTAssertEqual(rig.fieldIDs(), ["enabled", "none"])
         XCTAssertEqual(rig.field("enabled")?.label, "Learn from what you pick")
         XCTAssertEqual(rig.field("enabled")?.kind, .toggle)

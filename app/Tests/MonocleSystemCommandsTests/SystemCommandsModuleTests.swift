@@ -285,7 +285,7 @@ final class SystemCommandsModuleTests: XCTestCase {
         XCTAssertTrue(fields.allSatisfy { $0.kind == .toggle && $0.get() == .bool(true) })
         let restart = fields.first { $0.id == "system.restart" }!
         XCTAssertEqual(restart.help, "Quits all apps and restarts this Mac")
-        XCTAssertEqual(fields.first { $0.id == "system.lock" }!.help, "Locks the screen; apps keep running")
+        XCTAssertEqual(fields.first { $0.id == "system.lock" }!.help, "Apps keep running")
         XCTAssertTrue(fields.allSatisfy { !$0.help.hasSuffix(".") }, "every line on the page ends alike")
         restart.set(.bool(false))
         XCTAssertEqual(pane.fields().first { $0.id == "system.restart" }!.get(), .bool(false))
@@ -431,11 +431,12 @@ final class SystemCommandsModuleTests: XCTestCase {
         // Every title starts with a verb, none says "Toggle", and only one says Restart.
         XCTAssertFalse(app.commands.contains { $0.title.hasPrefix("Toggle") })
         XCTAssertEqual(app.commands.filter { $0.title.hasPrefix("Restart") }.map(\.id), [.restart])
-        // Subtitles are third-person fragments without a full stop.
+        // Subtitles are one clause in sentence case, with no full stop and no semicolon (DESIGN 9).
         for command in app.commands {
             let detail = SystemCommandText.detail(for: command)
             XCTAssertFalse(detail.hasSuffix("."), detail)
-            XCTAssertTrue(detail.split(separator: " ").first?.hasSuffix("s") == true || detail.hasPrefix("Permanently"), detail)
+            XCTAssertFalse(detail.contains(";"), detail)
+            XCTAssertEqual(detail.first.map { $0.isUppercase }, true, detail)
         }
     }
 }

@@ -121,8 +121,8 @@ public final class ContextualActions: ActionProvider {
         case StandardActions.openInTerminalID: return terminal.map(Self.applicationName) ?? ""
         // What happens to a running app, in the words MonocleRunningApps uses for the same acts.
         case StandardActions.hideID: return "Hides \(state.displayName)’s windows"
-        case StandardActions.quitID: return "Quits \(state.displayName); it can ask about unsaved changes first"
-        case StandardActions.forceQuitID: return "Ends \(state.displayName) at once; unsaved changes are lost"
+        case StandardActions.quitID: return "\(state.displayName) may ask to save changes"
+        case StandardActions.forceQuitID: return "Unsaved changes are lost"
         default: return ""
         }
     }
@@ -134,9 +134,14 @@ public final class ContextualActions: ActionProvider {
     }
 
     /// The row's symbol: the kit's, except Copy Path, whose kit symbol ("doc.on.clipboard") is
-    /// the glyph the system uses for Paste. Every copy row in the app shows "doc.on.doc".
+    /// the glyph the system uses for Paste (every copy row in the app shows "doc.on.doc"), and
+    /// Open With…, whose kit symbol ("square.and.arrow.up.on.square") reads as Share.
     static func symbolName(for action: ActionsKit.Action) -> String {
-        action.id == StandardActions.copyPathID ? "doc.on.doc" : action.symbolName
+        switch action.id {
+        case StandardActions.copyPathID: return "doc.on.doc"
+        case StandardActions.openWithID: return "app.badge.checkmark"
+        default: return action.symbolName
+        }
     }
 
     /// The Force Quit question, in the system's own words (the Force Quit window). The same two

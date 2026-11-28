@@ -130,6 +130,6 @@ final class LearningSettingsPage {
     }
 
     func pane() -> SettingsPane {
-        SettingsPane(id: LearningModule.moduleName, title: "Learning", symbol: "brain") { [self] in fields() }
+        SettingsPane(id: LearningModule.moduleName, title: "Learning", symbol: "sparkles") { [self] in fields() }
     }
 }

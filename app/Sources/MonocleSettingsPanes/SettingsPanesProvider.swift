@@ -172,9 +172,18 @@ public final class SettingsPanesProvider: Provider {
         return out
     }
 
+    /// Panes whose name is also the name of a command in the list ("Lock Screen" locks the
+    /// screen): the pane's row says it is the settings, as Spotlight lists them. Shown title
+    /// only; the pane is still found by its own name.
+    static let titlesNamingACommand: Set<String> = ["Lock Screen"]
+
+    static func shownTitle(_ d: SettingsDestination) -> String {
+        titlesNamingACommand.contains(d.title) ? d.title + " Settings" : d.title
+    }
+
     /// The id is the kit's stable destination id (the URL payload), so it survives relaunches and refreshes.
     static func makeItem(_ d: SettingsDestination) -> Item {
-        Item(id: ItemID(provider: providerID, key: d.id), kind: .settingsPane, title: d.title, subtitle: d.subtitle,
+        Item(id: ItemID(provider: providerID, key: d.id), kind: .settingsPane, title: shownTitle(d), subtitle: d.subtitle,
              icon: .symbol(d.symbolName.isEmpty ? "gearshape" : d.symbolName), payload: .url(d.url))
     }
 
@@ -301,8 +310,8 @@ public final class SettingsPaneActions: ActionProvider {
                 ctx.host.openURL(url)
                 return .dismiss
             },
-            // The Copy symbol, as every copy row in the app has; copying is not a choice of this pane.
-            Action(id: Self.copyLink, title: "Copy Link", subtitle: url.absoluteString, icon: .symbol("doc.on.doc"),
+            // The Link symbol, as every Copy Link row in the app has: it is a link, not a document.
+            Action(id: Self.copyLink, title: "Copy Link", subtitle: url.absoluteString, icon: .symbol("link"),
                    countsAsPick: false) { ctx in
                 ctx.host.copyToPasteboard(url.absoluteString)
                 return .dismiss

@@ -72,6 +72,17 @@ enum FilesText {
         return path
     }
 
+    /// A file or folder row's subtitle (SPEC 19): the name of the folder it is in, not its path.
+    /// Strings only, so nothing is read per keystroke; the root of the disk reads as "/".
+    static func parentName(_ folder: String) -> String {
+        var trimmed = Substring(folder)
+        while trimmed.count > 1, trimmed.hasSuffix("/") { trimmed = trimmed.dropLast() }
+        guard let slash = trimmed.lastIndex(of: "/"), trimmed.index(after: slash) < trimmed.endIndex else {
+            return String(trimmed)
+        }
+        return String(trimmed[trimmed.index(after: slash)...])
+    }
+
     static func count(_ n: Int, locale: Locale) -> String {
         let f = NumberFormatter()
         f.numberStyle = .decimal

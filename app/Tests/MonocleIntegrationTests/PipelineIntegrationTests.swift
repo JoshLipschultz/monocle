@@ -194,7 +194,7 @@ final class PipelineIntegrationTests: XCTestCase {
 
     func testLockFindsTheCommandBeforeThePaneOfTheSameName() async throws {
         let rows = h.rows("lock")
-        XCTAssertEqual(rows.prefix(3).map(\.item.title), ["Lockbox", "Lock Screen", "Lock Screen"], summary(rows))
+        XCTAssertEqual(rows.prefix(3).map(\.item.title), ["Lockbox", "Lock Screen", "Lock Screen Settings"], summary(rows))
         XCTAssertEqual(rows.prefix(3).map(\.item.kind), [.app, .systemCommand, .settingsPane])
         XCTAssertNotEqual(rows[1].item.subtitle, rows[2].item.subtitle, "the two rows say which is which")
 
@@ -255,7 +255,7 @@ final class PipelineIntegrationTests: XCTestCase {
         XCTAssertEqual(rows.map(\.item.kind), [.aiPrompt, .aiPrompt, .webSearch])
         XCTAssertTrue(rows.allSatisfy { $0.pin == PinLevel.fallback })
         let claude = rows[0].item
-        XCTAssertTrue(claude.subtitle.contains("Press Return in Claude"), "the row says the text is filled in, not sent")
+        XCTAssertTrue(claude.subtitle.contains("filled in"), "the row says the text is filled in, not sent")
         let ask = try XCTUnwrap(h.actions(for: claude, query: "ask why is the sky blue?").first)
         XCTAssertEqual(ask.perform(ActionContext(item: claude, query: "ask why is the sky blue?", host: h.actionHost)), .dismiss)
         XCTAssertEqual(h.actionHost.effects, [.openURL(URL(string: "claude://claude.ai/new?q=why%20is%20the%20sky%20blue%3F")!)],

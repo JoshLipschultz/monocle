@@ -32,7 +32,7 @@ final class CrossModuleTests: XCTestCase {
         let rows = h.rows("budget")
         XCTAssertEqual(rows.prefix(2).map(\.item.title), ["Budget 2026.xlsx", "Budget 2025.xlsx"], summary(rows))
         XCTAssertEqual(rows.prefix(2).map(\.item.kind), [.file, .file])
-        XCTAssertEqual(rows[0].item.subtitle, "~/Documents", "the folder, the home folder as ~")
+        XCTAssertEqual(rows[0].item.subtitle, "Documents", "the name of the folder it is in, not its path")
         XCTAssertEqual(rows.last?.item.title, "Search Google for “budget”", "and the web search under everything")
         // Return opens it (MonocleActions owns the kind); the recording host opens nothing.
         let open = try XCTUnwrap(h.actions(for: rows[0].item, query: "budget").first)
@@ -43,9 +43,9 @@ final class CrossModuleTests: XCTestCase {
         // A folder by name, and a file in a subfolder with its folder shown.
         XCTAssertEqual(h.top("garden")?.title, "Garden Shed")
         XCTAssertEqual(h.top("garden")?.kind, .folder)
-        XCTAssertEqual(h.top("garden")?.subtitle, "~/Projects")
+        XCTAssertEqual(h.top("garden")?.subtitle, "Projects")
         XCTAssertEqual(h.top("pancak")?.title, "Pancakes.md")
-        XCTAssertEqual(h.top("pancak")?.subtitle, "~/Documents/Recipes")
+        XCTAssertEqual(h.top("pancak")?.subtitle, "Recipes")
         // An indexed folder itself is found by its name.
         XCTAssertEqual(h.rows("projects").first { $0.item.kind == .folder }?.item.title, "Projects")
     }

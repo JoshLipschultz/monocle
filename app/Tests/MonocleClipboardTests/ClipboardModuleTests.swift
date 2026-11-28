@@ -240,7 +240,7 @@ final class ClipboardModuleTests: XCTestCase {
         f.pasteboard.put([(PasteboardType.plainText, Data("bold words".utf8)), (PasteboardType.rtf, Data("{\\rtf1 \\b bold words}".utf8))])
         f.scheduler.fire()
         let row = try f.row("bold words")
-        XCTAssertTrue(row.subtitle.hasPrefix("Text · "))
+        XCTAssertTrue(row.subtitle.hasPrefix("Just now · "), row.subtitle)
         let id = row.id.key
         XCTAssertEqual(f.provider.storeForTests.history?.pasteboardRepresentations(for: id).map(\.type), [PasteboardType.plainText],
                        "what cannot be given back is not stored")
@@ -273,15 +273,15 @@ final class ClipboardModuleTests: XCTestCase {
         XCTAssertEqual(rows.count, 3)
         XCTAssertTrue(rows.allSatisfy { $0.item.kind == .clipboard && $0.pin == PinLevel.answer })
         let text = try f.row("first line second line")
-        XCTAssertEqual(text.subtitle, "Text · 3 hours ago · Fixture Browser")
+        XCTAssertEqual(text.subtitle, "3 hours ago · Fixture Browser", "the icon says it is text")
         XCTAssertEqual(text.icon, .symbol("doc.plaintext"))
         XCTAssertEqual(text.payload, .none)
         XCTAssertFalse(text.title.contains("\n"))
 
-        XCTAssertEqual(rows[1].item.subtitle, "File · 3 hours ago · Fixture Notes")
+        XCTAssertEqual(rows[1].item.subtitle, "3 hours ago · Fixture Notes", "the file’s icon says it is a file")
         XCTAssertEqual(rows[1].item.icon, .fileIcon(path: "/Fixtures/Folder/report.txt"))
         XCTAssertTrue(rows[1].item.title.contains("report.txt"))
-        XCTAssertEqual(rows[0].item.subtitle, "3 Files · 3 hours ago", "no app known: none named")
+        XCTAssertEqual(rows[0].item.subtitle, "3 files · 3 hours ago", "no app known: none named")
         for row in rows { XCTAssertFalse(row.item.subtitle.hasSuffix("."), "a fragment, no full stop") }
         // The provider finds each of its rows again by id.
         for row in rows { XCTAssertEqual(f.provider.item(for: row.item.id), row.item) }
@@ -468,7 +468,7 @@ final class ClipboardModuleTests: XCTestCase {
             let action = try XCTUnwrap(f.registrar.actions.defaultAction(for: item, query: "clip ", host: f.actionHost))
             XCTAssertEqual(action.id, ClipboardActions.copyID)
             XCTAssertEqual(action.title, "Copy Text")
-            XCTAssertEqual(action.subtitle, "Copies to the clipboard; press ⌘V to paste")
+            XCTAssertEqual(action.subtitle, "Ready to paste with ⌘V")
             XCTAssertEqual(action.icon, .symbol("doc.on.doc"))
             XCTAssertFalse(action.needsConfirmation)
             f.actionHost.effects = []
@@ -517,7 +517,7 @@ final class ClipboardModuleTests: XCTestCase {
         XCTAssertEqual(text.data, Data(many.joined(separator: "\n").utf8))
         let copyPaths = try XCTUnwrap(f.actions(for: several).first)
         XCTAssertEqual(copyPaths.title, "Copy Paths")
-        XCTAssertEqual(copyPaths.subtitle, "Copies the 2 paths as text; press ⌘V to paste")
+        XCTAssertEqual(copyPaths.subtitle, "Copies the 2 paths as text")
         XCTAssertNil(f.actions(for: several).first { $0.id == ClipboardActions.copyPathID }, "it would repeat the default")
         f.actionHost.effects = []
         XCTAssertEqual(copyPaths.perform(ActionContext(item: several, query: "clip ", host: f.actionHost)), .dismiss)
@@ -606,7 +606,7 @@ final class ClipboardModuleTests: XCTestCase {
         XCTAssertEqual(f.providerHost.indexChanges.count, changes + 1)
         XCTAssertEqual(f.titles("clip "), ["keep me", "newer one"], "pinned first")
         let pinned = try f.row("keep me")
-        XCTAssertTrue(pinned.subtitle.hasPrefix("Pinned · Text · "))
+        XCTAssertTrue(pinned.subtitle.hasPrefix("Pinned · ") && !pinned.subtitle.contains("Text"), pinned.subtitle)
         let actions = f.actions(for: pinned)
         XCTAssertEqual(actions.map(\.title), ["Copy Text", "Unpin", "Delete from Clipboard History"])
         XCTAssertFalse(try XCTUnwrap(actions.first { $0.id == ClipboardActions.pinID }).countsAsPick)

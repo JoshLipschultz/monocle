@@ -121,10 +121,11 @@ public final class AppsProvider: Provider {
         apply(AppScanner.scan(folders: folders, allowList: allowList))
     }
 
+    /// An application row is its icon and name only (SPEC 19): no path, no subtitle. Where it
+    /// lives is one Tab away, in Show in Finder's subtitle.
     private func makeItem(_ r: AppRecord) -> Item {
-        let shown = r.path.hasPrefix(home + "/") ? "~" + r.path.dropFirst(home.count) : r.path
-        return Item(id: ItemID(provider: id, key: r.path), kind: .app, title: r.name, subtitle: shown,
-                    icon: .fileIcon(path: r.path), payload: .file(URL(fileURLWithPath: r.path)))
+        Item(id: ItemID(provider: id, key: r.path), kind: .app, title: r.name,
+             icon: .fileIcon(path: r.path), payload: .file(URL(fileURLWithPath: r.path)))
     }
 
     /// Applies a fresh listing as add / remove / rename on the live index, so ids and slots of unchanged apps stay.

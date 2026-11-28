@@ -67,8 +67,16 @@ public enum AppScanner {
 
     /// A bundle the user would not think of as an app: hidden in Finder, or
     /// declared background-only (no UI at all). Menu-bar apps (LSUIElement) stay.
+    ///
+    /// A symbolic link is judged by the bundle it points at, not by the link's
+    /// own flags: /Applications/Safari.app is a link into the Safari cryptex and
+    /// the LINK carries the Finder "hidden" flag while Safari itself does not.
+    /// The listed path stays the item's id either way.
     static func isHiddenHelper(_ path: String) -> Bool {
-        let url = URL(fileURLWithPath: path)
+        let listed = URL(fileURLWithPath: path)
+        if listed.lastPathComponent.hasPrefix(".") { return true }
+        let isLink = (try? listed.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+        let url = isLink ? listed.resolvingSymlinksInPath() : listed
         if url.lastPathComponent.hasPrefix(".") { return true }
         if (try? url.resourceValues(forKeys: [.isHiddenKey]))?.isHidden == true { return true }
         let plist = url.appendingPathComponent("Contents/Info.plist")

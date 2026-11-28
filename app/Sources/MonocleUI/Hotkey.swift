@@ -53,6 +53,9 @@ public final class HotkeyCenter: HotkeyStatusSource {
     public var onPress: ((_ handlerEntry: Double, _ eventAgeMs: Double?) -> Void)?
     public private(set) var pressCount = 0
     public private(set) var registration: Registration?
+    /// Why the chord asked for last is not the active one, or nil.
+    public private(set) var lastFailure: String?
+    private var suspendedChord: HotkeyChord?
 
     private var hotKeyRefs: [EventHotKeyRef] = []
     private var handlerRef: EventHandlerRef?
@@ -64,19 +67,29 @@ public final class HotkeyCenter: HotkeyStatusSource {
 
     // HotkeyStatusSource
     public var activeChord: HotkeyChord? { registration?.active }
-    public var statusLine: String { HotkeyCenter.statusLine(active: activeChord, pressCount: pressCount) }
+    public var statusLine: String {
+        HotkeyCenter.statusLine(active: activeChord, pressCount: pressCount, handlerStatus: handlerStatus,
+                                suspended: suspendedChord != nil)
+    }
 
     /// What the status menu says about delivery.
-    public nonisolated static func statusLine(active: HotkeyChord?, pressCount: Int) -> String {
+    public nonisolated static func statusLine(active: HotkeyChord?, pressCount: Int, handlerStatus: Int32 = 0,
+                                              suspended: Bool = false) -> String {
+        if handlerStatus != 0 { return "Hotkey handler could not be installed (OSStatus \(handlerStatus)): use Show Launcher" }
+        if suspended { return "Hotkey paused while a new one is recorded" }
         guard let active else { return "No hotkey registered: use Show Launcher" }
         if pressCount == 0 { return "\(active) has not arrived yet: another app may hold it" }
         return "\(active) received \(pressCount) time\(pressCount == 1 ? "" : "s")"
     }
 
-    /// Registers `chord`, releasing whatever this object held before. If the chord
-    /// cannot be registered and `fallback` is given, that is tried instead.
+    /// Registers `chord`, releasing whatever this object held before. If it
+    /// cannot be registered, the chord that was active until now is put back
+    /// (a failed change never costs the user a working hotkey); only when there
+    /// was none is `fallback` tried. `lastFailure` then says what happened.
     @discardableResult
     public func register(_ chord: HotkeyChord, fallback: HotkeyChord? = .optionCommandSpace) -> Registration {
+        let previous = registration?.active ?? suspendedChord
+        suspendedChord = nil
         unregister()
         HotkeyCenter.current = self
         if handlerRef == nil {
@@ -87,15 +100,52 @@ public final class HotkeyCenter: HotkeyStatusSource {
         reg.requestedStatus = tryRegister(chord)
         if reg.requestedStatus == noErr {
             reg.active = chord
-        } else if let fallback, fallback != chord {
-            reg.fallback = fallback
-            let st = tryRegister(fallback)
-            reg.fallbackStatus = st
-            if st == noErr { reg.active = fallback }
+        } else {
+            for candidate in HotkeyCenter.fallbackOrder(requested: chord, previous: previous, fallback: fallback) {
+                reg.fallback = candidate
+                let st = tryRegister(candidate)
+                reg.fallbackStatus = st
+                if st == noErr { reg.active = candidate; break }
+            }
         }
         if let active = reg.active { reg.systemConflict = HotkeyCenter.systemSymbolicConflict(active) }
         registration = reg
+        // Putting the same chord back (after a failed change, or after `suspend`) keeps the failure
+        // that led to it on record; any other outcome replaces it.
+        if !(reg.requestedStatus == noErr && chord == previous) { lastFailure = HotkeyCenter.failureLine(reg) }
         return reg
+    }
+
+    /// What is tried, in order, when the requested chord cannot be registered:
+    /// the chord that was working before, then the built-in fallback.
+    nonisolated static func fallbackOrder(requested: HotkeyChord, previous: HotkeyChord?, fallback: HotkeyChord?) -> [HotkeyChord] {
+        var out: [HotkeyChord] = []
+        for c in [previous, fallback] {
+            if let c, c != requested, !out.contains(c) { out.append(c) }
+        }
+        return out
+    }
+
+    nonisolated static func failureLine(_ reg: Registration) -> String? {
+        if reg.handlerStatus != 0 { return "the hotkey handler could not be installed (OSStatus \(reg.handlerStatus))" }
+        guard reg.requestedStatus != 0 else { return nil }
+        if let active = reg.active {
+            return "\(reg.requested) could not be registered (OSStatus \(reg.requestedStatus)); still using \(active)"
+        }
+        return "\(reg.requested) could not be registered (OSStatus \(reg.requestedStatus)); no hotkey is active"
+    }
+
+    /// Releases the live hotkey until `resume()` (a recorder control is listening for a new chord).
+    public func suspend() {
+        guard suspendedChord == nil, let active = registration?.active else { return }
+        unregister()
+        suspendedChord = active
+    }
+
+    /// Puts back the chord `suspend()` released. Does nothing if a new chord was registered meanwhile.
+    public func resume() {
+        guard let chord = suspendedChord else { return }
+        register(chord)
     }
 
     private func tryRegister(_ chord: HotkeyChord) -> OSStatus {

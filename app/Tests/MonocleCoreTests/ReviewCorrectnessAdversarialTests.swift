@@ -4,8 +4,9 @@ import XCTest
 // REVIEW (correctness lens): adversarial tests added by an independent reviewer.
 // Nothing here opens a window, registers a hotkey, or reads a user folder. The only
 // file read is bench/data/synth500k.bin (generated names, not the user's) and its
-// expected checksums. Tests wrapped in XCTExpectFailure document a defect found in
-// review: they turn into real failures (unexpected pass) once the defect is fixed.
+// expected checksums. The defects these tests documented with XCTExpectFailure have
+// been fixed and are now asserted outright, except the two about non-ASCII folding in
+// testNonASCIIMatchingIsByteExact, which are still open and still expected failures.
 
 // MARK: - An oracle that shares no code with the engine or ReferenceScorer
 
@@ -195,26 +196,33 @@ final class ReviewCorrectnessEngineTests: XCTestCase {
         }
     }
 
-    func testStrayWhitespaceKillsEveryMatch() {
+    /// Fixed where the text enters: the router hands providers the text without leading or trailing
+    /// whitespace. The engine itself stays byte-exact (a space inside a query must match a space).
+    @MainActor
+    func testStrayWhitespaceDoesNotKillEveryMatch() {
+        let apps = FakeIndexProvider(id: "apps", kind: .app, config: .apps, names: fixtureApps)
+        let pipeline = QueryPipeline(providers: [apps])
+        XCTAssertEqual(pipeline.setQuery("chess").map(\.item.title), ["Chess"])
+        XCTAssertEqual(pipeline.setQuery("chess ").map(\.item.title), ["Chess"])
+        XCTAssertEqual(pipeline.setQuery(" chess").map(\.item.title), ["Chess"])
+        XCTAssertEqual(apps.queries.last?.raw, " chess", "raw keeps what was typed")
+        XCTAssertEqual(apps.queries.last?.text, "chess")
+        XCTAssertEqual(pipeline.setQuery("system set").first?.item.title, "System Settings", "a space inside still matches a space")
+        XCTAssertTrue(pipeline.setQuery("   ").isEmpty)
         var engine = MatchEngine(config: .apps, names: fixtureApps)
         var hits: [Hit] = []
-        XCTAssertEqual(engine.query("chess", into: &hits), 1)
-        XCTExpectFailure("REVIEW: a trailing space is matched literally, so \"chess \" finds nothing") {
-            XCTAssertEqual(engine.query("chess ", into: &hits), 1)
-        }
-        XCTExpectFailure("REVIEW: a leading space is matched literally, so \" chess\" finds nothing") {
-            XCTAssertEqual(engine.query(" chess", into: &hits), 1)
-        }
+        XCTAssertEqual(engine.query("chess ", into: &hits), 0, "the engine does not trim: its queries are exact bytes")
     }
 
-    /// A query longer than 64 bytes is silently cut, so it matches names that do not contain all of it.
-    func testOverlongQueryMatchesOnItsFirst64BytesOnly() {
+    /// A query longer than 64 bytes matches nothing (it used to be cut and matched on its first 64 bytes).
+    func testOverlongQueryMatchesNothing() {
         let sixtyFour = String(repeating: "a", count: 64)
-        var engine = MatchEngine(config: .files, names: [sixtyFour])
+        var engine = MatchEngine(config: .files, names: [sixtyFour, sixtyFour + "z"])
         var hits: [Hit] = []
-        XCTExpectFailure("REVIEW: a 65-byte query still matches a 64-byte name (the query is clamped, not rejected)") {
-            XCTAssertEqual(engine.query(sixtyFour + "z", into: &hits), 0)
-        }
+        XCTAssertEqual(engine.query(sixtyFour, into: &hits), 2)
+        XCTAssertEqual(engine.query(sixtyFour + "z", into: &hits), 0)
+        XCTAssertTrue(hits.isEmpty)
+        XCTAssertNil(ReferenceScorer.score(name: sixtyFour + "z", query: sixtyFour + "z", config: .files))
     }
 }
 
@@ -283,9 +291,8 @@ final class ReviewCorrectnessPipelineTests: XCTestCase {
         func hasMemory(of itemID: ItemID, query: String) -> Bool { false }
     }
 
-    /// The hook brings a learned item back when the provider's top 50 cut it off, but hands it
-    /// to the ranker with score 0 instead of its text score. A boost is then relative to nothing:
-    /// the item that would be FIRST with its real score plus the boost is cut off again.
+    /// The hook brings a learned item back when the provider's top 50 cut it off, WITH its text
+    /// score (Provider.candidate(for:query:)), so a boost places it where it belongs.
     func testABoostedItemOutsideTheTopFiftyKeepsItsTextScore() {
         let names = (0..<60).map { "C\($0)" } + ["Zed Catalog"]
         let apps = FakeIndexProvider(id: "apps", kind: .app, config: .apps, names: names)
@@ -297,17 +304,12 @@ final class ReviewCorrectnessPipelineTests: XCTestCase {
         XCTAssertEqual(ReferenceScorer.score(name: "Zed Catalog", query: "c", config: .apps), 36)
         ranker.boosted["c"] = [target.id: 5]
         let rows = pipeline.setQuery("c")
-        XCTExpectFailure("REVIEW: learned items fetched through item(for:) enter with score 0, so a boost cannot lift them") {
-            XCTAssertEqual(rows.first?.item, target)
-        }
-        XCTExpectFailure("REVIEW: ... and with 50 better-scored rows present the fetched item is cut off again") {
-            XCTAssertTrue(rows.contains { $0.item == target })
-        }
+        XCTAssertEqual(rows.first?.item, target)
+        XCTAssertEqual(rows.first?.score, 41, "its text score of 36 plus the boost of 5")
+        XCTAssertEqual(rows.count, 50)
     }
 
-    /// `record` does `var list = samples[kind]; list.append(...); samples[kind] = list`: the array is
-    /// shared at the append, so the whole per-kind history (up to 2000 samples, each holding a
-    /// dictionary) is copied on the main thread after every real keystroke.
+    /// `record` used to copy the whole per-kind history (up to 2000 samples) on every call.
     func testRecorderCostAtCapacityIsLinearInTheHistory() {
         let recorder = LatencyRecorder()
         let ms = ["event_to_dispatch": 0.1, "dispatch_to_text_change": 0.2, "engine": 0.1, "rows": 0.3, "display": 1.0,
@@ -323,22 +325,21 @@ final class ReviewCorrectnessPipelineTests: XCTestCase {
         print(String(format: "REVIEW recorder: %.1f us per record with a short history, %.1f us at capacity (no log attached)",
                      early, full))
         XCTAssertEqual(recorder.samples["key"]?.count, LatencyRecorder.capacityPerKind)
-        // Timing-based, so not strict: a quiet release run may come in under the bound without the copy being gone.
-        XCTExpectFailure("REVIEW: record() copies the whole per-kind history on every call (cost grows with history)", strict: false) {
-            XCTAssertLessThan(full, max(early * 4, 5))
-        }
+        // The history is appended to in place and trimmed in blocks: a full history costs about what an empty one
+        // does (it used to be 15-17 us against 0.4-0.7). The bound is loose on purpose: other builds may be running.
+        XCTAssertLessThan(full, max(early * 6, 8))
     }
 
-    /// A chord can be made invalid after construction: the stored properties are public vars.
-    func testAValidatedChordCanBeMutatedIntoABareKey() {
-        var chord = HotkeyChord.optionSpace
-        chord.modifiers = 0
-        chord.keyCode = 4_000_000
-        XCTExpectFailure("REVIEW: HotkeyChord's fields are public vars, so validation can be bypassed after construction") {
-            XCTAssertNotEqual(chord.modifiers, 0)
-        }
-        // The same values are refused by the checked constructor.
+    /// A chord cannot be made invalid after construction: its fields have no public setter
+    /// (`chord.modifiers = 0` no longer compiles), so the checked constructor and decoding are the only ways in.
+    func testAChordCanOnlyBeMadeThroughValidation() throws {
+        let chord = HotkeyChord.optionSpace
+        XCTAssertEqual(chord.modifiers, HotkeyChord.option)
+        XCTAssertEqual(chord.keyCode, HotkeyChord.spaceKeyCode)
         XCTAssertEqual(HotkeyChord.validated(keyCode: 49, modifiers: 0), .failure(.noPrimaryModifier(0)))
+        XCTAssertEqual(HotkeyChord.validated(keyCode: 4_000_000, modifiers: 2048), .failure(.keyCodeOutOfRange(4_000_000)))
+        XCTAssertThrowsError(try JSONDecoder().decode(HotkeyChord.self, from: Data(#"{"keyCode":49,"modifiers":0}"#.utf8)))
+        XCTAssertEqual(try JSONDecoder().decode(HotkeyChord.self, from: JSONEncoder().encode(chord)), chord)
     }
 }
 
@@ -455,8 +456,7 @@ final class ReviewCorrectnessSpeedTests: XCTestCase {
 @MainActor
 final class ReviewCorrectnessSettingsTests: XCTestCase {
     /// In this build "Settings..." reveals settings.json for hand editing. An edit made while the app
-    /// runs is never read, and the next save (picking a theme, or "Settings..." again, which calls
-    /// save() before revealing the file) writes the old in-memory values over it.
+    /// runs is read before the next change is saved (and each time the status menu opens).
     func testAHandEditOfTheSettingsFileSurvivesTheNextSave() throws {
         let storage = StorageRoot(url: makeTempDir("monocle-review"))
         defer { try? FileManager.default.removeItem(at: storage.url) }
@@ -469,8 +469,8 @@ final class ReviewCorrectnessSettingsTests: XCTestCase {
         // Later: "Settings..." again, or a theme picked from the menu.
         store.update { $0.themeName = "Monocle" }
         let after = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: storage.settingsFile)) as? [String: Any])
-        XCTExpectFailure("REVIEW: the hand edit is overwritten by the next save; nothing reloads settings.json while running") {
-            XCTAssertEqual(after["visibleRowCount"] as? Int, 12)
-        }
+        XCTAssertEqual(after["visibleRowCount"] as? Int, 12, "the hand edit was read before the change was saved")
+        XCTAssertEqual(after["themeName"] as? String, "Monocle")
+        XCTAssertEqual(store.settings.visibleRowCount, 12)
     }
 }

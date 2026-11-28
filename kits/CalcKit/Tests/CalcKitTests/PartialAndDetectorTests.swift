@@ -111,8 +111,8 @@ final class KeystrokeTests: XCTestCase {
 
     func testTypingAFunctionWithGroupedDigits() {
         type([
-            ("sqrt", .none), ("sqrt(", .none), ("sqrt(1", .hidden("1")), ("sqrt(1,", .hidden("1")),
-            ("sqrt(1,0", .hidden("1")), ("sqrt(1,00", .hidden("1")), ("sqrt(1,000", .shown("31.6227766")),
+            ("sqrt", .none), ("sqrt(", .none), ("sqrt(1", .shown("1")), ("sqrt(1,", .shown("1")),
+            ("sqrt(1,0", .shown("1")), ("sqrt(1,00", .shown("1")), ("sqrt(1,000", .shown("31.6227766")),
             ("sqrt(1,000,", .shown("31.6227766")), ("sqrt(1,000,0", .none), ("sqrt(1,000,00", .none),
             ("sqrt(1,000,000", .shown("1,000")), ("sqrt(1,000,000)", .shown("1,000")),
         ])
@@ -129,7 +129,7 @@ final class KeystrokeTests: XCTestCase {
     /// produce a row the host would show.
     func testOrdinaryWordsNeverShowAnAnswerWhileTyped() {
         for whole in ["e-mail", "pi-hole", "max 3", "round 2", "floor 2", "abs 2", "min 5", "ceil 7", "7 of 9",
-                      "e+", "e -", "pi -", "safari", "v2", "sqrt 1", "max(3)", "max payne 3"] {
+                      "e+", "e -", "pi -", "safari", "v2", "max(3)", "max payne 3"] {
             var prefix = ""
             for ch in whole {
                 prefix.append(ch)
@@ -147,10 +147,12 @@ final class KeystrokeTests: XCTestCase {
             XCTAssertEqual(en.evaluate(q)?.isTrivial, false, q)
         }
         // A function that hands its typed argument straight back computed nothing.
-        for q in ["max 3", "max(3)", "min(5)", "round 2", "floor(2)", "ceil 7", "abs 2", "abs(5 km)", "sqrt 1", "max(1,"] {
+        for q in ["max 3", "max(3)", "min(5)", "round 2", "floor(2)", "ceil 7", "abs 2", "abs(5 km)", "max(1,"] {
             XCTAssertEqual(en.evaluate(q)?.isTrivial, true, q)
         }
-        for q in ["abs(-2)", "round 2.5", "max(1, 3)", "sqrt 4", "floor 2.5", "max(1+2)", "abs(2+0)", "ln 1"] {
+        // Other functions computed something even when the value is unchanged.
+        for q in ["abs(-2)", "round 2.5", "max(1, 3)", "sqrt 4", "floor 2.5", "max(1+2)", "abs(2+0)", "ln 1",
+                  "sin(0)", "sin 0", "sqrt(1)", "sqrt 1", "sqrt(0)", "tan 0", "atan 0", "asin(0)", "log2 2"] {
             XCTAssertEqual(en.evaluate(q)?.isTrivial, false, q)
         }
     }

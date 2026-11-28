@@ -10,5 +10,5 @@
     "subtitle": { "font": "System Rounded", "size": 12, "color": "#9299A6FF", "selectedColor": "#12151AD9" },
     "shortcut": { "font": "System Medium", "size": 12, "color": "#D6A85AFF", "selectedColor": "#12151AFF" }
   },
-  "list": { "indicatorColor": "#D6A85A80", "indicatorWidth": 3 }
+  "list": { "indicatorColor": "#D6A85A8C", "indicatorWidth": 3 }
 }

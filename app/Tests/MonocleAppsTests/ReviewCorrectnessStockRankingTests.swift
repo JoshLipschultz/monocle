@@ -2,7 +2,7 @@ import XCTest
 import MonocleCore
 @testable import MonocleApps
 
-// REVIEW (correctness lens): ranking of common short queries over the stock apps in
+// REVIEW (correctness lens; the Safari finding is fixed and now asserted): ranking of common short queries over the stock apps in
 // /System/Applications (Apple's own names, the same on every Mac) plus a few
 // well-known third-party names given here as fixtures. No user folder is read and no
 // name from /Applications or ~/Applications is printed.
@@ -62,13 +62,10 @@ final class ReviewCorrectnessStockRankingTests: XCTestCase {
             XCTAssertTrue(names.contains(expected), "\(expected) is missing from the scan")
         }
         // /Applications/Safari.app is a symlink into the Safari cryptex and carries the Finder "hidden" flag
-        // (ls -lO: "restricted,hidden"); its target is not hidden. isHiddenHelper() drops it.
+        // (ls -lO: "restricted,hidden"); its target is not hidden. The scanner judges a link by its target.
         try XCTSkipIf(!FileManager.default.fileExists(atPath: "/Applications/Safari.app"), "no Safari here")
-        XCTExpectFailure("REVIEW: Safari is not indexed: the hidden-flag rule rejects the /Applications/Safari.app symlink") {
-            XCTAssertTrue(names.contains("Safari"), "Safari is missing from the scan")
-        }
-        XCTAssertTrue(AppScanner.isHiddenHelper("/Applications/Safari.app") ==
-                      !names.contains("Safari"), "the hidden-flag rule is what decides it")
+        XCTAssertTrue(names.contains("Safari"), "Safari is missing from the scan")
+        XCTAssertFalse(AppScanner.isHiddenHelper("/Applications/Safari.app"))
         let duplicates = Dictionary(grouping: records, by: \.name).filter { $0.value.count > 1 }.count
         print("REVIEW scan: \(records.count) applications, \(duplicates) display names occur more than once")
     }

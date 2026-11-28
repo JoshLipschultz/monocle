@@ -8,15 +8,22 @@ public struct StatusMenuModel {
     public var currentTheme: String
     /// Extra commands from modules.
     public var moduleCommands: [String]
+    /// One entry per module command: true or false draws or omits a tick, nil means the command has no state.
+    public var moduleCommandStates: [Bool?]
     /// Problems worth showing (bad settings values, theme files).
     public var problems: [String]
+    /// A settings module is registered: "Manage Index…" is offered.
+    public var hasIndexManagement: Bool
 
-    public init(hotkeyLine: String, themeNames: [String], currentTheme: String, moduleCommands: [String] = [], problems: [String] = []) {
+    public init(hotkeyLine: String, themeNames: [String], currentTheme: String, moduleCommands: [String] = [],
+                moduleCommandStates: [Bool?] = [], problems: [String] = [], hasIndexManagement: Bool = false) {
         self.hotkeyLine = hotkeyLine
         self.themeNames = themeNames
         self.currentTheme = currentTheme
         self.moduleCommands = moduleCommands
+        self.moduleCommandStates = moduleCommandStates
         self.problems = problems
+        self.hasIndexManagement = hasIndexManagement
     }
 }
 
@@ -27,6 +34,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
     public var onShowLauncher: () -> Void = {}
     public var onPickTheme: (String) -> Void = { _ in }
     public var onSettings: () -> Void = {}
+    public var onManageIndex: () -> Void = {}
     public var onReindex: () -> Void = {}
     public var onShowTimingSummary: () -> Void = {}
     public var onModuleCommand: (Int) -> Void = { _ in }
@@ -84,12 +92,18 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
         }
         themeParent.submenu = themes
         menu.addItem(themeParent)
-        _ = command("Settings…", #selector(settings))
+        let settingsItem = command("Settings…", #selector(settings))
+        settingsItem.keyEquivalent = ","
+        settingsItem.keyEquivalentModifierMask = [.command]
+        if m.hasIndexManagement { _ = command("Manage Index…", #selector(manageIndex)) }
         _ = command("Reindex", #selector(reindex))
         _ = command("Show Timing Summary", #selector(timing))
         if !m.moduleCommands.isEmpty {
             menu.addItem(.separator())
-            for (i, title) in m.moduleCommands.enumerated() { _ = command(title, #selector(moduleCommand(_:)), tag: i) }
+            for (i, title) in m.moduleCommands.enumerated() {
+                let item = command(title, #selector(moduleCommand(_:)), tag: i)
+                if m.moduleCommandStates.indices.contains(i), let on = m.moduleCommandStates[i] { item.state = on ? .on : .off }
+            }
         }
         menu.addItem(.separator())
         _ = command("Quit Monocle", #selector(quit))
@@ -103,6 +117,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
         if let name = sender.representedObject as? String { onPickTheme(name) }
     }
     @objc private func settings() { onSettings() }
+    @objc private func manageIndex() { onManageIndex() }
     @objc private func reindex() { onReindex() }
     @objc private func timing() { onShowTimingSummary() }
     @objc private func moduleCommand(_ sender: NSMenuItem) { onModuleCommand(sender.tag) }
@@ -215,6 +230,14 @@ public final class SystemActionHost: ActionHost {
     }
 
     public func isApplicationRunning(at url: URL) -> Bool { !running(at: url).isEmpty }
+
+    /// The default application first, then the others Launch Services lists.
+    public func applications(toOpen url: URL) -> [URL] {
+        var out: [URL] = []
+        if let preferred = NSWorkspace.shared.urlForApplication(toOpen: url) { out.append(preferred) }
+        for app in NSWorkspace.shared.urlsForApplications(toOpen: url) where !out.contains(app) { out.append(app) }
+        return out
+    }
 
     public func quitApplication(at url: URL) {
         for app in running(at: url) { app.terminate() }

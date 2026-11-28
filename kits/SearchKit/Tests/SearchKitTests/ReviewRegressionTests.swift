@@ -2,11 +2,11 @@ import Foundation
 import Testing
 import SearchKit
 
-// Adversarial review of SearchKit. Every test in this file FAILS against the
-// kit as delivered: each one states a defect, and the assertion that fails is
-// the defect. Only the public API is used (no @testable). File I/O happens in
-// unique directories under the system temporary directory, removed afterwards.
-// Nothing here opens a URL or touches the network.
+// Regression tests from an adversarial review of SearchKit. Each test states
+// a defect that the first version of the kit had; all of them pass now and
+// must keep passing. Only the public API is used (no @testable). File I/O
+// happens in unique directories under the system temporary directory, removed
+// afterwards. Nothing here opens a URL or touches the network.
 
 /// A unique scratch directory under the system temp directory.
 private final class ReviewTempDir {
@@ -248,11 +248,10 @@ private func engine(_ id: String, _ keyword: String, _ template: String, name: S
 // MARK: - 11. Keystroke path: unbounded input
 
 @Suite struct ReviewKeystrokeTests {
-    /// Nothing bounds the input on the keystroke path. A large paste (1 MB)
-    /// is encoded in full, parsed by `URL(string:)` in full, and copied in
-    /// full into every row title; measured here at tens of milliseconds per
-    /// call in a debug build, against the documented ~1.5 µs. The 4096-byte
-    /// bound below is the reviewer's choice, not the brief's: lowest-ranked.
+    /// Originally nothing bounded the input on the keystroke path: a 1 MB
+    /// paste was encoded, parsed and copied into every row title (tens of
+    /// milliseconds). Input over `SearchTable.maxInputBytes` now gives no
+    /// rows; HardeningTests checks the rows produced right at the cap.
     @Test func hugePastedInputProducesBoundedRows() {
         let table = SearchTable(engines: DefaultEngines.all)
         let big = "w " + String(repeating: "lorem ipsum dolor ", count: 60_000)   // ~1 MB

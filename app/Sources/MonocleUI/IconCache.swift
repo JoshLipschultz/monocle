@@ -27,8 +27,13 @@ public final class IconCache {
     private var failed = Set<Key>()
     private var inFlight = Set<Key>()
     private var insertionOrder: [Key] = []
+    /// Misses of this turn of the main queue, sent to the render queue together.
+    private var queuedMisses: [Key] = []
+    private var missFlushScheduled = false
+    private var updateScheduled = false
     public private(set) var pixelSize: Int
-    /// Called on the main actor after a batch of icons has landed.
+    /// Called on the main actor after icons have landed: once per turn of the
+    /// main queue however many arrived, so one keystroke's icons cost one redraw.
     public var onUpdate: (() -> Void)?
 
     public init(pixelSize: Int = 80, renderer: @escaping Renderer = IconCache.systemRenderer,
@@ -53,13 +58,28 @@ public final class IconCache {
         prewarm(known)
     }
 
-    /// Cached bitmap or nil. Never renders; a miss is queued.
+    /// Cached bitmap or nil. Never renders; a miss is noted at once (it counts
+    /// in `pendingCount`) and all the misses of one pass over the visible rows
+    /// go to the render queue as ONE request on the next turn of the main queue.
     public func image(for icon: ItemIcon) -> CGImage? {
         if case .none = icon { return nil }
         let key = Key(icon: icon, px: pixelSize)
         if let hit = cache[key] { return hit }
-        if !failed.contains(key) { request([key]) }
+        if !failed.contains(key), inFlight.insert(key).inserted {
+            queuedMisses.append(key)
+            if !missFlushScheduled {
+                missFlushScheduled = true
+                DispatchQueue.main.async { MainActor.assumeIsolated { self.flushMisses() } }
+            }
+        }
         return nil
+    }
+
+    private func flushMisses() {
+        missFlushScheduled = false
+        let keys = queuedMisses
+        queuedMisses.removeAll(keepingCapacity: true)
+        render(keys)
     }
 
     /// Render these now, in the background (new index entries, a theme switch).
@@ -74,7 +94,11 @@ public final class IconCache {
     }
 
     private func request(_ keys: [Key]) {
-        let fresh = keys.filter { inFlight.insert($0).inserted }
+        render(keys.filter { inFlight.insert($0).inserted })
+    }
+
+    /// `fresh` are already marked in flight.
+    private func render(_ fresh: [Key]) {
         guard !fresh.isEmpty else { return }
         let renderer = self.renderer
         queue.async {
@@ -107,7 +131,15 @@ public final class IconCache {
             for key in insertionOrder.prefix(insertionOrder.count - IconCache.maxEntries) { cache[key] = nil }
             insertionOrder.removeFirst(insertionOrder.count - IconCache.maxEntries)
         }
-        if changed { onUpdate?() }
+        if changed, !updateScheduled {
+            updateScheduled = true
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.updateScheduled = false
+                    self.onUpdate?()
+                }
+            }
+        }
     }
 
     /// Finder icons and SF Symbols. Symbols come back as an alpha mask (drawn in the row's text colour).

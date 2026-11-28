@@ -6,8 +6,7 @@ import MonocleCore
 // REVIEW (correctness lens): adversarial tests added by an independent reviewer.
 // Same rules as the rest of this target: the controller and its content view are
 // driven directly, nothing is put on screen, no hotkey, no pasteboard, no launch.
-// XCTExpectFailure marks a defect found in review; the test starts failing for real
-// (unexpected pass) once the defect is fixed.
+// The defects these tests documented with XCTExpectFailure are fixed; each is now asserted outright.
 
 @MainActor
 final class ReviewCorrectnessUITests: XCTestCase {
@@ -21,14 +20,11 @@ final class ReviewCorrectnessUITests: XCTestCase {
         for _ in 0..<4 { c.handle(.down) }
         let chosen = c.selectedItem
         XCTAssertEqual(c.state.results.selected, 4)
-        c.indexChanged()   // what AppDelegate does on providerDidChange; the fixture index is in fact unchanged
-        XCTExpectFailure("REVIEW: indexChanged() re-runs the query and resets the selection to row 0") {
-            XCTAssertEqual(c.selectedItem, chosen)
-        }
+        c.indexChanged()   // an index change with no provider named; the fixture index is in fact unchanged
+        XCTAssertEqual(c.selectedItem, chosen)
+        XCTAssertEqual(c.state.results.selected, 4)
         c.handle(.returnKey)
-        XCTExpectFailure("REVIEW: Return after an index change opens the top row, not the row the user chose") {
-            XCTAssertEqual(rig.host.effects.last, .open(chosen!.payload.fileURL!))
-        }
+        XCTAssertEqual(rig.host.effects.last, .open(chosen!.payload.fileURL!))
     }
 
     /// The same, scrolled: the window jumps back to the top as well.
@@ -40,9 +36,10 @@ final class ReviewCorrectnessUITests: XCTestCase {
         XCTAssertGreaterThan(c.state.results.top, 0)
         let top = c.state.results.top
         c.indexChanged()
-        XCTExpectFailure("REVIEW: indexChanged() scrolls the list back to the top") {
-            XCTAssertEqual(c.state.results.top, top)
-        }
+        XCTAssertEqual(c.state.results.top, top)
+        XCTAssertEqual(c.state.results.selected, 14)
+        c.indexChanged("sample")   // as AppDelegate calls it, naming the provider
+        XCTAssertEqual(c.state.results.top, top)
     }
 
     /// Copy Path keeps the panel open "back to the results". The selection the action was run on is lost.
@@ -57,9 +54,8 @@ final class ReviewCorrectnessUITests: XCTestCase {
         c.handle(.commandDigit(3))   // Copy Path: .keepOpen
         XCTAssertEqual(rig.host.effects, [.copy(chosen!.payload.fileURL!.path)])
         XCTAssertEqual(c.mode, .results)
-        XCTExpectFailure("REVIEW: after a keepOpen action the query is re-run and the selection is back on row 0") {
-            XCTAssertEqual(c.selectedItem, chosen)
-        }
+        XCTAssertEqual(c.selectedItem, chosen)
+        XCTAssertEqual(c.state.results.selected, 5)
     }
 
     /// Return on a keepOpen action happens inside a real key-down (keyOrigin is set), and run()
@@ -80,9 +76,7 @@ final class ReviewCorrectnessUITests: XCTestCase {
         c.handle(.returnKey)                      // Copy Path
         c.keyOrigin = nil
         XCTAssertEqual(rig.host.effects, [.copy("/fixture/Safari.app")])
-        XCTExpectFailure("REVIEW: an action's own re-query is logged as a keystroke sample (action time included in 'total')") {
-            XCTAssertEqual(recorder.samples["key"]?.count ?? 0, 0)
-        }
+        XCTAssertEqual(recorder.samples["key"]?.count ?? 0, 0, "an action's own re-query is not a keystroke")
     }
 
     /// With a cold icon cache every visible row asks for its icon separately, and each icon that
@@ -98,9 +92,8 @@ final class ReviewCorrectnessUITests: XCTestCase {
         for _ in 0..<400 where rig.icons.pendingCount > 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertEqual(rig.icons.cachedCount, 9)
         print("REVIEW icons: \(updates) separate redraws for the 9 icons of one keystroke")
-        XCTExpectFailure("REVIEW: icon arrivals are not coalesced: one redraw + CATransaction.flush per icon") {
-            XCTAssertLessThanOrEqual(updates, 2)
-        }
+        for _ in 0..<100 where updates == 0 { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(updates, 1, "the nine icons of one keystroke are one request and one redraw")
     }
 
     /// Late results arriving while the action list is open must not disturb the item the list is for.
@@ -200,8 +193,9 @@ final class ReviewCorrectnessUITests: XCTestCase {
         c.type("s")
         let list = c.content.list
         XCTAssertTrue(list.isIndicatorVisible)
-        XCTExpectFailure("REVIEW (cosmetic): the indicator sits inside the rows' own width, over the selection fill") {
-            XCTAssertGreaterThanOrEqual(list.indicatorFrame.minX, list.bounds.width)
-        }
+        XCTAssertGreaterThanOrEqual(list.indicatorFrame.minX, list.bounds.width, "the thumb is in the window's padding, not on the rows")
+        let padding = CGFloat(Theme.fallback.window.paddingH)
+        XCTAssertLessThanOrEqual(list.indicatorFrame.maxX, list.bounds.width + padding - CGFloat(Theme.fallback.window.borderWidth),
+                                 "and inside the window's border")
     }
 }

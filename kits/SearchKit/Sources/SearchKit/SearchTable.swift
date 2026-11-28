@@ -128,9 +128,18 @@ public struct SearchTable: Sendable {
 
     // MARK: Keystroke path
 
+    /// Longest input (in UTF-8 bytes) that produces rows. Longer text (a
+    /// large paste) gives no rows at all rather than a silently truncated
+    /// search: it would not make a usable URL, and encoding it, parsing it
+    /// and copying it into every title is far outside the keystroke budget.
+    /// Rows are therefore bounded: a title is at most this plus the engine
+    /// name and a few words.
+    public static let maxInputBytes = 2048
+
     /// Rows for the typed text, in this order: keyword match (search or
-    /// hint), direct URL, then the fallback searches. Empty or all-whitespace
-    /// input gives no rows; an unknown keyword gives only URL/fallback rows.
+    /// hint), direct URL, then the fallback searches. Empty, all-whitespace
+    /// or over-long (`maxInputBytes`) input gives no rows; an unknown keyword
+    /// gives only URL/fallback rows.
     ///
     /// Cost per call: one trim and keyword dictionary lookup, one URL
     /// detection pass, and for each row produced one template expansion,
@@ -145,6 +154,7 @@ public struct SearchTable: Sendable {
     /// As `results(for:)`, reusing the caller's buffer (cleared first).
     public func results(for input: String, into out: inout [SearchResult]) {
         out.removeAll(keepingCapacity: true)
+        guard input.utf8.count <= Self.maxInputBytes else { return }
         guard let start = input.firstIndex(where: { !$0.isWhitespace }) else { return }
         let end = input.lastIndex(where: { !$0.isWhitespace })!
         let trimmed = input[start...end]

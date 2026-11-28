@@ -9,21 +9,24 @@ enum Formatter {
     /// Significant digits kept of a decimal that had to round on the way.
     static let roundedDecimalDigits = 30
 
+    /// Significant digits shown for a currency amount too small for its minor units.
+    static let smallAmountDigits = 4
+
     /// True when rounding a currency amount to its minor units would change
-    /// it by more than 1% (0.00625 EUR shown as 0.01, 0.003 EUR as 0.00).
-    /// Such amounts are shown with their significant digits instead.
+    /// it by more than 5% (0.00625 EUR shown as 0.01, 0.003 EUR as 0.00).
+    /// Such amounts are shown with `smallAmountDigits` significant digits.
     private static func needsMoreThanMinorUnits(_ value: Double, scale: Int) -> Bool {
         let m = abs(value)
         guard m > 0, m < 1e15 else { return false }
         let p = Foundation.pow(10, Double(scale))
         let rounded = (m * p).rounded(.toNearestOrAwayFromZero) / p
-        return abs(rounded - m) > m * 0.01
+        return abs(rounded - m) > m * 0.05
     }
 
     static func result(_ n: Num, partial: Bool, trivial: Bool, format: NumberFormat) -> CalcResult {
         var unitText: String?
         var fixedFraction: Int?
-        var minFraction = 0
+        var trimTo: Int?
         switch n.unit {
         case .unit(let i)?: unitText = Units.table[i].symbol
         case .currency(let code)?:
@@ -36,7 +39,8 @@ enum Formatter {
         if let x = dec, !n.exact, !x.isZero {
             // A rounded decimal is good to about 30 significant digits; the
             // rest is rounding residue (1/3*3 is 0.999...9, meaning 1).
-            let magnitude = abs(DecimalMath.toDouble(x))
+            // `n.d` tracks the decimal closely enough to place the digits.
+            let magnitude = n.d != 0 ? abs(n.d) : abs(DecimalMath.toDouble(x))
             if magnitude > 0, magnitude.isFinite {
                 let exp10 = Int(Foundation.floor(log10(magnitude)))
                 dec = DecimalMath.round(x, scale: min(Formatter.roundedDecimalDigits - 1 - exp10, 100))
@@ -44,12 +48,19 @@ enum Formatter {
         }
         var value: Double = dec.map { DecimalMath.toDouble($0) } ?? n.d
         if value == 0 { value = 0 }  // no negative zero
-        if let scale = fixedFraction, needsMoreThanMinorUnits(value, scale: scale) {
-            fixedFraction = nil
-            minFraction = scale
+        if let minor = fixedFraction, needsMoreThanMinorUnits(value, scale: minor) {
+            // Four significant digits, but never fewer places than the minor units.
+            let exp10 = Int(Foundation.floor(log10(abs(value))))
+            let scale = max(minor, smallAmountDigits - 1 - exp10)
+            if scale <= 12 {
+                fixedFraction = scale
+                trimTo = minor
+            } else {
+                fixedFraction = nil  // far below any coin: the generic (scientific) form
+            }
         }
         var digits = plainDigits(value: value, dec: dec, exact: n.exact, fixedFraction: fixedFraction)
-        if minFraction > 0 { digits = pad(digits, fraction: minFraction) }
+        if let minor = trimTo { digits = pad(trimZeros(digits), fraction: minor) }
 
         // Split "-1234.5" or "-1.5e21" into sign, integer part, fraction, exponent.
         var body = Substring(digits)

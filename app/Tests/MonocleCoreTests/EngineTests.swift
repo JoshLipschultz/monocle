@@ -73,8 +73,9 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(hits.map(\.id), [1])
         XCTAssertEqual(engine.query("aa", into: &hits), 2)
         XCTAssertEqual(hits, ReferenceScorer.ranked(names: [long, exact], query: "aa", config: .files))
-        // A query longer than 64 bytes is clamped, not trapped.
-        XCTAssertEqual(engine.query(String(repeating: "a", count: 200), into: &hits), 2)
+        // A query of exactly 64 bytes is the longest that matches; a longer one matches nothing (and does not trap).
+        XCTAssertEqual(engine.query(String(repeating: "a", count: 64), into: &hits), 2)
+        XCTAssertEqual(engine.query(String(repeating: "a", count: 200), into: &hits), 0)
     }
 
     func testEmptyQueryAndEmptyIndex() {

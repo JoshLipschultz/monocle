@@ -20,8 +20,10 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
 
     /// The panel hides itself (and then calls `reset`). Without a handler `reset` is called directly.
     public var onRequestHide: (() -> Void)?
-    /// Asked before an action that needs confirmation runs. The panel controller installs an alert.
-    public var confirm: (Action, Item) -> Bool = { _, _ in true }
+    /// Asked before an action that needs confirmation runs. The panel controller
+    /// installs an alert. While nothing is installed such an action is REFUSED:
+    /// a host that forgets the confirmer must not trash things unasked.
+    public var confirm: ((Action, Item) -> Bool)?
     /// Set by the panel around the dispatch of a REAL key-down: the event's own
     /// timestamp and when it reached the panel. Timing samples are recorded only while it is set.
     public var keyOrigin: (eventTime: Double, dispatch: Double)?
@@ -31,7 +33,21 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// The item whose action list is open, and the result row it is on.
     public private(set) var actionItem: Item?
     private var actionRow = 0
-    private var allActions: [Action] = []
+    /// The action lists that are open, outermost first: the item's own list,
+    /// then any list an action opened (`ActionOutcome.showActions`), or a notice.
+    private struct ActionLevel {
+        var title: String
+        var actions: [Action]
+        /// Where the selection was when a deeper level was opened.
+        var selected = 0
+    }
+    private var levels: [ActionLevel] = []
+    private var allActions: [Action] { levels.last?.actions ?? [] }
+    /// How many action lists are stacked (0 in the results).
+    public var actionDepth: Int { levels.count }
+    /// Providers whose index changed while the action list was showing.
+    private var pendingIndexChanges: [ProviderID] = []
+    static let noticeID = ActionID(rawValue: "monocle.notice")
     /// The action list as filtered by the text typed in action mode.
     public private(set) var shownActions: [Action] = []
     private var actionEngine = MatchEngine(config: .apps)
@@ -91,13 +107,14 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         textChanged(content.field.stringValue)
     }
 
-    /// Sets the field as if typed and runs the query. For tests and for actions that replace the query.
+    /// Sets the field as if typed and runs the query. For tests.
     public func type(_ text: String) {
         content.text = text
         textChanged(text)
     }
 
-    private func textChanged(_ typed: String) {
+    /// `timed: false` for a change that is not a keystroke (an action replacing the query).
+    private func textChanged(_ typed: String, timed: Bool = true) {
         let t0 = CACurrentMediaTime()
         textChangeCount += 1
         // The field is one line: pasted line breaks become spaces.
@@ -134,7 +151,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         Signposts.signposter.endInterval("Keystroke", signpost)
 
         // Only real key presses are recorded: the interval starts at the key-down event's own timestamp.
-        guard let key = keyOrigin, let recorder else { return }
+        guard timed, let key = keyOrigin, let recorder else { return }
         recorder.record(kind: "key", ms: [
             "event_to_dispatch": (key.dispatch - key.eventTime) * 1000,
             "dispatch_to_text_change": (t0 - key.dispatch) * 1000,
@@ -214,11 +231,36 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         if state.mode == .results { redraw() }
     }
 
-    /// A provider's index changed while a query is showing.
-    public func indexChanged() {
-        guard state.mode == .results, !itemQuery.isEmpty else { return }
-        results = pipeline.refresh()
+    /// A provider's index changed (`ProviderHost.indexDidChange`); nil means
+    /// "some provider". The selected row and the rows above it stay where they
+    /// are (the pipeline's rule for late rows), so Return still acts on the row
+    /// the user chose and the list does not jump back to the top.
+    public func indexChanged(_ provider: ProviderID? = nil) {
+        let changed = provider.map { [$0] } ?? pipeline.providers.map(\.id)
+        guard state.mode == .results else {
+            // The action list is showing: the results are brought up to date when it closes.
+            for id in changed where !pendingIndexChanges.contains(id) { pendingIndexChanges.append(id) }
+            return
+        }
+        applyIndexChanges(changed)
+        redraw()
+    }
+
+    private func applyIndexChanges(_ providers: [ProviderID]) {
+        for id in providers {
+            pipeline.selectedIndex = state.results.selected
+            results = pipeline.refresh(changed: id)
+            state.results.setCount(results.count)
+            if pipeline.selectedIndex != state.results.selected { state.results.select(pipeline.selectedIndex) }
+        }
+    }
+
+    /// Runs the item query again without it counting as a keystroke, and puts
+    /// the selection back on `id` if that item is still among the results.
+    private func requery(keeping id: ItemID?) {
+        results = pipeline.setQuery(itemQuery)
         state.results.reset(count: results.count)
+        if let id, let i = results.firstIndex(where: { $0.item.id == id }) { state.results.select(i) }
         redraw()
     }
 
@@ -283,62 +325,122 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
 
     // MARK: Actions
 
+    private func context(for item: Item) -> ActionContext {
+        ActionContext(item: item, query: itemQuery, host: actionHost)
+    }
+
     private func runDefault(row: Int) {
         guard results.indices.contains(row) else { return }
         let item = results[row].item
-        guard let action = actions.defaultAction(for: item, query: itemQuery) else { return }
+        guard let action = actions.defaultAction(for: context(for: item)) else { return }
+        actionRow = row
         run(action, on: item, position: row)
     }
 
     private func openActions(row: Int) {
         guard results.indices.contains(row) else { return }
         let item = results[row].item
-        let list = actions.actions(for: item, query: itemQuery)
+        let list = actions.actions(for: context(for: item))
         guard !list.isEmpty else { return }
         actionItem = item
         actionRow = row
-        allActions = list
-        shownActions = list
-        actionEngine.build(names: list.map(\.title))
-        state.enterActions(count: list.count)
+        levels = []
+        push(ActionLevel(title: "Actions for \(item.title)", actions: list))
+    }
+
+    /// Shows one more action list on top of what is showing.
+    private func push(_ level: ActionLevel) {
+        if !levels.isEmpty { levels[levels.count - 1].selected = state.actions.selected }
+        levels.append(level)
+        showTopLevel(selecting: 0)
+    }
+
+    private func showTopLevel(selecting index: Int) {
+        guard let level = levels.last else { return }
+        shownActions = level.actions
+        actionEngine.build(names: level.actions.map(\.title))
+        state.enterActions(count: level.actions.count)
+        if index > 0 { state.actions.select(index) }
         content.text = ""
-        content.placeholderText = "Actions for \(item.title)"
+        content.placeholderText = level.title
         redraw()
     }
 
     private func runAction(index: Int) {
         guard shownActions.indices.contains(index), let item = actionItem else { return }
-        run(shownActions[index], on: item, position: actionRow)
+        let action = shownActions[index]
+        if action.id == LauncherController.noticeID { closeActions(); return }
+        run(action, on: item, position: actionRow)
     }
 
-    /// Back to the results exactly as they were: same text, same selection, same scroll position.
+    /// One level back (Escape, Shift-Tab): from a list an action opened to the
+    /// list before it, and from the item's own list to the results exactly as
+    /// they were (same text, same selection, same scroll position).
     private func closeActions() {
+        guard state.mode == .actions else { return }
+        if levels.count > 1 {
+            levels.removeLast()
+            showTopLevel(selecting: levels[levels.count - 1].selected)
+        } else {
+            leaveActions()
+            redraw()
+        }
+    }
+
+    /// Back to the results without drawing. Index changes that arrived meanwhile are applied.
+    private func leaveActions() {
         guard state.mode == .actions else { return }
         state.leaveActions()
         actionItem = nil
-        allActions = []
+        levels = []
         shownActions = []
         content.text = itemQuery
         content.placeholderText = LauncherController.searchPlaceholder
-        redraw()
+        if !pendingIndexChanges.isEmpty {
+            let changed = pendingIndexChanges
+            pendingIndexChanges = []
+            applyIndexChanges(changed)
+        }
     }
 
     private func run(_ action: Action, on item: Item, position: Int) {
-        if action.needsConfirmation && !confirm(action, item) { return }
-        // The pick is reported with the ITEM query, also when the action came from the Tab list.
-        if action.countsAsPick {
-            pipeline.recordPick(item: item, position: position, actionID: action.id, queryText: itemQuery, date: clock.now())
+        if action.needsConfirmation {
+            guard let confirm else {
+                Log.line("action \(action.id.rawValue) needs confirmation and no confirmer is installed: not run")
+                return
+            }
+            guard confirm(action, item) else { return }
         }
-        switch action.perform(ActionContext(item: item, query: itemQuery, host: actionHost)) {
+        let outcome = action.perform(context(for: item))
+        switch outcome {
+        case .showActions, .failed:
+            break  // nothing was done to the item yet
+        case .dismiss, .keepOpen, .setQuery:
+            // The pick is reported with the ITEM query, also when the action came from the Tab list.
+            if action.countsAsPick {
+                pipeline.recordPick(item: item, position: position, actionID: action.id, queryText: itemQuery, date: clock.now())
+            }
+        }
+        switch outcome {
         case .dismiss:
             requestHide()
         case .keepOpen:
-            closeActions()
-            // What was learned or forgotten may change the order.
-            if state.mode == .results, !itemQuery.isEmpty { type(itemQuery) }
+            leaveActions()
+            // What was learned or forgotten may change the order; the selection stays on the item.
+            requery(keeping: item.id)
         case .setQuery(let text):
-            closeActions()
-            type(text)
+            leaveActions()
+            content.text = text
+            textChanged(text, timed: false)
+        case .showActions(let title, let list):
+            guard !list.isEmpty else { return }
+            if state.mode == .results { actionItem = item; actionRow = position; levels = [] }
+            push(ActionLevel(title: title, actions: list))
+        case .failed(let message):
+            if state.mode == .results { actionItem = item; actionRow = position; levels = [] }
+            let notice = Action(id: LauncherController.noticeID, title: message, subtitle: "Return or Escape goes back",
+                                icon: .symbol("exclamationmark.triangle"), countsAsPick: false) { _ in .keepOpen }
+            push(ActionLevel(title: action.title, actions: [notice]))
         }
     }
 
@@ -352,7 +454,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     public func reset() {
         state.resetAll()
         actionItem = nil
-        allActions = []
+        levels = []
+        pendingIndexChanges = []
         shownActions = []
         itemQuery = ""
         content.text = ""

@@ -51,6 +51,8 @@ try store.setFallbackIDs(["google", "duckduckgo"])
 try store.restoreDefault(id: "wikipedia")
 try store.restoreDefaults()          // keeps user-added engines; removingCustom: true drops them
 store.validate(draft)                // [SearchValidationIssue] for live form feedback
+store.loadIssue                      // why the stored file was not (fully) used, if so
+store.isEditingBlocked               // true when saving would destroy an unread file
 
 // OpenSearch import (the app obtains the bytes; SearchKit does not fetch):
 let description = try OpenSearchParser.parse(data)
@@ -83,28 +85,62 @@ let engine = description.engine(keyword: description.suggestedKeyword)
   is `+` in the query string and `%20` in the path or fragment; everything else
   is `%XX` of its UTF-8 bytes, so `+` -> `%2B`, `&` -> `%26`, `#` -> `%23`, and
   `/` -> `%2F` in a path placeholder. Non-ASCII input is NFC-normalised first.
+- **Literal template text is made URL-safe when the template is compiled:**
+  `[ ] | ^ " < > \ `` ` ``, non-ASCII characters and a `%` that does not start an
+  escape are percent-encoded, and a non-ASCII host becomes punycode. So
+  `?filter[q]={searchTerms}` works, and the query is encoded exactly once
+  (Foundation would otherwise re-encode the whole component, turning `%2B`
+  into `%252B`). `SearchTemplate.raw` keeps the text as the user typed it.
+- **Input longer than `SearchTable.maxInputBytes` (2048 UTF-8 bytes) gives no
+  rows.** A huge paste is not searched in truncated form; row titles are
+  therefore bounded by the cap plus the engine name.
 - **Templates** must be `http://` or `https://`, have a host, and contain
   `{searchTerms}` outside the host. Other schemes (`claude://`, `file:`,
   `javascript:` …) are rejected, as is any other `{placeholder}`.
-- **URL detection** accepts `http(s)://…`, `localhost[:port]`, IPv4, `[IPv6]`,
-  and dotted hosts ending in a listed TLD or any two-letter label. Bare names
-  whose ending is usually a file extension (`readme.md`, `main.rs`, `a.zip`)
-  are not URLs unless they also have `www.`, a port, a path or three labels.
+- **URL detection** accepts `http(s)://…` (host and port still have to be
+  well formed: `https://example.com:99999` and `http://256.1.1.1` are not
+  offered), `localhost[:port]`, IPv4, `[IPv6]`, and dotted hosts ending in a
+  listed TLD or any two-letter label. A `://` only counts as a scheme at the
+  start, so `example.com/login?next=https://x.com` is a bare address. Bare
+  names whose ending is usually a file or bundle extension (`readme.md`,
+  `main.rs`, `a.zip`, `archive.tar.gz`, `Safari.app`, `key.pub`) are not URLs
+  unless they also have a scheme, `www.`, a port or a path. The cost of that
+  choice: `cash.app` typed bare is not offered as a URL (`cash.app/` is).
   Bare hosts get `https://`; localhost, IPs and `.local/.lan/.internal/.home/.test`
   get `http://`. Single-label hosts other than `localhost` (`nas:8080`) are not
   detected. The TLD list is a hand-written common subset, and any two-letter
   ending is accepted without checking it is a real country code.
+- **Edits to a shipped default are per field.** An override is stored with
+  the shipped values it was made against (`base`). When a later build ships a
+  different default, fields the user left alone follow the new default and
+  fields they changed keep their value (change only the keyword of AliExpress
+  and a corrected URL template still arrives). An override with no `base`, or
+  whose default no longer ships, is used whole.
 - **Keyword collisions after a default-table update:** the user's engines
-  (added or edited) claim their keywords first; a shipped default that loses is
-  still listed but appears in `table.inactiveEngineIDs`.
+  (added, or a default whose keyword they changed) claim their keywords first;
+  a shipped default that loses is still listed but appears in
+  `table.inactiveEngineIDs`. A shadowed engine does not count as a duplicate
+  when validating the engine that shadows it, so the user can keep editing
+  their own engine; the shadowed one needs a new keyword to become active.
 - **Storage file** (`search-engines.json`): `{version, defaultsVersion, overrides,
-  removedDefaultIDs, custom, fallbackIDs}`. Malformed rows are skipped
-  individually. A file that is not valid, or is from a newer format version, is
-  not used: the table starts from defaults, `store.loadIssue` says why, and the
-  bytes are copied to `search-engines.unreadable.json` before any later save
-  overwrites the original.
+  removedDefaultIDs, custom, fallbackIDs}`; each override is the engine's
+  fields plus `base`. What happens when it cannot be read cleanly
+  (`store.loadIssue`):
+  - *Some rows malformed* (`.skippedRows(n)`): the good rows are used; the
+    original bytes are copied to `search-engines.unreadable.json` first, so a
+    hand-edit typo is not erased by the next save.
+  - *Not valid, or a newer format version* (`.corrupt`, `.unsupportedVersion`):
+    the table starts from defaults and the bytes are copied aside the same way.
+  - *Could not be read at all* (`.unreadable`), or the copy aside failed: the
+    table starts from defaults for searching, but every edit throws
+    `SearchStoreError.storageNotLoaded` so the file is never overwritten
+    unseen. Build a new store once the file is readable, or call
+    `overwriteUnreadableStorage()` on the user's say-so.
+  Only one preserved copy is kept; a later one replaces it.
 - **OpenSearch:** takes the first GET `text/html` results `<Url>` (and the first
-  JSON suggestions `<Url>`), folds `<Param>` children into the query, resolves
+  JSON suggestions `<Url>`; media-type parameters such as `; charset=UTF-8` are
+  ignored), folds `<Param>` children into the query (form-encoded, placed
+  before any `#fragment`), keeps an `<Image>` whole (inline `data:` icons), resolves
   `{inputEncoding}`/`{outputEncoding}` to UTF-8, `{startPage}`/`{startIndex}` to 1,
   `{count}` to 20, `{language}` to `*`, and optional parameters to empty.
   POST-only engines, unknown required parameters, documents over 1 MB, and any
@@ -122,7 +158,7 @@ benchmark:
 | `SearchTemplate.expand` | ~0.11 µs | ~2.3 µs |
 | `URLDetector.detect` | ~0.33 µs | ~0.9 µs |
 
-`results(for:)` does one keyword dictionary lookup, one URL-detection pass, and
+`results(for:)` does one O(1) length check, one keyword dictionary lookup, one URL-detection pass, and
 per row produced: one template expansion (a single allocation), one
 `URL(string:)`, and the title and subtitle strings. Most of the time is
 `URL(string:)` and string building; it is not allocation-free. Input that
@@ -158,28 +194,42 @@ and DuckDuckGo (`/ac/?type=list`). They are unofficial endpoints, medium
 confidence, and nothing in SearchKit calls them. The default fallback list is
 Google only.
 
-## Verified by tests (`swift test`, 55 tests)
+## Verified by tests (`swift test`, 95 tests, debug and release)
 
 - Encoding: spaces, `+ & # = % ? /`, quotes and braces, control characters,
   unicode (NFC, CJK, emoji), empty and 10,000-character queries, round trip
   through `URLComponents`, multiple placeholders in path, query and fragment.
+  Templates with literal `[ ]`, `|`, non-ASCII, stray `%`, a second `#`, an
+  IPv6 or international host: exact expected output, no double encoding, and
+  every scalar U+0000–U+024F as a query yields a URL Foundation accepts
+  unchanged.
 - Template rejection: empty, missing/unknown placeholder, unbalanced braces,
   non-http schemes, placeholder in host or userinfo, missing host, whitespace.
-- URL detection: 31 accepted and about 70 rejected forms (file-like names,
-  numbers, e-mail, other schemes, bad ports, bad IPv4/IPv6), unicode
-  whitespace, over-long input, an IDN host, and 5,000 random garbage strings.
+- URL detection: about 45 accepted and 100 rejected forms (file-like and
+  bundle names, multi-dot file names, numbers, e-mail, other schemes, bad
+  ports and hosts with and without a scheme, nested URLs in a path or query,
+  bad IPv4/IPv6), unicode whitespace, over-long input, an IDN host, and 5,000
+  random garbage strings.
 - Parsing: keyword search, case and whitespace handling, hint, unknown keyword,
-  empty input, URL rows, fallback configuration, collisions, invalid engines.
+  empty input, URL rows, fallback configuration, collisions, invalid engines,
+  the input cap (at, over, multi-byte, buffer cleared).
 - All 15 defaults present with the stated keywords, valid, and unique.
 - Validation: duplicate, reserved, whitespace, length, URL-like keywords,
   empty fields, bad templates.
-- OpenSearch: a typical document, prefixed namespaces, `<Param>` children,
-  UTF-16, parameter resolution, 13 error cases, malformed XML, entity/DTD
-  refusal (UTF-8 and UTF-16), oversized text.
+- OpenSearch: a typical document, prefixed namespaces, `<Param>` children
+  (encoding, joining, fragments, placeholders), media-type parameters, UTF-16,
+  parameter resolution, 13 error cases, malformed XML, DTD/entity refusal in
+  UTF-8 and UTF-16 (BOM, LE, BE), oversized text, a 80 KB inline image.
 - Store: persistence in a temporary directory, only changes stored, edits
-  surviving a changed default table, restore one/all, validation on edit,
-  failed save leaving state unchanged, corrupt/newer/partly malformed files,
-  corrupt bytes preserved, concurrent edits and reads.
+  surviving a changed default table field by field (edited, untouched and
+  cleared fields; a vanished default; an override without a base), restore
+  one/all, validation on edit, editing an engine that shadows a default,
+  re-adding an id with a stale removal, failed save leaving state unchanged,
+  corrupt/newer/partly malformed files with the bytes preserved, edits refused
+  after a failed load or a failed preserve, concurrent edits and reads.
+
+`ReviewRegressionTests.swift` holds the cases from an adversarial review of the
+first version (public API only); `HardeningTests.swift` covers the fixes.
 
 ## NOT verified
 
@@ -192,6 +242,10 @@ Google only.
 - Localised sites (non-US Amazon/eBay, non-English Wikipedia): the user edits
   the template.
 - Titles and subtitles are English strings built here, with no localisation.
+- The URL-detection heuristic against real typing habits: the TLD and
+  "looks like a file" lists are hand-written, and the `.app` trade-off above
+  is a judgement call.
+- International hosts rely on Foundation's IDNA conversion (one case tested).
 - `FileSearchStorage` against the app's real support directory (exercised only
   in temporary directories), and behaviour when two processes write the file.
 - The timings above under real typing, alongside the rest of the pipeline.

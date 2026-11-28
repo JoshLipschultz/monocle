@@ -1,4 +1,5 @@
 import Foundation
+@_exported import MonocleTestSupport
 @testable import MonocleCore
 
 /// A provider over a fixed list of names, using the real engine. Ids are "provider:name".
@@ -32,6 +33,13 @@ final class FakeIndexProvider: Provider {
     func item(for id: ItemID) -> Item? {
         guard id.provider == self.id, names.contains(id.key) else { return nil }
         return makeItem(id.key)
+    }
+
+    /// As an engine-backed provider does it: one slot scored, so an item beyond the top 50 comes back too.
+    func candidate(for id: ItemID, query: Query) -> Candidate? {
+        guard id.provider == self.id, let slot = names.firstIndex(of: id.key),
+              let score = engine.score(query.text, slot: slot) else { return nil }
+        return Candidate(item: makeItem(id.key), score: score)
     }
 }
 
@@ -84,11 +92,6 @@ final class LearningDouble: Ranker {
     }
 
     func hasMemory(of itemID: ItemID, query: String) -> Bool { picks[query]?[itemID] != nil }
-}
-
-struct FixedClock: MonocleClock {
-    var date: Date
-    func now() -> Date { date }
 }
 
 let fixtureApps = ["Safari", "Slack", "WhatsApp", "Messages", "System Settings", "Sequence Diagram", "Mail",

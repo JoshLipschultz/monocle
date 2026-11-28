@@ -2,9 +2,12 @@ import Foundation
 
 /// A global hotkey as Carbon wants it: a virtual key code and a modifier mask.
 /// Pure values; registering it is MonocleUI's job.
+///
+/// The two fields cannot be set from outside: `validated` and decoding are the
+/// only ways to get a chord, so a chord that exists is always a valid one.
 public struct HotkeyChord: Codable, Equatable, Sendable, CustomStringConvertible {
-    public var keyCode: UInt32
-    public var modifiers: UInt32
+    public private(set) var keyCode: UInt32
+    public private(set) var modifiers: UInt32
 
     // Carbon modifier masks (cmdKey, shiftKey, optionKey, controlKey).
     public static let command: UInt32 = 256
@@ -98,6 +101,10 @@ public struct ExclusionRules: Codable, Equatable, Sendable {
 /// User settings, stored as JSON at `<storage>/settings.json`. Decoding is
 /// tolerant: a missing or malformed key takes its default and is reported in
 /// `problems`, so an old or hand-edited file never stops the app.
+///
+/// Modules keep their own settings in `modules`, one JSON value per module
+/// name (the "modules" object of the file). Top-level keys this build does not
+/// know are kept and written back unchanged.
 public struct Settings: Codable, Equatable, Sendable {
     public static let visibleRowRange = 3...20
     public static let defaultIndexedFolders = ["~/Desktop", "~/Documents", "~/Downloads"]
@@ -109,15 +116,52 @@ public struct Settings: Codable, Equatable, Sendable {
     public var exclusions = ExclusionRules()
     /// Rows the panel shows at once; the list scrolls through up to 50 results.
     public var visibleRowCount = 9 { didSet { visibleRowCount = Settings.clampRows(visibleRowCount) } }
+    /// Module settings by module name ("Clipboard", "WebSearch", ...). Use
+    /// `moduleSettings(_:as:)` and `setModuleSettings(_:_:)` for typed access.
+    /// Changes go through `SettingsStore.update` like any other setting and
+    /// reach observers the same way.
+    public var modules: [String: JSONValue] = [:]
 
     /// Why saved values were ignored, if any were. Not stored.
     public var problems: [String] = []
+    /// Top-level keys of the file that this build does not know. Written back as they were.
+    public private(set) var unknownKeys: [String: JSONValue] = [:]
 
     public init() {}
 
     static func clampRows(_ n: Int) -> Int { min(max(n, visibleRowRange.lowerBound), visibleRowRange.upperBound) }
 
-    private enum CodingKeys: String, CodingKey { case hotkey, themeName, indexedFolders, exclusions, visibleRowCount }
+    /// A module's settings decoded as its own type, or nil when it has none (or they do not fit).
+    public func moduleSettings<T: Decodable>(_ module: String, as type: T.Type) -> T? {
+        modules[module]?.decoded(as: type)
+    }
+
+    /// Stores a module's settings. Call inside `SettingsStore.update { ... }`.
+    public mutating func setModuleSettings<T: Encodable>(_ module: String, _ value: T) {
+        if let v = JSONValue(encoding: value) { modules[module] = v }
+    }
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case hotkey, themeName, indexedFolders, exclusions, visibleRowCount, modules
+    }
+    private struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: AnyKey.self)
+        // Unknown keys first, so a known key always wins a clash.
+        for (k, v) in unknownKeys { try c.encode(v, forKey: AnyKey(stringValue: k)) }
+        try c.encode(hotkey, forKey: AnyKey(stringValue: CodingKeys.hotkey.rawValue))
+        try c.encode(themeName, forKey: AnyKey(stringValue: CodingKeys.themeName.rawValue))
+        try c.encode(indexedFolders, forKey: AnyKey(stringValue: CodingKeys.indexedFolders.rawValue))
+        try c.encode(exclusions, forKey: AnyKey(stringValue: CodingKeys.exclusions.rawValue))
+        try c.encode(visibleRowCount, forKey: AnyKey(stringValue: CodingKeys.visibleRowCount.rawValue))
+        if !modules.isEmpty { try c.encode(modules, forKey: AnyKey(stringValue: CodingKeys.modules.rawValue)) }
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -141,12 +185,20 @@ public struct Settings: Codable, Equatable, Sendable {
             if clamped != v { problems.append("visibleRowCount: \(v) is outside \(Settings.visibleRowRange); using \(clamped)") }
             visibleRowCount = clamped
         }
+        if let v = read(.modules, [String: JSONValue].self, into: &problems) { modules = v }
         self.problems = problems
+        let known = Set(CodingKeys.allCases.map(\.rawValue))
+        let all = try decoder.container(keyedBy: AnyKey.self)
+        for key in all.allKeys where !known.contains(key.stringValue) {
+            if let v = try? all.decode(JSONValue.self, forKey: key) { unknownKeys[key.stringValue] = v }
+        }
     }
 
+    /// Equality of what the settings SAY (problems are not part of it).
     public static func == (a: Settings, b: Settings) -> Bool {
         a.hotkey == b.hotkey && a.themeName == b.themeName && a.indexedFolders == b.indexedFolders
-            && a.exclusions == b.exclusions && a.visibleRowCount == b.visibleRowCount
+            && a.exclusions == b.exclusions && a.visibleRowCount == b.visibleRowCount && a.modules == b.modules
+            && a.unknownKeys == b.unknownKeys
     }
 
     /// `indexedFolders` with "~" expanded against `home`.
@@ -156,6 +208,13 @@ public struct Settings: Codable, Equatable, Sendable {
 }
 
 /// Loads, saves and announces settings. One per app, on the main actor.
+///
+/// The file can be edited by hand while the app runs: before every change the
+/// store looks at the file again, and if it differs from what the store last
+/// read or wrote, the file's values are taken first (observers are told), so a
+/// hand edit is never overwritten by the next save. A file that is not valid
+/// JSON is never overwritten either: the change stays in memory, `update`
+/// returns false and `settings.problems` says why.
 @MainActor
 public final class SettingsStore {
     @MainActor
@@ -166,42 +225,80 @@ public final class SettingsStore {
         public func cancel() { store?.observers.removeAll { $0.id == id } }
     }
 
+    static let unparseableProblem = "settings.json is not valid JSON; using what is in memory and not saving until it is fixed"
+
     public let storage: StorageRoot
     public private(set) var settings: Settings
     /// Set when the last save failed.
     public private(set) var lastSaveError: String?
     fileprivate var observers: [(id: Int, handler: @MainActor (_ old: Settings, _ new: Settings) -> Void)] = []
     private var nextObserver = 0
+    /// The bytes of settings.json as this store last read or wrote them (nil: no file).
+    private var syncedData: Data?
+    /// The file on disk is not valid JSON: it is left alone until it is.
+    public private(set) var fileIsUnparseable = false
 
     /// Reads `<storage>/settings.json`; a missing or unreadable file gives defaults.
     public init(storage: StorageRoot) {
         self.storage = storage
-        self.settings = SettingsStore.read(storage.settingsFile)
-    }
-
-    static func read(_ file: URL) -> Settings {
-        guard let data = try? Data(contentsOf: file) else { return Settings() }
-        do { return try JSONDecoder().decode(Settings.self, from: data) } catch {
-            var s = Settings()
-            s.problems = ["settings.json is not valid JSON for settings; using defaults"]
-            return s
+        self.settings = Settings()
+        let data = try? Data(contentsOf: storage.settingsFile)
+        syncedData = data
+        if let data {
+            if let parsed = SettingsStore.parse(data) {
+                settings = parsed
+            } else {
+                fileIsUnparseable = true
+                settings.problems = [SettingsStore.unparseableProblem]
+            }
         }
     }
 
-    public func reload() {
+    /// nil when the data is not a JSON object at all. Bad VALUES never fail: they take defaults and are listed in `problems`.
+    static func parse(_ data: Data) -> Settings? { try? JSONDecoder().decode(Settings.self, from: data) }
+
+    /// Reads the file again if it is not what this store last read or wrote
+    /// (a hand edit, another tool). Returns true when the settings changed.
+    /// A file that does not parse changes nothing but is remembered as such.
+    @discardableResult
+    public func reloadIfChangedOnDisk() -> Bool {
+        let data = try? Data(contentsOf: storage.settingsFile)
+        guard data != syncedData else { return false }
+        syncedData = data
+        guard let data else {
+            // The file was deleted: keep what is in memory; the next save writes it again.
+            fileIsUnparseable = false
+            return false
+        }
+        guard let parsed = SettingsStore.parse(data) else {
+            fileIsUnparseable = true
+            if !settings.problems.contains(SettingsStore.unparseableProblem) { settings.problems.append(SettingsStore.unparseableProblem) }
+            Log.line("settings: \(SettingsStore.unparseableProblem)")
+            return false
+        }
+        fileIsUnparseable = false
         let old = settings
-        settings = SettingsStore.read(storage.settingsFile)
-        if old != settings { notify(old) }
+        settings = parsed
+        if old != settings { notify(old); return true }
+        return false
     }
 
-    /// Changes settings, saves them and tells observers. Returns false if the save failed
-    /// (the in-memory settings still change).
+    /// Reads the file again whatever the store thinks it holds.
+    public func reload() {
+        syncedData = Data([0])  // never equal to a real settings file
+        reloadIfChangedOnDisk()
+    }
+
+    /// Changes settings, saves them and tells observers. Values edited in the
+    /// file since the last read are taken first. Returns false if the save
+    /// failed or was withheld (the in-memory settings still change).
     @discardableResult
     public func update(_ change: (inout Settings) -> Void) -> Bool {
+        reloadIfChangedOnDisk()
         let old = settings
         var new = settings
         change(&new)
-        new.problems = []
+        new.problems = fileIsUnparseable ? [SettingsStore.unparseableProblem] : []
         settings = new
         let saved = save()
         if old != new { notify(old) }
@@ -210,10 +307,16 @@ public final class SettingsStore {
 
     @discardableResult
     public func save() -> Bool {
+        guard !fileIsUnparseable else {
+            lastSaveError = SettingsStore.unparseableProblem
+            return false
+        }
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try storage.write(try encoder.encode(settings), to: storage.settingsFile)
+            let data = try encoder.encode(settings)
+            try storage.write(data, to: storage.settingsFile)
+            syncedData = data
             lastSaveError = nil
             return true
         } catch {

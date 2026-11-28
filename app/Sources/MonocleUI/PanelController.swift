@@ -30,6 +30,8 @@ final class LauncherPanel: NSPanel {
 public final class PanelController: NSObject, NSWindowDelegate {
     public let launcher: LauncherController
     public var recorder: LatencyRecorder?
+    /// Command-comma in the panel: the panel hides, then this runs (the app opens Settings).
+    public var onShowSettings: (() -> Void)?
     private let panel: LauncherPanel
     private var appliedScale: CGFloat = 0
     private var theme: Theme
@@ -65,7 +67,7 @@ public final class PanelController: NSObject, NSWindowDelegate {
         panel.keyDownDidDispatch = { [weak self] in self?.launcher.keyOrigin = nil }
 
         launcher.onRequestHide = { [weak self] in self?.hide() }
-        launcher.confirm = { action, item in PanelController.confirm(action, item) }
+        launcher.confirm = { [weak self] action, item in self?.confirm(action, item) ?? false }
         launcher.content.onPreferredHeightChange = { [weak self] h in self?.resize(height: h) }
         panel.contentView = launcher.content
         apply(theme: theme)
@@ -158,6 +160,11 @@ public final class PanelController: NSObject, NSWindowDelegate {
     /// An accessory app has no Edit menu, so the usual editing chords are routed
     /// here, together with Command-1 ... Command-9 for the visible rows.
     private func handleKeyEquivalent(_ event: NSEvent) -> Bool {
+        if PanelController.isSettingsChord(modifiers: event.modifierFlags, characters: event.charactersIgnoringModifiers) {
+            hide()
+            onShowSettings?()
+            return true
+        }
         if let digit = LauncherController.commandDigit(modifiers: event.modifierFlags,
                                                        characters: event.charactersIgnoringModifiers) {
             launcher.handle(.commandDigit(digit))
@@ -186,13 +193,34 @@ public final class PanelController: NSObject, NSWindowDelegate {
         return nil
     }
 
-    private static func confirm(_ action: Action, _ item: Item) -> Bool {
+    /// Command-comma, the standard Settings chord (SPEC 14), whatever Caps Lock is doing.
+    static func isSettingsChord(modifiers: NSEvent.ModifierFlags, characters: String?) -> Bool {
+        modifiers.intersection([.command, .option, .control, .shift]) == .command && characters == ","
+    }
+
+    /// What the confirmation alert asks: the action's own question, or its title with a question mark.
+    static func confirmationText(_ action: Action, _ item: Item) -> (message: String, informative: String) {
+        (action.confirmationMessage ?? "\(action.title)?", item.title)
+    }
+
+    /// Asks before a destructive action. An alert needs an active application,
+    /// so Monocle activates for it and hands activation straight back to the
+    /// application the user was in: Monocle has no window to be active for, and
+    /// staying active would leave the keyboard going nowhere. After Cancel the
+    /// panel is still showing and takes the keyboard again. Not exercised by
+    /// any test (no alert is ever shown in one).
+    private func confirm(_ action: Action, _ item: Item) -> Bool {
+        let text = PanelController.confirmationText(action, item)
         let alert = NSAlert()
-        alert.messageText = "\(action.title)?"
-        alert.informativeText = item.title
+        alert.messageText = text.message
+        alert.informativeText = text.informative
         alert.addButton(withTitle: action.title)
         alert.addButton(withTitle: "Cancel")
+        let previous = NSWorkspace.shared.frontmostApplication
         NSApp.activate()
-        return alert.runModal() == .alertFirstButtonReturn
+        let confirmed = alert.runModal() == .alertFirstButtonReturn
+        if let previous, previous.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous.activate() }
+        if !confirmed, panel.isVisible { panel.makeKey() }
+        return confirmed
     }
 }

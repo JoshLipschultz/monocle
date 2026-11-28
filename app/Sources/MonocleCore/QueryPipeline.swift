@@ -38,6 +38,8 @@ public enum MergePolicy {
 /// `setQuery` is the keystroke path: synchronous providers, learned items and
 /// the ranker, sorted and cut to `limit`, all before it returns. Streams from
 /// asynchronous providers start afterwards and arrive through `onAsyncUpdate`.
+/// `refresh(changed:)` is the path for a provider whose index changed while a
+/// query is showing: it follows the same no-reorder rule as late results.
 @MainActor
 public final class QueryPipeline {
     public static let defaultLimit = MatchEngine.topK
@@ -45,26 +47,47 @@ public final class QueryPipeline {
     public let limit: Int
     public private(set) var providers: [any Provider]
     public var ranker: any Ranker
-    /// Rank of a kind on equal scores; lower is earlier. Kinds not listed get `defaultKindRank`.
-    public var kindRank: [ItemKind: Int] = [.app: 0, .calculation: 1, .text: 2, .action: 3, .clipboard: 5,
-                                            .webSearch: 6, .folder: 20, .file: 21]
-    public var defaultKindRank = 10
+    /// Rank of a kind on equal scores; lower is earlier. Kinds not listed get
+    /// `defaultKindRank`. Modules set theirs through `ModuleRegistrar.setKindRank`.
+    public var kindRank: [ItemKind: Int] = QueryPipeline.standardKindRank
+    public var defaultKindRank = QueryPipeline.standardDefaultKindRank
 
+    public static let standardKindRank: [ItemKind: Int] = [.app: 0, .calculation: 1, .text: 2, .action: 3, .clipboard: 5,
+                                                           .webSearch: 6, .folder: 20, .file: 21]
+    public static let standardDefaultKindRank = 10
+
+    /// The query as the ranker sees it: `raw` as typed; `keyword` set when an exclusive keyword is active.
     public private(set) var query = Query(raw: "")
     public private(set) var results: [Candidate] = []
-    /// The selected row. Rows at or above it are not disturbed by late results. Reset to 0 by `setQuery`.
+    /// The selected row. Rows at or above it are not disturbed by late results
+    /// or by `refresh(changed:)`. Reset to 0 by `setQuery`.
     public var selectedIndex = 0
     /// Called on the main actor each time a streamed batch changed `results`.
     public var onAsyncUpdate: (([Candidate]) -> Void)?
     /// Seconds the last `setQuery` spent in providers (the "engine" share) and in total.
     public private(set) var lastProviderSeconds = 0.0
     public private(set) var lastTotalSeconds = 0.0
+    /// Exclusive keywords claimed by two providers, as found at the last `reloadKeywords`.
+    public private(set) var keywordConflicts: [String] = []
 
     private var router = QueryRouter()
     private var byID: [ProviderID: any Provider] = [:]
     private var generation = 0
     private var tasks: [Task<Void, Never>] = []
     private var scratch: [Candidate] = []
+    private var routes: [QueryRouter.Route] = []
+    /// Ids that arrived through a stream for the current query.
+    private var streamed = Set<ItemID>()
+
+    private struct SortKey {
+        var pin: Int32
+        var score: Int32
+        var rank: Int32
+        var tieBreak: Int32
+        var titleLength: Int32
+        var index: Int32
+    }
+    private var keys: [SortKey] = []
 
     public init(providers: [any Provider], ranker: any Ranker = PassthroughRanker(), limit: Int = QueryPipeline.defaultLimit) {
         self.providers = providers
@@ -73,13 +96,19 @@ public final class QueryPipeline {
         for p in providers { byID[p.id] = p }
         reloadKeywords()
         scratch.reserveCapacity(4 * self.limit)
+        keys.reserveCapacity(4 * self.limit)
     }
 
     /// Reads every provider's `keywords` again. The app calls this when a provider
-    /// reports a change, so an edited keyword table takes effect without a relaunch.
+    /// reports `keywordsDidChange`, so an edited keyword table takes effect
+    /// without a relaunch. Two providers claiming the same exclusive keyword are
+    /// logged once; the one registered first keeps it.
     public func reloadKeywords() {
         router = QueryRouter()
         for p in providers { router.register(provider: p.id, keywords: p.keywords) }
+        for line in router.conflicts where !keywordConflicts.contains(line) { Log.line("keywords: \(line)") }
+        keywordConflicts = router.conflicts
+        routes = router.resolve(query.raw).routes
     }
 
     /// Strict ranking order.
@@ -95,6 +124,36 @@ public final class QueryPipeline {
         return a.item.id.provider.rawValue < b.item.id.provider.rawValue
     }
 
+    /// `rows` in ranking order, cut to `limit`. Same order as `precedes`, with
+    /// each row's kind looked up once instead of on every comparison.
+    private func ranked(_ rows: [Candidate]) -> [Candidate] {
+        keys.removeAll(keepingCapacity: true)
+        var lastKind: ItemKind?
+        var lastRank: Int32 = 0
+        for (i, c) in rows.enumerated() {
+            if c.item.kind != lastKind {
+                lastKind = c.item.kind
+                lastRank = Int32(clamping: kindRank[c.item.kind] ?? defaultKindRank)
+            }
+            keys.append(SortKey(pin: c.pin, score: c.score, rank: lastRank, tieBreak: c.tieBreak,
+                                titleLength: Int32(clamping: c.item.title.utf8.count), index: Int32(i)))
+        }
+        keys.sort { a, b in
+            if a.pin != b.pin { return a.pin > b.pin }
+            if a.score != b.score { return a.score > b.score }
+            if a.rank != b.rank { return a.rank < b.rank }
+            if a.tieBreak != b.tieBreak { return a.tieBreak > b.tieBreak }
+            if a.titleLength != b.titleLength { return a.titleLength < b.titleLength }
+            let x = rows[Int(a.index)].item.id, y = rows[Int(b.index)].item.id
+            if x.key != y.key { return x.key < y.key }
+            return x.provider.rawValue < y.provider.rawValue
+        }
+        var out: [Candidate] = []
+        out.reserveCapacity(min(limit, keys.count))
+        for k in keys.prefix(limit) { out.append(rows[Int(k.index)]) }
+        return out
+    }
+
     /// The keystroke path. Returns the same-frame rows; `results` holds them too.
     @discardableResult
     public func setQuery(_ raw: String) -> [Candidate] {
@@ -103,28 +162,36 @@ public final class QueryPipeline {
         for t in tasks { t.cancel() }
         tasks.removeAll(keepingCapacity: true)
         selectedIndex = 0
-        query = Query(raw: raw)
+        streamed.removeAll(keepingCapacity: true)
+        let resolution = router.resolve(raw)
+        routes = resolution.routes
+        // The ranker's view: the exclusive keyword, when one is active, and the text without it.
+        query = resolution.exclusive?.query ?? Query(raw: raw, text: QueryRouter.trimmed(raw))
         scratch.removeAll(keepingCapacity: true)
 
-        let routes = router.routes(for: raw)
+        var answered = 0
         for route in routes {
+            let before = scratch.count
             byID[route.provider]?.query(route.query, into: &scratch)
+            if scratch.count > before { answered += 1 }
         }
         let t1 = DispatchTime.now().uptimeNanoseconds
 
-        // Learned picks the providers did not return (cut off by top-K, or not a text match at all).
+        // Learned picks the providers did not return (cut off by their top 50). Each is fetched from
+        // its provider with its real text score, and only if that provider is routed for this text.
         let learned = ranker.learnedItemIDs(for: query)
         if !learned.isEmpty {
             var seen = Set(scratch.map(\.item.id))
             for id in learned where seen.insert(id).inserted {
-                if let item = byID[id.provider]?.item(for: id) { scratch.append(Candidate(item: item, score: 0)) }
+                guard let route = routes.first(where: { $0.provider == id.provider }),
+                      let row = byID[id.provider]?.candidate(for: id, query: route.query) else { continue }
+                scratch.append(row)
             }
         }
-        dedupe(&scratch)
+        // One provider cannot collide with another's ids; its own duplicates are its own bug.
+        if answered > 1 { dedupe(&scratch) }
         ranker.rerank(query: query, candidates: &scratch)
-        scratch.sort(by: precedes)
-        if scratch.count > limit { scratch.removeSubrange(limit...) }
-        results = scratch
+        results = ranked(scratch)
 
         let gen = generation
         for route in routes {
@@ -142,9 +209,78 @@ public final class QueryPipeline {
         return results
     }
 
-    /// Runs the current text again (a provider's index changed). Rows may reorder.
+    /// Runs the current text again from scratch. Rows may reorder and the
+    /// selection goes back to row 0: for a change of the ranker's memory, not
+    /// for an index change (use `refresh(changed:)`).
     @discardableResult
     public func refresh() -> [Candidate] { setQuery(query.raw) }
+
+    /// A provider's index changed while its rows may be on screen. Only that
+    /// provider is asked again, and its answer is folded in under the rule late
+    /// results follow: the selected row and the rows above it keep their places
+    /// (a row whose item is gone is removed; one that changed is updated), and
+    /// everything below is put in ranking order. `selectedIndex` is moved so
+    /// that it stays on the same item; if that item is gone it stays on the
+    /// same position. Streams keep running.
+    @discardableResult
+    public func refresh(changed provider: ProviderID) -> [Candidate] {
+        guard let p = byID[provider] else { return results }
+        let route = routes.first { $0.provider == provider }
+        var fresh: [Candidate] = []
+        if let route {
+            p.query(route.query, into: &fresh)
+            dedupe(&fresh)
+            let learned = ranker.learnedItemIDs(for: query).filter { $0.provider == provider }
+            if !learned.isEmpty {
+                var seen = Set(fresh.map(\.item.id))
+                for id in learned where seen.insert(id).inserted {
+                    if let row = p.candidate(for: id, query: route.query) { fresh.append(row) }
+                }
+            }
+            ranker.rerank(query: query, candidates: &fresh)
+        }
+        var freshByID: [ItemID: Candidate] = [:]
+        freshByID.reserveCapacity(fresh.count)
+        for c in fresh { freshByID[c.item.id] = c }
+
+        let old = results
+        let frozenCount = old.isEmpty ? 0 : min(max(0, selectedIndex), old.count - 1) + 1
+        var out: [Candidate] = []
+        out.reserveCapacity(limit)
+        var kept = Set<ItemID>()
+        var newSelected = 0
+        for (i, row) in old[..<frozenCount].enumerated() {
+            var keep: Candidate? = row
+            // A streamed row is not something the synchronous path can confirm or deny: it stays.
+            if row.item.id.provider == provider, !streamed.contains(row.item.id) {
+                if let f = freshByID[row.item.id] {
+                    keep = f
+                } else if let route, let c = p.candidate(for: row.item.id, query: route.query) {
+                    var one = [c]
+                    ranker.rerank(query: query, candidates: &one)
+                    keep = one[0]
+                } else {
+                    keep = nil  // gone, or it no longer matches
+                }
+            }
+            if let keep {
+                out.append(keep)
+                kept.insert(keep.item.id)
+            }
+            if i == frozenCount - 1 { newSelected = keep == nil ? out.count : out.count - 1 }
+        }
+        var below: [Candidate] = []
+        for row in old[frozenCount...] where !kept.contains(row.item.id) {
+            if row.item.id.provider != provider || streamed.contains(row.item.id) { below.append(row) }
+        }
+        var belowIDs = Set(below.map(\.item.id))
+        for row in fresh where !kept.contains(row.item.id) && belowIDs.insert(row.item.id).inserted { below.append(row) }
+        let room = max(0, limit - out.count)
+        if room > 0 { out.append(contentsOf: ranked(below).prefix(room)) }
+        results = out
+        selectedIndex = out.isEmpty ? 0 : min(newSelected, out.count - 1)
+        return results
+    }
 
     /// Stops streams for the current query.
     public func cancelStreams() {
@@ -170,6 +306,7 @@ public final class QueryPipeline {
         let merged = MergePolicy.merge(existing: results, incoming: fresh, frozenCount: frozen, limit: limit,
                                        precedes: precedes)
         guard merged != results else { return }
+        for c in fresh { streamed.insert(c.item.id) }
         results = merged
         onAsyncUpdate?(results)
     }

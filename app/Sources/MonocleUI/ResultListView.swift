@@ -237,8 +237,11 @@ public final class ResultListView: NSView {
         let width = CGFloat(style.theme.list.indicatorWidth)
         let length = max(16, (track * indicator.length).rounded())
         let offset = ((track - length) * (indicator.length >= 1 ? 0 : indicator.start / (1 - indicator.length))).rounded()
-        indicatorLayer.frame = CGRect(x: bounds.width - width - 2, y: bounds.height - 4 - offset - length,
-                                      width: width, height: length)
+        // In the window's padding to the right of the rows when it fits there, so the thumb never
+        // sits on the selected row's fill; otherwise just inside the right edge.
+        let gutter = CGFloat(style.theme.window.paddingH) - CGFloat(style.theme.window.borderWidth)
+        let x = gutter >= width + 3 ? bounds.width + ((gutter - width) / 2).rounded(.down) : bounds.width - width - 2
+        indicatorLayer.frame = CGRect(x: x, y: bounds.height - 4 - offset - length, width: width, height: length)
         indicatorLayer.isHidden = false
     }
 

@@ -1,109 +1,77 @@
+import Darwin
 import Foundation
+import Synchronization
 import Testing
-import LearningKit
+@testable import LearningKit
 
-/// Measured, not asserted tightly: prints the per-call cost of the keystroke
-/// path so the README figures can be checked. Run in release too:
-/// `swift test -c release --filter Benchmark`.
-@Suite(.serialized) struct BenchmarkTests {
-    /// A store shaped like a year of real use: thousands of learned queries
-    /// and usage entries, path-like ids of 40-80 bytes, and a query that has
-    /// an override plus prefix and extension neighbours.
-    private func populatedHarness() -> Harness {
-        let h = Harness()
-        let letters = Array("abcdefghijklmnopqrstuvwxyz")
-        var rng = SplitMix(seed: 42)
-        for i in 0..<1_800 {
-            let length = 1 + Int(rng.next() % 6)
-            let q = String((0..<length).map { _ in letters[Int(rng.next() % 26)] })
-            h.store.recordPick(query: q, item: pathID(Int(rng.next() % 4_000)))
-            if i % 97 == 0 { h.clock.advance(days: 1) }
-        }
-        for i in 0..<3_000 { h.store.recordPick(query: "", item: pathID(i)) }
-        // The query under test: override for "ch", neighbours "c", "chr", "chro".
-        h.store.recordPick(query: "ch", item: pathID(7))
-        h.store.recordPick(query: "ch", item: pathID(7))
-        h.store.recordPick(query: "ch", item: pathID(11))
-        h.store.recordPick(query: "c", item: pathID(13))
-        h.store.recordPick(query: "chr", item: pathID(17))
-        h.store.recordPick(query: "chro", item: pathID(19))
-        return h
-    }
+// MARK: Allocation counter (test-only)
+//
+// libmalloc calls the process-global `malloc_logger` hook on every allocation
+// when it is set (this is what stack logging uses). The hook below counts
+// allocation events made by one chosen thread, so tests running in parallel on
+// other threads do not disturb the count.
 
-    private func pathID(_ i: Int) -> String {
-        "/Users/someone/Documents/Projects/folder-\(i % 37)/file-number-\(i).txt"
-    }
+private typealias MallocLoggerFn = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void
 
-    private func candidates() -> [Candidate] {
-        (0..<50).map { i in
-            Candidate(id: pathID(i), textScore: Double(1_000 - i * 7), kind: i % 5 == 0 ? .app : .file)
-        }
-    }
+private let countedThread = Atomic<UInt32>(0)
+private let allocationEvents = Atomic<Int>(0)
 
-    private func measure(_ label: String, iterations: Int, _ body: () -> Void) -> Double {
-        for _ in 0..<200 { body() }  // warm up
-        let clock = ContinuousClock()
-        let elapsed = clock.measure { for _ in 0..<iterations { body() } }
-        let micros = Double(elapsed.components.attoseconds) / 1e12 + Double(elapsed.components.seconds) * 1e6
-        let per = micros / Double(iterations)
-        print("LearningKit benchmark \(label): \(String(format: "%.2f", per)) µs per call over \(iterations) calls")
-        return per
-    }
-
-    @Test func adjustTop50() {
-        let h = populatedHarness()
-        let input = candidates()
-        let ids = Array(Set(h.store.learnedPicks().map(\.query))).count
-        print("LearningKit benchmark store: \(ids) learned queries, \(h.store.usageEntries().count) usage items")
-
-        var work = input
-        let perCall = measure("adjust K=50 query \"ch\" (override + neighbours)", iterations: 20_000) {
-            work = input
-            h.store.adjust(query: "ch", candidates: &work)
-        }
-        #expect(work[0].id == pathID(7) && work[0].isOverride)
-
-        // The harness's own cost: a fresh copy of the input each call (the
-        // swap forces the copy-on-write that `adjust` would otherwise pay).
-        let copyOnly = measure("baseline: fresh copy of the K=50 input", iterations: 20_000) {
-            work = input
-            work.swapAt(0, 1)
-        }
-        _ = measure("adjust K=50 query \"c\" (many extensions)", iterations: 20_000) {
-            work = input
-            h.store.adjust(query: "c", candidates: &work)
-        }
-        _ = measure("adjust K=50 query \"Chrome Canary\" (mixed case, no learning)", iterations: 20_000) {
-            work = input
-            h.store.adjust(query: "Chrome Canary", candidates: &work)
-        }
-        _ = measure("adjust K=50 non-ASCII query \"café\"", iterations: 5_000) {
-            work = input
-            h.store.adjust(query: "café", candidates: &work)
-        }
-        // A loose sanity bound only (debug builds are much slower than release).
-        #expect(perCall - copyOnly < 2_000)
-    }
-
-    @Test func recordPickAndFlushCost() throws {
-        let h = populatedHarness()
-        var i = 0
-        _ = measure("recordPick", iterations: 5_000) {
-            h.store.recordPick(query: "bench", item: pathID(i % 100))
-            i += 1
-        }
-        _ = measure("flush (encode + write to memory) of the populated store", iterations: 20) {
-            h.store.recordPick(query: "bench", item: pathID(1))
-            try? h.store.flush()
-        }
-        let bytes = (h.storage as! InMemoryLearningStorage).data?.count ?? 0
-        print("LearningKit benchmark file size: \(bytes) bytes")
-        #expect(bytes > 0)
+private let allocationHook: MallocLoggerFn = { type, _, _, _, _, _ in
+    // MALLOC_LOG_TYPE_ALLOCATE = 2 (also set for realloc's new block).
+    guard type & 2 != 0 else { return }
+    if pthread_mach_thread_np(pthread_self()) == countedThread.load(ordering: .relaxed) {
+        allocationEvents.add(1, ordering: .relaxed)
     }
 }
 
-/// Deterministic generator so the benchmark store is the same every run.
-struct SplitMix {
+/// Runs `body` and returns how many heap allocations this thread made in it,
+/// or nil if the hook is unavailable.
+private func countAllocations(_ body: () -> Void) -> Int? {
+    guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "malloc_logger") else { return nil }
+    let slot = sym.assumingMemoryBound(to: Optional<MallocLoggerFn>.self)
+    guard slot.pointee == nil else { return nil }  // someone else is logging
+    countedThread.store(pthread_mach_thread_np(pthread_self()), ordering: .relaxed)
+    allocationEvents.store(0, ordering: .relaxed)
+    slot.pointee = allocationHook
+    body()
+    slot.pointee = nil
+    countedThread.store(0, ordering: .relaxed)
+    return allocationEvents.load(ordering: .relaxed)
+}
+
+// Only one test at a time may own the global hook.
+private let hookLock = Mutex(())
+
+// MARK: Fixture
+
+/// A store near its caps: ~2,000 queries, ~5,000 path-length item ids, and a
+/// query ("ch") with an exact entry + override, prefix ("c") and extensions
+/// ("chr", "chro", "che").
+private func benchmarkFixture() -> (LearningStore, [Candidate]) {
+    let env = Env()
+    let s = env.store
+    func path(_ i: Int) -> String { "/Users/someone/Documents/Projects/client-work-2026/folder-\(i)/document-\(i).txt" }
+    var rng = SeededRNG(seed: 42)
+    let letters = Array("abcdefghijklmnopqrstuvwxyz")
+    for i in 0..<12_000 {
+        let len = Int.random(in: 1...4, using: &rng)
+        let q = String((0..<len).map { _ in letters.randomElement(using: &rng)! })
+        s.recordPick(query: q, itemID: path(Int.random(in: 0..<5_000, using: &rng)))
+        if i % 3 == 0 { env.clock.advance(seconds: 3_600) }
+    }
+    // The candidates for "ch": 50 ids, half of them known to the store.
+    var cands: [Candidate] = []
+    for i in 0..<50 {
+        let id = i % 2 == 0 ? path(i * 97 % 5_000) : "/Users/someone/Desktop/unknown-file-number-\(i).pdf"
+        cands.append(Candidate(id: id, textScore: Double((i * 37) % 101), kind: i % 3 == 0 ? .app : .file))
+    }
+    for q in ["c", "chr", "chro", "che"] { s.recordPick(query: q, itemID: cands[10].id) }
+    s.recordPick(query: "ch", itemID: cands[40].id)
+    s.recordPick(query: "ch", itemID: cands[40].id)
+    return (s, cands)
+}
+
+struct SeededRNG: RandomNumberGenerator {
     var state: UInt64
     init(seed: UInt64) { state = seed }
     mutating func next() -> UInt64 {
@@ -112,5 +80,107 @@ struct SplitMix {
         z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
         z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
         return z ^ (z >> 31)
+    }
+}
+
+@Suite struct Benchmark {
+
+    @Test func adjustMicroBenchmarkK50() {
+        let (s, template) = benchmarkFixture()
+        #expect(s.learnedPicks().count > 1_000)
+        var c = template
+        s.adjust(query: "ch", candidates: &c)
+        #expect(c[0].id == template[40].id && c[0].isOverride)
+        #expect(c.contains { $0.id == template[10].id && $0.learnedBoost > 0 })
+
+        // "ch": exact + override + prefix + extensions; "c": widest fan-out;
+        // "zzzzq": no learned entry at all.
+        for query in ["ch", "c", "zzzzq"] {
+            let iterations = 20_000
+            var samples = [UInt64](repeating: 0, count: iterations)
+            for k in 0..<iterations {
+                // Reset to the engine's (unsorted) order outside the timed region.
+                for i in 0..<template.count { c[i] = template[i] }
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                s.adjust(query: query, candidates: &c)
+                samples[k] = DispatchTime.now().uptimeNanoseconds - t0
+            }
+            samples.sort()
+            let median = Double(samples[iterations / 2]) / 1_000
+            let p99 = Double(samples[iterations * 99 / 100]) / 1_000
+            let worst = Double(samples[iterations - 1]) / 1_000
+            print(String(format: "[LearningKit] adjust K=50 near caps, query %@: median %.2f us, p99 %.2f us, max %.2f us",
+                         "\"\(query)\"", median, p99, worst))
+            // Measured, not asserted tightly (debug builds and loaded machines vary).
+            #expect(median < 5_000)
+        }
+    }
+
+    @Test func learnedItemsMicroBenchmark() {
+        let (s, _) = benchmarkFixture()
+        for query in ["ch", "c"] {
+            let n = 5_000
+            var total = 0
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            for _ in 0..<n { total &+= s.learnedItems(for: query).boostedIDs.count }
+            let per = Double(DispatchTime.now().uptimeNanoseconds - t0) / Double(n) / 1_000
+            print(String(format: "[LearningKit] learnedItems(for: \"%@\"): %.2f us per call (%d ids)", query, per, total / n))
+            #expect(total > 0)
+        }
+    }
+
+    @Test func recordPickMicroBenchmark() {
+        let (s, template) = benchmarkFixture()
+        let n = 2_000
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        for i in 0..<n { s.recordPick(query: "ch", itemID: template[i % 50].id) }
+        let per = Double(DispatchTime.now().uptimeNanoseconds - t0) / Double(n) / 1_000
+        print(String(format: "[LearningKit] recordPick near caps: %.2f us per pick", per))
+    }
+
+    @Test func adjustDoesNotAllocateWhenWarm() {
+        hookLock.withLock { _ in
+            let (s, template) = benchmarkFixture()
+            var c = template
+            s.adjust(query: "ch", candidates: &c)  // warm scratch buffers
+            s.adjust(query: "chess", candidates: &c)
+            // Control: the counter sees allocations.
+            let control = countAllocations {
+                for _ in 0..<100 { _ = [Int](repeating: 1, count: 64 + Int.random(in: 0...1)) }
+            }
+            guard let control, control >= 100 else {
+                print("[LearningKit] malloc_logger hook unavailable (control = \(String(describing: control))); allocation claim not measured")
+                return
+            }
+            var queries = ["ch", "c", "chr", "zzzz", "", "CH ", "chess game"]
+            let count = countAllocations {
+                for round in 0..<1_000 {
+                    for i in 0..<template.count { c[i] = template[i] }
+                    s.adjust(query: queries[round % queries.count], candidates: &c)
+                }
+            }
+            queries.removeAll()
+            print("[LearningKit] heap allocations in 1,000 warm adjust calls (ASCII queries): \(count ?? -1); control \(control)")
+            #if DEBUG
+            // Unoptimised builds box closure captures and call generic code
+            // unspecialised, so they allocate; the claim is about release builds
+            // (`swift test -c release -Xswiftc -enable-testing`).
+            #else
+            #expect(count == 0)
+            #endif
+        }
+    }
+
+    @Test func nonASCIIQueryCost() {
+        let (s, template) = benchmarkFixture()
+        var c = template
+        let n = 5_000
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        for _ in 0..<n {
+            for i in 0..<template.count { c[i] = template[i] }
+            s.adjust(query: "café", candidates: &c)
+        }
+        let per = Double(DispatchTime.now().uptimeNanoseconds - t0) / Double(n) / 1_000
+        print(String(format: "[LearningKit] adjust K=50 non-ASCII query: %.2f us per call (incl. reset)", per))
     }
 }

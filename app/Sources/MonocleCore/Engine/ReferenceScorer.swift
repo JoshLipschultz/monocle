@@ -13,11 +13,13 @@ public enum ReferenceScorer {
         name.indices.map { config.bonus(index: $0, previous: $0 > 0 ? name[$0 - 1] : 0, current: name[$0]) }
     }
 
-    /// Best-alignment score, or nil when `query` (already lowercase) is not a
-    /// subsequence of the lowered name. Names are clamped to 255 bytes like the engine.
+    /// Best-alignment score, or nil when `query` is not a subsequence of the
+    /// lowered name. Names are clamped to 255 bytes like the engine, and like the
+    /// engine a query over 64 bytes matches nothing.
     public static func score(name: String, query: String, config: ScoringConfig) -> Int32? {
         let raw = Array(name.utf8.prefix(MatchEngine.maxNameBytes))
-        let q = lowered(Array(query.utf8.prefix(MatchEngine.maxQueryBytes)))
+        guard query.utf8.count <= MatchEngine.maxQueryBytes else { return nil }
+        let q = lowered(Array(query.utf8))
         let low = lowered(raw)
         let bon = bonuses(raw, config: config)
         let n = low.count
@@ -48,16 +50,19 @@ public enum ReferenceScorer {
         return best > neg ? best : nil
     }
 
-    /// Every match, ordered like the engine: score descending, clamped name length
-    /// ascending, id ascending. `names[i] == nil` is a removed slot.
-    public static func ranked(names: [String?], query: String, config: ScoringConfig) -> [Hit] {
-        var out: [(Hit, Int)] = []
+    /// Every match, ordered like the engine: score descending, priority
+    /// descending, clamped name length ascending, id ascending. `names[i] == nil`
+    /// is a removed slot; `priorities` is empty (all 0) or one value per slot.
+    public static func ranked(names: [String?], priorities: [UInt16] = [], query: String, config: ScoringConfig) -> [Hit] {
+        var out: [(Hit, Int, UInt16)] = []
         for (id, name) in names.enumerated() {
             guard let name, let s = score(name: name, query: query, config: config) else { continue }
-            out.append((Hit(id: id, score: s), min(name.utf8.count, MatchEngine.maxNameBytes)))
+            out.append((Hit(id: id, score: s), min(name.utf8.count, MatchEngine.maxNameBytes),
+                        priorities.isEmpty ? 0 : priorities[id]))
         }
         out.sort { a, b in
             if a.0.score != b.0.score { return a.0.score > b.0.score }
+            if a.2 != b.2 { return a.2 > b.2 }
             if a.1 != b.1 { return a.1 < b.1 }
             return a.0.id < b.0.id
         }

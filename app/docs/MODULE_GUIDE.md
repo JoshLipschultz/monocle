@@ -3,7 +3,10 @@
 Each feature module starts as a stub: one file with an entry point that
 registers nothing, and one test. This is how to turn it into the real thing
 without touching anyone else's code. Read `ARCHITECTURE.md` first (sections 2
-to 7 are the interfaces you write against; section 10 is the rules).
+to 8 are the interfaces you write against; section 10 is the rules; section 12
+lists what v1 deliberately leaves out). The doc comment at the top of your
+`Sources/<YourTarget>/<Name>Module.swift` says what your module is expected to
+register and which of those rules bite for it.
 
 ## What you may touch
 
@@ -11,37 +14,54 @@ to 7 are the interfaces you write against; section 10 is the rules).
 - `Tests/<YourTarget>Tests/`
 
 Nothing else. In particular not `Package.swift` (your target and its test
-target are already declared, with `MonocleCore` as a dependency, and
-`MonocleUI` too for `MonocleSettingsUI`), not `Sources/Monocle/` (the
-composition root already lists your module and calls it), not `MonocleCore`,
-`MonocleUI`, `Themes/`, or another module's folder. If you need something from
-Core that is not there, ask its owner; do not copy it or work around it.
+target are already declared; see the table below for what each can import),
+not `Sources/Monocle/` (the composition root already lists your module and
+calls it), not `MonocleCore`, `MonocleUI`, `MonocleTestSupport`, `Themes/`, or
+another module's folder. If you need something from Core that is not there,
+ask its owner; do not copy it or work around it.
+
+| Your code | Can import |
+|---|---|
+| `Sources/<YourTarget>/` | `MonocleCore` (and `MonocleUI` for `MonocleSettingsUI` only) |
+| `Tests/<YourTarget>Tests/` | your target, `MonocleCore`, `MonocleTestSupport` (and `MonocleUI` for `MonocleSettingsUITests` only) |
 
 A target cannot use resources (no `resources:` in the manifest). Ship data as
 Swift, or read it from `registrar.storage` at run time.
 
 ## Steps
 
-1. Open `Sources/<YourTarget>/<Name>Module.swift`. Its doc comment says what
-   the module is expected to register. Keep the enum's name, `moduleName`, and
-   the signature of `register(in:)`: the composition root refers to them.
-2. Write your types in new files next to it. Typical shapes:
+1. Open `Sources/<YourTarget>/<Name>Module.swift`. Keep the enum's name,
+   `moduleName`, and the signature of `register(in:)`: the composition root
+   refers to them.
+2. Write your types in new files next to it. Typical shapes (each has a
+   compiled example in ARCHITECTURE and in
+   `Tests/MonocleCoreTests/ArchitectureSnippetsTests.swift`):
    - a result source: a `@MainActor final class` conforming to `Provider`
-     (ARCHITECTURE section 2), registered with `registrar.add(provider:)`;
+     (section 2), registered with `registrar.add(provider:)`. Answer from the
+     synchronous `query(_:into:)`; implement `candidate(for:query:)` if you
+     cut your results with a `MatchEngine`;
    - actions: a class conforming to `ActionProvider` (section 5), registered
-     with `registrar.add(actions:for:priority:)`, or
-     `registrar.actions.registerForAllKinds(...)`;
+     with `registrar.add(actions:for:)` at the default priority, or
+     `registrar.actions.registerForAllKinds(...)`. Mark an action `isDefault`
+     only for a kind your module owns;
    - the ranker: a class conforming to `Ranker` (section 6), registered with
      `registrar.setRanker(...)`;
    - a service for other modules: `registrar.provide(SomeProtocol.self, object)`;
-   - the settings window: `registrar.setSettingsPresenter(...)`.
+   - a page of the settings window: `registrar.add(settingsPane:)`; an on/off
+     switch in the status menu: `MenuCommand(title:isChecked:run:)`;
+   - the settings window itself: `registrar.setSettingsPresenter(...)`.
 3. In `register(in:)`, construct them from what the registrar gives you
    (`storage`, `settings`, `clock`) and register them. Do not start work there:
-   providers get `start(host:)` afterwards. Do not look up another module's
-   service there either; keep the registrar and call `service(_:)` when you
-   need it.
+   providers get `start(host:)` afterwards, and a module without a provider
+   uses `registrar.onStart { ... }` (load a store, schedule a refresh) and
+   `registrar.onStop { ... }` (flush). Do not look up another module's service
+   there either; keep the registrar and call `service(_:)` when you need it.
 4. Set `isImplemented` to `true` and replace the stub test.
-5. Keep your data under `registrar.storage.moduleDirectory("<Name>")`.
+5. Keep your data under `registrar.storage.moduleDirectory("<Name>")`, and
+   your user-visible settings in `Settings.modules["<Name>"]`
+   (`moduleSettings(_:as:)` / `setModuleSettings(_:_:)` inside
+   `registrar.settings.update`; `registrar.settings.observe` tells you when
+   they, or the indexed folders, change).
 
 ## Build and test only your target
 
@@ -75,33 +95,58 @@ swift test --scratch-path .build-calc                  # everything green
 
 `.build-*/` is ignored by `.gitignore`. Delete yours when you are done.
 
-## Tests: what is allowed
+## Tests: what is allowed, and what is there to help
 
-- Temporary folders (`FileManager.default.temporaryDirectory`) and
-  `StorageRoot(url: thatFolder)`. Never the real Application Support folder,
-  never the user's Desktop, Documents, Downloads, Pictures or Movies.
-- Recording doubles for side effects: `RecordingActionHost` from MonocleCore
-  (run the action, compare `host.effects`), an injected fetch
-  closure instead of the network, an injected pasteboard instead of
-  `NSPasteboard.general`, a `FixedClock` instead of the system clock.
+`MonocleTestSupport` (already a dependency of your test target; `import
+MonocleTestSupport`) has:
+
+- `TemporaryStorage.make()` / `.remove(_:)`: a `StorageRoot` in a fresh
+  temporary folder. Never the real Application Support folder, never the
+  user's Desktop, Documents, Downloads, Pictures or Movies.
+- `FixedClock(date:)` instead of the system clock (usage decay, timestamps).
+- `RecordingProviderHost(storage:)`: pass it to `provider.start(host:)`; it
+  records `indexChanges`, `keywordChanges` and `prewarmed`, and `onIndexChange`
+  lets a test wait for a background scan.
+- `FixtureProvider(id:kind:names:)`: an engine-backed provider over made-up
+  names, for putting neighbours next to yours in a `QueryPipeline`.
+
+`MonocleCore` has `RecordingActionHost` for the side effects of actions: run
+the action, compare `host.effects`; set `runningApplications`,
+`applicationsToOpen` and `trashSucceeds` to steer what the host answers.
+Inject a fetch closure instead of the network and a pasteboard double instead
+of `NSPasteboard.general`.
+
+Rules:
+
 - Assert values. A test never opens a URL (including `claude://` and
   `googlegemini://`), never launches, quits, reveals or trashes anything real,
   never registers a hotkey, never creates a window or a status item, and never
   starts the app.
-- If you need to see your rows, render them off screen: build a
-  `LauncherController` with your provider (see
-  `Tests/MonocleUITests/UITestSupport.swift`, `Rig`) and call
-  `controller.content.renderImage()`. Write pictures to `build/snapshots/`.
+- Drive your provider through a real `QueryPipeline(providers:ranker:)` and
+  your actions through a real `ActionRegistry` when the interplay matters
+  (ordering against apps, keywords, what Return runs with other modules'
+  actions registered). `Tests/MonocleCoreTests/InterfaceReviewTests.swift` has
+  skeletons of most modules doing exactly that.
+- There is nothing to render: a row is an `Item` (title, subtitle, icon
+  reference), and the list draws every `Item` the same way. Your test target
+  cannot import MonocleUI (only `MonocleSettingsUITests` can). If your module
+  needs a picture of its rows in the panel, ask the owner of MonocleUI to add a
+  fixture `Item` to `Tests/MonocleUITests/SnapshotTests.swift`.
 - Do not print real file or app names. Fixtures only.
 
 ## Checklist before you say it is done
 
 - [ ] Only your two folders changed.
-- [ ] `register(in:)` registers; it does not block, read the disk at length, or
-      start timers.
-- [ ] The synchronous `query` does no I/O and allocates as little as it can.
+- [ ] `register(in:)` registers; it does not block, read the disk, or start
+      timers (those are in `start(host:)` or `registrar.onStart`).
+- [ ] The synchronous `query` does no I/O and allocates as little as it can;
+      nothing that should be on screen at once comes through `queryStream`.
 - [ ] Item ids are stable across reindexing and relaunch.
-- [ ] Everything persistent is under your `moduleDirectory`.
-- [ ] Actions act only through `ActionContext.host`.
+- [ ] Everything persistent is under your `moduleDirectory` or in
+      `Settings.modules["<Name>"]`.
+- [ ] Actions act, and action lists ask, only through `ActionContext.host`.
+- [ ] `isDefault` is set only on the default action of a kind you own.
+- [ ] Index changes are reported with one `host.indexDidChange(id)` per batch;
+      keyword changes with `host.keywordsDidChange(id)`.
 - [ ] Tests pass on their own (`xcrun xctest ...`) and with the full `swift test`.
 - [ ] What you could not verify without a person at the keyboard is written down.

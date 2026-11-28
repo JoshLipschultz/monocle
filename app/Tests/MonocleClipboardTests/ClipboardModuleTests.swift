@@ -1,16 +1,19 @@
 import XCTest
 import MonocleCore
+import MonocleTestSupport
 @testable import MonocleClipboard
 
 @MainActor
 final class ClipboardModuleTests: XCTestCase {
     /// The stub's contract: it can be registered and changes nothing. Replace this with real
-    /// tests when the module is implemented (temporary folders and an injected storage root only).
+    /// tests when the module is implemented. MonocleTestSupport has what they need:
+    /// `TemporaryStorage`, `FixedClock`, `RecordingProviderHost` (for `provider.start(host:)`),
+    /// `FixtureProvider` (neighbours in a `QueryPipeline`); `RecordingActionHost` is in MonocleCore.
     func testStubRegistersWithoutSideEffects() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("monocle-stub-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let storage = StorageRoot(url: root)
-        let registrar = ModuleRegistrar(storage: storage, settings: SettingsStore(storage: storage))
+        let storage = TemporaryStorage.make("monocle-stub")
+        defer { TemporaryStorage.remove(storage) }
+        let registrar = ModuleRegistrar(storage: storage, settings: SettingsStore(storage: storage),
+                                        clock: FixedClock(date: Date(timeIntervalSince1970: 1_800_000_000)))
         registrar.register(modules: [ClipboardModule.self])
         XCTAssertEqual(registrar.registeredModules, ["Clipboard"])
         XCTAssertFalse(ClipboardModule.isImplemented)
@@ -18,6 +21,10 @@ final class ClipboardModuleTests: XCTestCase {
         XCTAssertNil(registrar.ranker)
         XCTAssertNil(registrar.settingsPresenter)
         XCTAssertTrue(registrar.menuCommands.isEmpty)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path), "a stub must not write anything")
+        XCTAssertTrue(registrar.settingsPanes.isEmpty)
+        // Starting and stopping an app that holds only this stub does nothing either.
+        registrar.startAll(host: RecordingProviderHost(storage: storage))
+        registrar.stopAll()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: storage.url.path), [], "a stub must not write anything")
     }
 }

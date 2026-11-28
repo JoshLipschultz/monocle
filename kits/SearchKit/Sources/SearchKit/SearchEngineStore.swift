@@ -58,14 +58,24 @@ public final class InMemorySearchStorage: SearchStorage {
         self.data = Mutex(data)
     }
 
+    private let kept = Mutex<Data?>(nil)
+
     public var current: Data? { data.withLock { $0 } }
+    /// The last bytes handed to `preserveUnreadable`, if any.
+    public var preserved: Data? { kept.withLock { $0 } }
     public func load() throws -> Data? { data.withLock { $0 } }
     public func save(_ new: Data) throws { data.withLock { $0 = new } }
+    public func preserveUnreadable(_ data: Data) throws { kept.withLock { $0 = data } }
 }
 
 public enum SearchStoreError: Error, Equatable, Sendable {
     case validation([SearchValidationIssue])
     case unknownEngine(String)
+    /// The stored file could not be read, or could not be understood and
+    /// could not be copied aside, so saving now would destroy it. Edits are
+    /// refused until the app builds a new store once the file is readable,
+    /// or calls `overwriteUnreadableStorage()`.
+    case storageNotLoaded
 }
 
 /// The user-editable engine table: shipped defaults plus the user's changes.
@@ -79,16 +89,69 @@ public enum SearchStoreError: Error, Equatable, Sendable {
 /// was. Reading `table` is a brief lock and a copy of an immutable snapshot:
 /// take it when the table changes, not per keystroke.
 public final class SearchEngineStore: Sendable {
-    /// Why the stored file was not used (the table then starts from defaults
-    /// and the bytes are handed to `SearchStorage.preserveUnreadable`).
+    /// What went wrong reading the stored file.
+    ///
+    /// - `unreadable`: the storage threw; nothing was read. The table starts
+    ///   from defaults and edits throw `SearchStoreError.storageNotLoaded`.
+    /// - `corrupt` / `unsupportedVersion`: the bytes were not usable. The
+    ///   table starts from defaults and the bytes are handed to
+    ///   `SearchStorage.preserveUnreadable` before anything overwrites them.
+    /// - `skippedRows(n)`: the file was used, but `n` rows in it could not be
+    ///   decoded and were left out; the original bytes are preserved the
+    ///   same way.
+    ///
+    /// If `preserveUnreadable` itself fails, edits are refused as for
+    /// `unreadable` (see `isEditingBlocked`).
     public enum LoadIssue: Error, Equatable, Sendable {
         case unreadable(String)
         case corrupt(String)
         case unsupportedVersion(Int)
+        case skippedRows(Int)
+    }
+
+    /// A user's edit of a shipped default, with the shipped values it was
+    /// made against. Fields the user left alone (`engine.x == base.x`) follow
+    /// later default-table updates; fields they changed keep their value.
+    struct Override: Equatable, Sendable, Codable {
+        var engine: SearchEngine
+        var base: SearchEngine?
+
+        var id: String { engine.id }
+
+        init(engine: SearchEngine, base: SearchEngine?) {
+            self.engine = engine
+            self.base = base
+        }
+
+        private enum CodingKeys: String, CodingKey { case base }
+
+        // Stored as the engine's own fields plus an optional "base" object.
+        init(from decoder: Decoder) throws {
+            engine = try SearchEngine(from: decoder)
+            base = try? decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(SearchEngine.self, forKey: .base)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            try engine.encode(to: encoder)
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encodeIfPresent(base, forKey: .base)
+        }
+
+        /// The engine to show given today's shipped default.
+        func merged(onto current: SearchEngine) -> SearchEngine {
+            guard let base else { return engine }
+            var e = engine
+            if engine.keyword == base.keyword { e.keyword = current.keyword }
+            if engine.name == base.name { e.name = current.name }
+            if engine.urlTemplate == base.urlTemplate { e.urlTemplate = current.urlTemplate }
+            if engine.suggestionsTemplate == base.suggestionsTemplate { e.suggestionsTemplate = current.suggestionsTemplate }
+            if engine.iconHint == base.iconHint { e.iconHint = current.iconHint }
+            return e
+        }
     }
 
     struct UserState: Equatable, Sendable {
-        var overrides: [SearchEngine] = []
+        var overrides: [Override] = []
         var removedDefaultIDs: [String] = []
         var custom: [SearchEngine] = []
         var fallbackIDs: [String]? = nil
@@ -109,6 +172,8 @@ public final class SearchEngineStore: Sendable {
     /// Serialises edits (validate + save + commit) without holding `state`
     /// during file I/O.
     private let editing = Mutex<Void>(())
+    /// True while saving would destroy bytes that were never read or kept.
+    private let blocked: Mutex<Bool>
 
     public init(
         storage: any SearchStorage,
@@ -123,19 +188,26 @@ public final class SearchEngineStore: Sendable {
 
         var user = UserState()
         var issue: LoadIssue?
+        var blocked = false
         do {
             if let data = try storage.load() {
                 do {
-                    user = try Self.decode(data)
+                    let decoded = try Self.decode(data)
+                    user = decoded.user
+                    if decoded.skipped > 0 { issue = .skippedRows(decoded.skipped) }
                 } catch {
                     issue = error
-                    try? storage.preserveUnreadable(data)
+                }
+                if issue != nil {
+                    do { try storage.preserveUnreadable(data) } catch { blocked = true }
                 }
             }
         } catch {
             issue = .unreadable(String(describing: error))
+            blocked = true
         }
         self.loadIssue = issue
+        self.blocked = Mutex(blocked)
         self.state = Mutex(State(
             user: user,
             table: Self.resolve(defaults: defaults, user: user, defaultFallbackIDs: defaultFallbackIDs)))
@@ -151,19 +223,43 @@ public final class SearchEngineStore: Sendable {
 
     public func isDefault(id: String) -> Bool { defaults.contains { $0.id == id } }
 
-    /// True for a shipped default the user has edited.
+    /// True for a shipped default whose current values differ from the
+    /// shipped ones.
     public func isModifiedDefault(id: String) -> Bool {
-        state.withLock { s in s.user.overrides.contains { $0.id == id } } && isDefault(id: id)
+        guard let shipped = defaults.first(where: { $0.id == id }), let now = table.engine(id: id) else {
+            return false
+        }
+        return now != shipped
+    }
+
+    /// True when edits throw `SearchStoreError.storageNotLoaded` (see
+    /// `LoadIssue`).
+    public var isEditingBlocked: Bool { blocked.withLock { $0 } }
+
+    /// Accepts the loss of a stored file that could not be read or kept:
+    /// writes the current table over it and allows edits again. Only call
+    /// this on the user's say-so.
+    public func overwriteUnreadableStorage() throws {
+        try editing.withLock { _ in
+            let user = state.withLock { $0.user }
+            try storage.save(Self.encode(user))
+            blocked.withLock { $0 = false }
+        }
     }
 
     /// Problems that would stop `add`/`update` accepting this engine (an id
     /// already in the table is not flagged here: `update` wants it, `add`
     /// rejects it).
     public func validate(_ engine: SearchEngine) -> [SearchValidationIssue] {
-        let normalized = Self.normalized(engine)
-        let current = table
-        let issues = SearchValidation.validate(normalized, others: current.engines, reserved: reservedKeywords)
-        return issues
+        SearchValidation.validate(Self.normalized(engine), others: Self.rivals(in: table), reserved: reservedKeywords)
+    }
+
+    /// The engines a keyword can clash with: those that actually own their
+    /// keyword. A shadowed engine (a restored or newly shipped default whose
+    /// keyword the user's engine already holds) must not block edits to the
+    /// engine shadowing it.
+    private static func rivals(in table: SearchTable) -> [SearchEngine] {
+        table.engines.filter { !table.inactiveEngineIDs.contains($0.id) }
     }
 
     // MARK: Editing
@@ -175,14 +271,16 @@ public final class SearchEngineStore: Sendable {
     public func add(_ engine: SearchEngine) throws -> SearchEngine {
         try edit { user, table in
             let e = Self.normalized(engine)
-            var issues = SearchValidation.validate(e, others: table.engines, reserved: self.reservedKeywords)
+            var issues = SearchValidation.validate(e, others: Self.rivals(in: table), reserved: self.reservedKeywords)
             if table.engine(id: e.id) != nil {
                 issues.insert(.init(field: .id, reason: .duplicate(of: e.id)), at: 0)
             }
             guard issues.isEmpty else { throw SearchStoreError.validation(issues) }
+            // The id may be on the removed list: a removed default being put
+            // back under its own id, or a stale removal of a default that no
+            // longer ships. Either way it is wanted again.
+            user.removedDefaultIDs.removeAll { $0 == e.id }
             if self.isDefault(id: e.id) {
-                // A removed default being put back under its own id.
-                user.removedDefaultIDs.removeAll { $0 == e.id }
                 Self.setOverride(e, in: &user, defaults: self.defaults)
             } else {
                 user.custom.append(e)
@@ -198,7 +296,7 @@ public final class SearchEngineStore: Sendable {
         try edit { user, table in
             let e = Self.normalized(engine)
             guard table.engine(id: e.id) != nil else { throw SearchStoreError.unknownEngine(e.id) }
-            let issues = SearchValidation.validate(e, others: table.engines, reserved: self.reservedKeywords)
+            let issues = SearchValidation.validate(e, others: Self.rivals(in: table), reserved: self.reservedKeywords)
             guard issues.isEmpty else { throw SearchStoreError.validation(issues) }
             if let i = user.custom.firstIndex(where: { $0.id == e.id }) {
                 user.custom[i] = e
@@ -263,6 +361,7 @@ public final class SearchEngineStore: Sendable {
 
     private func edit<R>(_ body: (inout UserState, SearchTable) throws -> R) throws -> R {
         try editing.withLock { _ in
+            if blocked.withLock({ $0 }) { throw SearchStoreError.storageNotLoaded }
             let current = state.withLock { $0 }
             var user = current.user
             let result = try body(&user, current.table)
@@ -277,8 +376,9 @@ public final class SearchEngineStore: Sendable {
 
     private static func setOverride(_ e: SearchEngine, in user: inout UserState, defaults: [SearchEngine]) {
         user.overrides.removeAll { $0.id == e.id }
-        if defaults.first(where: { $0.id == e.id }) != e {
-            user.overrides.append(e)
+        let shipped = defaults.first(where: { $0.id == e.id })
+        if shipped != e {
+            user.overrides.append(Override(engine: e, base: shipped))
         }
     }
 
@@ -299,16 +399,17 @@ public final class SearchEngineStore: Sendable {
 
     // MARK: Resolution
 
-    /// Shipped defaults (minus removals, with overrides applied, in shipped
-    /// order), then overrides whose default no longer ships, then user-added
-    /// engines. The user's engines claim their keywords first.
+    /// Shipped defaults (minus removals, with overrides merged field by
+    /// field, in shipped order), then overrides whose default no longer ships
+    /// (kept whole), then user-added engines. The user's engines claim their
+    /// keywords first.
     static func resolve(defaults: [SearchEngine], user: UserState, defaultFallbackIDs: [String]) -> SearchTable {
-        var overrides: [String: SearchEngine] = [:]
+        var overrides: [String: Override] = [:]
         for o in user.overrides where overrides[o.id] == nil { overrides[o.id] = o }
         // A user-added engine that shares an id with a (newer) default acts
         // as an override of it.
         for c in user.custom where overrides[c.id] == nil && defaults.contains(where: { $0.id == c.id }) {
-            overrides[c.id] = c
+            overrides[c.id] = Override(engine: c, base: nil)
         }
         let removed = Set(user.removedDefaultIDs)
         var engines: [SearchEngine] = []
@@ -317,13 +418,15 @@ public final class SearchEngineStore: Sendable {
         for d in defaults where !removed.contains(d.id) && !seen.contains(d.id) {
             seen.insert(d.id)
             if let o = overrides[d.id] {
-                engines.append(o)
-                priority.insert(o.id)
+                let merged = o.merged(onto: d)
+                engines.append(merged)
+                // A keyword the user chose beats one a default acquires later.
+                if merged.keyword != d.keyword || o.base == nil { priority.insert(o.id) }
             } else {
                 engines.append(d)
             }
         }
-        for o in user.overrides + user.custom where !seen.contains(o.id) && !removed.contains(o.id) && !o.id.isEmpty {
+        for o in user.overrides.map(\.engine) + user.custom where !seen.contains(o.id) && !removed.contains(o.id) && !o.id.isEmpty {
             seen.insert(o.id)
             engines.append(o)
             priority.insert(o.id)
@@ -341,7 +444,7 @@ public final class SearchEngineStore: Sendable {
     private struct File: Codable {
         var version: Int
         var defaultsVersion: Int?
-        var overrides: [Lossy<SearchEngine>]?
+        var overrides: [Lossy<Override>]?
         var removedDefaultIDs: [Lossy<String>]?
         var custom: [Lossy<SearchEngine>]?
         var fallbackIDs: [Lossy<String>]?
@@ -371,7 +474,9 @@ public final class SearchEngineStore: Sendable {
         return try encoder.encode(file)
     }
 
-    static func decode(_ data: Data) throws(LoadIssue) -> UserState {
+    /// `skipped` counts rows that could not be decoded or were unusable
+    /// (empty or repeated id) and were left out.
+    static func decode(_ data: Data) throws(LoadIssue) -> (user: UserState, skipped: Int) {
         let decoder = JSONDecoder()
         let probe: VersionProbe
         do { probe = try decoder.decode(VersionProbe.self, from: data) } catch {
@@ -384,17 +489,27 @@ public final class SearchEngineStore: Sendable {
         do { file = try decoder.decode(File.self, from: data) } catch {
             throw .corrupt(String(describing: error))
         }
-        func engines(_ list: [Lossy<SearchEngine>]?) -> [SearchEngine] {
-            var seen: Set<String> = []
-            return (list ?? []).compactMap(\.value).map(normalized).filter {
-                !$0.id.isEmpty && seen.insert($0.id).inserted
-            }
+        var skipped = 0
+        func kept<T>(_ list: [Lossy<T>]?) -> [T] {
+            let values = (list ?? []).compactMap(\.value)
+            skipped += (list?.count ?? 0) - values.count
+            return values
         }
         var user = UserState()
-        user.overrides = engines(file.overrides)
-        user.custom = engines(file.custom)
-        user.removedDefaultIDs = (file.removedDefaultIDs ?? []).compactMap(\.value).filter { !$0.isEmpty }
-        user.fallbackIDs = file.fallbackIDs.map { $0.compactMap(\.value) }
-        return user
+        var seen: Set<String> = []
+        for o in kept(file.overrides) {
+            let e = normalized(o.engine)
+            guard !e.id.isEmpty, seen.insert(e.id).inserted else { skipped += 1; continue }
+            user.overrides.append(Override(engine: e, base: o.base.map(normalized)))
+        }
+        seen = []
+        for c in kept(file.custom) {
+            let e = normalized(c)
+            guard !e.id.isEmpty, seen.insert(e.id).inserted else { skipped += 1; continue }
+            user.custom.append(e)
+        }
+        user.removedDefaultIDs = kept(file.removedDefaultIDs).filter { !$0.isEmpty }
+        if file.fallbackIDs != nil { user.fallbackIDs = kept(file.fallbackIDs) }
+        return (user, skipped)
     }
 }

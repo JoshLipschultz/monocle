@@ -6,7 +6,10 @@
 //   - the scoring constants come from a ScoringConfig (bench constants reproduce
 //     the benchmark exactly; see ReferenceScorer and the tests);
 //   - entries have their own start/length instead of cumulative offsets, so a
-//     slot can be removed, renamed or reused without moving the others.
+//     slot can be removed, renamed or reused without moving the others;
+//   - every slot carries a 16-bit priority that orders equal scores (a file's
+//     modified date), so the cut to 50 keeps the right survivors;
+//   - a query longer than 64 bytes matches nothing instead of being cut.
 
 public struct Hit: Equatable, Sendable {
     /// The slot id `build`/`add` handed out. Stable until the slot is removed.
@@ -18,19 +21,36 @@ public struct Hit: Equatable, Sendable {
 /// The narrow engine interface of SPEC section 8.3: build, update, query into
 /// a caller buffer. Providers talk to this, so the index or its language can
 /// change behind it.
+///
+/// Order of the hits: score descending, then the slot's priority descending,
+/// then the shorter name, then the lower id. The priority is the provider's
+/// secondary key (a file's modified date in days, say): it never outvotes the
+/// text score, but among equal scores it decides who survives the cut to 50.
 public protocol NameIndex {
-    /// Replaces everything. Entry ids are 0..<names.count.
-    mutating func build(names: [String])
+    /// Replaces everything. Entry ids are 0..<names.count. `priorities` is
+    /// either empty (every priority is 0) or one value per name.
+    mutating func build(names: [String], priorities: [UInt16])
     /// Adds one name and returns its id (a previously removed id may be reused).
-    mutating func add(_ name: String) -> Int
+    mutating func add(_ name: String, priority: UInt16) -> Int
     mutating func remove(_ id: Int)
-    /// Changes the name of a live entry; the id stays.
+    /// Changes the name of a live entry; the id and the priority stay.
     mutating func rename(_ id: Int, to name: String)
+    /// Changes the priority of a live entry (the file was modified).
+    mutating func setPriority(_ id: Int, to priority: UInt16)
     /// Fills `out` with at most `MatchEngine.topK` hits, best first, and returns
     /// how many entries matched. An empty query matches nothing.
     mutating func query(_ text: String, into out: inout [Hit]) -> Int
+    /// The score `query` would give this one entry, or nil when it does not
+    /// match (or the slot is not live). For `Provider.candidate(for:query:)`:
+    /// a learned item the cut to 50 dropped gets its real text score back.
+    mutating func score(_ text: String, slot id: Int) -> Int32?
     /// Live entries.
     var count: Int { get }
+}
+
+public extension NameIndex {
+    mutating func build(names: [String]) { build(names: names, priorities: []) }
+    mutating func add(_ name: String) -> Int { add(name, priority: 0) }
 }
 
 private let ROWLEN = 258
@@ -38,18 +58,30 @@ private let NEG: Int32 = -(1 << 28)
 private let NOMATCH = Int32.min
 private let TOPK = 50
 
-/// Bigger key = better: score descending, name length ascending, id ascending.
+// Key layout, most significant first: 18 bits of score (offset by 2^17 and
+// clamped), 16 bits of priority, 8 bits of 255 - name length, 22 bits of
+// maxSlots - 1 - id. Scores with the shipped configs stay within a few
+// thousand; the clamp only keeps an absurd custom config from wrapping.
+private let SCORE_BIAS = 1 << 17
+private let SCORE_MAX = (1 << 18) - 1
+private let ID_BITS = 22
+private let ID_MASK = (1 << ID_BITS) - 1
+private let MAX_SLOTS = 1 << ID_BITS
+
+/// Bigger key = better: score descending, priority descending, name length ascending, id ascending.
 @inline(__always)
-private func packKey(_ score: Int32, _ len: Int, _ id: Int) -> UInt64 {
-    (UInt64(truncatingIfNeeded: Int(score) &+ (1 << 20)) << 40)
-        | (UInt64(truncatingIfNeeded: 255 &- len) << 32)
-        | UInt64(truncatingIfNeeded: 0xFFFF_FFFF &- id)
+private func packKey(_ score: Int32, _ priority: UInt16, _ len: Int, _ id: Int) -> UInt64 {
+    let biased = min(max(Int(score) &+ SCORE_BIAS, 0), SCORE_MAX)
+    return (UInt64(truncatingIfNeeded: biased) << 46)
+        | (UInt64(priority) << 30)
+        | (UInt64(truncatingIfNeeded: 255 &- len) << 22)
+        | UInt64(truncatingIfNeeded: ID_MASK &- id)
 }
 
 @inline(__always)
 private func unpackKey(_ k: UInt64) -> Hit {
-    Hit(id: Int(0xFFFF_FFFF &- UInt32(truncatingIfNeeded: k)),
-        score: Int32(truncatingIfNeeded: Int(k >> 40) &- (1 << 20)))
+    Hit(id: ID_MASK &- Int(truncatingIfNeeded: k & UInt64(ID_MASK)),
+        score: Int32(truncatingIfNeeded: Int(k >> 46) &- SCORE_BIAS))
 }
 
 @inline(__always)
@@ -194,12 +226,14 @@ private func scoreOne(
     return bs
 }
 
-/// One full query: prefilter + score + top-K selection + final ordering.
-/// Returns (match count, kept entries); h[0..<kept] is in final order.
-/// A removed slot has mask 0, so the prefilter skips it for any non-empty query.
+/// One full query over the slots `from..<slots`: prefilter + score + top-K
+/// selection + final ordering. Returns (match count, kept entries);
+/// h[0..<kept] is in final order. A removed slot has mask 0, so the prefilter
+/// skips it for any non-empty query.
 private func scan(
-    k: Consts, slots: Int,
+    k: Consts, from: Int, slots: Int,
     lower: Span<UInt8>, bonus: Span<UInt8>, starts: Span<UInt32>, lens: Span<UInt8>, masks: Span<UInt64>,
+    prios: Span<UInt16>,
     q: Span<UInt8>, m: Int, qmask: UInt64,
     h: inout MutableSpan<UInt64>, rows: inout MutableSpan<Int32>, firsts: inout MutableSpan<Int>
 ) -> (Int, Int) {
@@ -207,7 +241,7 @@ private func scan(
     var hn = 0
     let q0 = q[0]
     let qLast = q[m &- 1]
-    var id = 0
+    var id = from
     while id < slots {
         let cur = id
         id &+= 1
@@ -218,7 +252,7 @@ private func scan(
                              q0: q0, qLast: qLast, rows: &rows, firsts: &firsts)
         if score == NOMATCH { continue }
         matches &+= 1
-        heapPush(&h, &hn, packKey(score, e &- s, cur))
+        heapPush(&h, &hn, packKey(score, prios[cur], e &- s, cur))
     }
     // Final ordering: pop mins to the back -> descending keys.
     var end = hn &- 1
@@ -233,23 +267,26 @@ private func scan(
 
 /// Array-to-span adapter: the stored arrays are borrowed as spans for one scan.
 private func scanArrays(
-    k: Consts, slots: Int, lower: [UInt8], bonus: [UInt8], starts: [UInt32], lens: [UInt8], masks: [UInt64],
+    k: Consts, from: Int, slots: Int, lower: [UInt8], bonus: [UInt8], starts: [UInt32], lens: [UInt8], masks: [UInt64],
+    prios: [UInt16],
     q: [UInt8], m: Int, qmask: UInt64,
     heap: inout [UInt64], rows: inout [Int32], firsts: inout [Int]
 ) -> (Int, Int) {
     var h = heap.mutableSpan
     var r = rows.mutableSpan
     var f = firsts.mutableSpan
-    return scan(k: k, slots: slots, lower: lower.span, bonus: bonus.span, starts: starts.span, lens: lens.span,
-                masks: masks.span, q: q.span, m: m, qmask: qmask, h: &h, rows: &r, firsts: &f)
+    return scan(k: k, from: from, slots: slots, lower: lower.span, bonus: bonus.span, starts: starts.span, lens: lens.span,
+                masks: masks.span, prios: prios.span, q: q.span, m: m, qmask: qmask, h: &h, rows: &r, firsts: &f)
 }
 
 public struct MatchEngine: NameIndex, Sendable {
     public static let topK = TOPK
     /// Longer names are clamped to this many bytes for matching.
     public static let maxNameBytes = 255
-    /// Longer queries are clamped.
+    /// A longer query matches nothing.
     public static let maxQueryBytes = 64
+    /// Slots an engine can hand out (the id shares the heap key with score, priority and length).
+    public static let maxSlots = MAX_SLOTS
 
     public let config: ScoringConfig
     public private(set) var count = 0
@@ -264,6 +301,7 @@ public struct MatchEngine: NameIndex, Sendable {
     private var starts: [UInt32] = []
     private var lens: [UInt8] = []
     private var masks: [UInt64] = []
+    private var prios: [UInt16] = []
     private var live: [Bool] = []
     private var freeSlots: [Int] = []
     // Scratch, reused across queries so the keystroke path does not allocate.
@@ -279,19 +317,21 @@ public struct MatchEngine: NameIndex, Sendable {
         qbuf.reserveCapacity(Self.maxQueryBytes)
     }
 
-    public init(config: ScoringConfig, names: [String]) {
+    public init(config: ScoringConfig, names: [String], priorities: [UInt16] = []) {
         self.init(config: config)
-        build(names: names)
+        build(names: names, priorities: priorities)
     }
 
     // MARK: Build and incremental updates
 
-    public mutating func build(names: [String]) {
+    public mutating func build(names: [String], priorities: [UInt16]) {
+        precondition(priorities.isEmpty || priorities.count == names.count, "one priority per name, or none")
         lower.removeAll(keepingCapacity: true)
         bonus.removeAll(keepingCapacity: true)
         starts.removeAll(keepingCapacity: true)
         lens.removeAll(keepingCapacity: true)
         masks.removeAll(keepingCapacity: true)
+        prios.removeAll(keepingCapacity: true)
         live.removeAll(keepingCapacity: true)
         freeSlots.removeAll()
         wastedBytes = 0
@@ -299,8 +339,13 @@ public struct MatchEngine: NameIndex, Sendable {
         starts.reserveCapacity(names.count)
         lens.reserveCapacity(names.count)
         masks.reserveCapacity(names.count)
+        prios.reserveCapacity(names.count)
         live.reserveCapacity(names.count)
-        for name in names { _ = appendSlot(name) }
+        if priorities.isEmpty {
+            for name in names { _ = appendSlot(name, 0) }
+        } else {
+            for (i, name) in names.enumerated() { _ = appendSlot(name, priorities[i]) }
+        }
     }
 
     /// Appends the bytes of `name` to the arena and returns (start, length, mask).
@@ -322,26 +367,37 @@ public struct MatchEngine: NameIndex, Sendable {
         return (UInt32(start), UInt8(n), mask)
     }
 
-    private mutating func appendSlot(_ name: String) -> Int {
+    private mutating func appendSlot(_ name: String, _ priority: UInt16) -> Int {
+        precondition(masks.count < MAX_SLOTS, "the engine holds at most \(MAX_SLOTS) slots")
         let (s, l, m) = appendBytes(name)
         starts.append(s)
         lens.append(l)
         masks.append(m)
+        prios.append(priority)
         live.append(true)
         count += 1
         return masks.count - 1
     }
 
-    public mutating func add(_ name: String) -> Int {
-        guard let slot = freeSlots.popLast() else { return appendSlot(name) }
+    public mutating func add(_ name: String, priority: UInt16) -> Int {
+        guard let slot = freeSlots.popLast() else { return appendSlot(name, priority) }
         let (s, l, m) = appendBytes(name)
         starts[slot] = s
         lens[slot] = l
         masks[slot] = m
+        prios[slot] = priority
         live[slot] = true
         count += 1
         return slot
     }
+
+    public mutating func setPriority(_ id: Int, to priority: UInt16) {
+        guard live.indices.contains(id), live[id] else { return }
+        prios[id] = priority
+    }
+
+    /// The priority of a live entry, or nil.
+    public func priority(of id: Int) -> UInt16? { isLive(id) ? prios[id] : nil }
 
     public mutating func remove(_ id: Int) {
         guard live.indices.contains(id), live[id] else { return }
@@ -389,12 +445,14 @@ public struct MatchEngine: NameIndex, Sendable {
 
     // MARK: Query
 
-    /// Lowercases ASCII and clamps; returns the query length in bytes and its mask.
+    /// Lowercases ASCII; returns the query length in bytes and its mask. A query
+    /// over `maxQueryBytes` comes back with length 0: it matches nothing (cutting
+    /// it would match names that do not contain all of it).
     private mutating func loadQuery(_ text: String) -> (m: Int, mask: UInt64) {
         qbuf.removeAll(keepingCapacity: true)
         var mask: UInt64 = 0
         for b in text.utf8 {
-            if qbuf.count == Self.maxQueryBytes { break }
+            if qbuf.count == Self.maxQueryBytes { return (0, 0) }
             let c = (b >= 65 && b <= 90) ? b + 32 : b
             qbuf.append(c)
             mask |= charMask(c)
@@ -406,10 +464,20 @@ public struct MatchEngine: NameIndex, Sendable {
         out.removeAll(keepingCapacity: true)
         let (m, qmask) = loadQuery(text)
         if m == 0 || masks.isEmpty { return 0 }
-        let (matches, kept) = scanArrays(k: consts, slots: masks.count, lower: lower, bonus: bonus, starts: starts,
-                                         lens: lens, masks: masks, q: qbuf, m: m, qmask: qmask,
+        let (matches, kept) = scanArrays(k: consts, from: 0, slots: masks.count, lower: lower, bonus: bonus, starts: starts,
+                                         lens: lens, masks: masks, prios: prios, q: qbuf, m: m, qmask: qmask,
                                          heap: &heap, rows: &rows, firsts: &firsts)
         for i in 0..<kept { out.append(unpackKey(heap[i])) }
         return matches
+    }
+
+    public mutating func score(_ text: String, slot id: Int) -> Int32? {
+        guard live.indices.contains(id), live[id] else { return nil }
+        let (m, qmask) = loadQuery(text)
+        if m == 0 { return nil }
+        let (matches, _) = scanArrays(k: consts, from: id, slots: id + 1, lower: lower, bonus: bonus, starts: starts,
+                                      lens: lens, masks: masks, prios: prios, q: qbuf, m: m, qmask: qmask,
+                                      heap: &heap, rows: &rows, firsts: &firsts)
+        return matches == 1 ? unpackKey(heap[0]).score : nil
     }
 }

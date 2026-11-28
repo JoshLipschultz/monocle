@@ -1,7 +1,11 @@
 import Foundation
 
-/// Pratt (precedence-climbing) parser that evaluates as it goes; there is no
-/// syntax tree. Lowest to highest binding:
+/// Hand-written operator-precedence (Pratt-style) parser that evaluates as
+/// it goes; there is no syntax tree. Binding powers are fixed, so the two
+/// binary levels are folded into one loop (`parseExpr`) instead of one
+/// recursive call per level, and the per-operator work lives in helpers
+/// that do not recurse: that keeps the stack used per level of nesting
+/// small (see README, "Stack use"). Lowest to highest binding:
 ///
 /// 1. conversion: `<expr> in|to|as|-> <unit>` (whole expression only)
 /// 2. `+` `-`
@@ -584,8 +588,15 @@ struct Parser {
         }
         guard let r = result else { return nil }
         // "max 3", "round 2", "abs 2": the typed number comes straight back,
-        // so nothing was computed.
-        let identity = args.count == 1 && ops == opsBefore && r.d == a.d && r.unit == a.unit
+        // so nothing was computed. Only for the functions whose job is to
+        // pick or tidy a number: sin(0) = 0 and sqrt(1) = 1 are real answers.
+        var identity = false
+        switch fn {
+        case .min, .max, .abs, .round, .floor, .ceil:
+            identity = args.count == 1 && ops == opsBefore && r.d == a.d && r.unit == a.unit
+        default:
+            break
+        }
         if !identity { ops += 1 }
         return r
     }

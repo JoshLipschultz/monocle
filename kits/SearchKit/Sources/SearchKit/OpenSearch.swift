@@ -57,9 +57,14 @@ public enum OpenSearchParser {
         guard data.count <= maxDocumentBytes else { throw .tooLarge }
         // DTDs and entity declarations have no place in these documents and
         // are the vector for entity-expansion attacks: refuse outright.
-        // (Checked on the raw bytes; UTF-16 documents are checked below.)
-        if data.range(of: Data("<!DOCTYPE".utf8)) != nil || data.range(of: Data("<!ENTITY".utf8)) != nil {
-            throw .containsEntityDeclarations
+        // Checked on the raw bytes in UTF-8 and both UTF-16 byte orders; the
+        // parser delegate catches any declaration that still gets through.
+        for marker in ["<!DOCTYPE", "<!ENTITY"] {
+            for encoding in [String.Encoding.utf8, .utf16LittleEndian, .utf16BigEndian] {
+                if let needle = marker.data(using: encoding), data.range(of: needle) != nil {
+                    throw .containsEntityDeclarations
+                }
+            }
         }
 
         let delegate = Delegate()
@@ -84,7 +89,7 @@ public enum OpenSearchParser {
             guard url.method == "get", !url.template.isEmpty else { continue }
             let isResults = url.rel.isEmpty || url.rel.contains("results")
             let isSuggestions = url.rel.contains("suggestions")
-            switch url.type {
+            switch url.mediaType {
             case "text/html", "application/xhtml+xml":
                 if searchTemplate == nil && isResults { searchTemplate = url.fullTemplate }
             case "application/x-suggestions+json", "application/json":
@@ -156,17 +161,62 @@ public enum OpenSearchParser {
         var rel = ""
         var params: [(name: String, value: String)] = []
 
-        /// The template with any `<Param>` children appended to the query.
+        /// The media type without parameters ("text/html; charset=UTF-8").
+        var mediaType: String {
+            let base = type.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+            return base.trimmingCharacters(in: .whitespaces)
+        }
+
+        /// The template with any `<Param>` children appended to the query
+        /// (before a `#fragment`, if there is one). Names and the literal
+        /// parts of values are form-encoded, so a value cannot add query
+        /// items or a fragment; `{placeholders}` are kept as written.
         var fullTemplate: String {
             guard !params.isEmpty else { return template }
-            var t = template
-            var separator: Character = t.contains("?") ? "&" : "?"
+            var head = Substring(template)
+            var fragment = Substring()
+            if let hash = template.firstIndex(of: "#") {
+                head = template[..<hash]
+                fragment = template[hash...]
+            }
+            var t = String(head)
+            var separator: Character? = t.contains("?") ? (t.hasSuffix("?") || t.hasSuffix("&") ? nil : "&") : "?"
             for p in params {
-                t.append(separator)
-                t += p.name + "=" + p.value
+                if let separator { t.append(separator) }
+                t += Self.formEncoded(p.name, keepingPlaceholders: false) + "="
+                    + Self.formEncoded(p.value, keepingPlaceholders: true)
                 separator = "&"
             }
-            return t
+            return t + fragment
+        }
+
+        private static func formEncoded(_ text: String, keepingPlaceholders: Bool) -> String {
+            let hex = Array("0123456789ABCDEF".utf8)
+            var out: [UInt8] = []
+            var inPlaceholder = false
+            let bytes = Array(text.utf8)
+            for (i, b) in bytes.enumerated() {
+                if keepingPlaceholders {
+                    if !inPlaceholder, b == UInt8(ascii: "{"), bytes[i...].contains(UInt8(ascii: "}")) {
+                        inPlaceholder = true
+                    }
+                    if inPlaceholder {
+                        out.append(b)
+                        if b == UInt8(ascii: "}") { inPlaceholder = false }
+                        continue
+                    }
+                }
+                let unreserved = (b >= 0x61 && b <= 0x7A) || (b >= 0x41 && b <= 0x5A) || (b >= 0x30 && b <= 0x39)
+                    || b == 0x2D || b == 0x2E || b == 0x5F || b == 0x7E
+                if unreserved {
+                    out.append(b)
+                } else if b == 0x20 {
+                    out.append(UInt8(ascii: "+"))
+                } else {
+                    out += [UInt8(ascii: "%"), hex[Int(b >> 4)], hex[Int(b & 0x0F)]]
+                }
+            }
+            return String(decoding: out, as: UTF8.self)
         }
     }
 
@@ -219,8 +269,16 @@ public enum OpenSearchParser {
         }
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {
-            // Bounded: names and descriptions are short; ignore runaway text.
-            if current != nil, text.utf8.count < 4096 { text += string.prefix(4096) }
+            // Names and descriptions are short: runaway text is cut at 4096
+            // bytes. An `<Image>` is kept whole (inline `data:` icons run to
+            // kilobytes; the document itself is capped at 1 MB), since a
+            // prefix of an image URL would be a corrupt icon hint.
+            guard let current else { return }
+            if current == "Image" {
+                text += string
+            } else if text.utf8.count < 4096 {
+                text += string.prefix(4096)
+            }
         }
 
         func parser(
@@ -251,6 +309,37 @@ public enum OpenSearchParser {
         func parser(
             _ parser: XMLParser, foundExternalEntityDeclarationWithName name: String,
             publicID: String?, systemID: String?
+        ) {
+            sawDeclaration = true
+            parser.abortParsing()
+        }
+
+        func parser(
+            _ parser: XMLParser, foundElementDeclarationWithName elementName: String, model: String
+        ) {
+            sawDeclaration = true
+            parser.abortParsing()
+        }
+
+        func parser(
+            _ parser: XMLParser, foundAttributeDeclarationWithName attributeName: String,
+            forElement elementName: String, type: String?, defaultValue: String?
+        ) {
+            sawDeclaration = true
+            parser.abortParsing()
+        }
+
+        func parser(
+            _ parser: XMLParser, foundNotationDeclarationWithName name: String,
+            publicID: String?, systemID: String?
+        ) {
+            sawDeclaration = true
+            parser.abortParsing()
+        }
+
+        func parser(
+            _ parser: XMLParser, foundUnparsedEntityDeclarationWithName name: String,
+            publicID: String?, systemID: String?, notationName: String?
         ) {
             sawDeclaration = true
             parser.abortParsing()

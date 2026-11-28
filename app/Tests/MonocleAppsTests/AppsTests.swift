@@ -1,17 +1,13 @@
 import XCTest
 import MonocleCore
+import MonocleTestSupport
 @testable import MonocleApps
 
-@MainActor
-final class Host: ProviderHost {
-    let storage: StorageRoot
-    var settings = Settings()
-    let clock: any MonocleClock = SystemClock()
-    var changes = 0
-    var prewarmed: [ItemIcon] = []
-    init(storage: StorageRoot) { self.storage = storage }
-    func providerDidChange(_ id: ProviderID) { changes += 1 }
-    func prewarmIcons(_ icons: [ItemIcon]) { prewarmed += icons }
+/// The shared recording host, with the name these tests have always used.
+typealias Host = RecordingProviderHost
+
+extension RecordingProviderHost {
+    var changes: Int { indexChanges.count }
 }
 
 /// Everything here runs on fake bundles in a temporary folder: no real app is listed, launched or revealed.
@@ -149,16 +145,17 @@ final class AppsTests: XCTestCase {
                         icon: .fileIcon(path: url.path), payload: .file(url))
         let registry = ActionRegistry()
         registry.register(AppActions(), for: [.app])
-        let actions = registry.actions(for: item, query: "th")
+        let host = RecordingActionHost()
+        let actions = registry.actions(for: item, query: "th", host: host)
         XCTAssertEqual(actions.map(\.id), [.open, .showInFinder])
         XCTAssertEqual(actions.map(\.title), ["Open", "Show in Finder"])
-        XCTAssertEqual(registry.defaultAction(for: item, query: "th")?.id, .open)
-        let host = RecordingActionHost()
+        XCTAssertEqual(actions.map(\.isDefault), [true, false], "this module owns the .app kind: Open is what Return runs")
+        XCTAssertEqual(registry.defaultAction(for: item, query: "th", host: host)?.id, .open)
         XCTAssertEqual(actions[0].perform(ActionContext(item: item, query: "th", host: host)), .dismiss)
         XCTAssertEqual(actions[1].perform(ActionContext(item: item, query: "th", host: host)), .dismiss)
         XCTAssertEqual(host.effects, [.open(url), .reveal(url)])
         // Nothing for an item without a file.
-        XCTAssertTrue(AppActions().actions(for: Item(id: item.id, kind: .app, title: "x"), query: "").isEmpty)
+        XCTAssertTrue(AppActions().actions(for: ActionContext(item: Item(id: item.id, kind: .app, title: "x"), query: "", host: host)).isEmpty)
     }
 
     /// Listing the standard application folders is allowed; only counts are asserted, no name is printed.
@@ -176,6 +173,43 @@ final class AppsTests: XCTestCase {
         registrar.register(modules: [AppsModule.self])
         XCTAssertEqual(registrar.providers.map(\.id), ["apps"])
         let item = Item(id: ItemID(provider: "apps", key: "/x.app"), kind: .app, title: "x", payload: .file(URL(fileURLWithPath: "/x.app")))
-        XCTAssertEqual(registrar.actions.actions(for: item, query: "").map(\.id), [.open, .showInFinder])
+        XCTAssertEqual(registrar.actions.actions(for: item, query: "", host: RecordingActionHost()).map(\.id), [.open, .showInFinder])
+    }
+
+    /// A learned pick the top 50 cut off comes back with the score the full scan would give it.
+    func testCandidateForAnIdCarriesTheRealTextScore() throws {
+        for i in 0..<60 { try makeApp("Applications/C\(i).app") }
+        let target = try makeApp("Applications/Zed Catalog.app")
+        let provider = AppsProvider(folders: [folder("Applications")], allowList: [], watchFolders: false, home: root.path)
+        provider.rescanNow()
+        var rows: [Candidate] = []
+        provider.query(Query(raw: "c"), into: &rows)
+        XCTAssertEqual(rows.count, 50)
+        XCTAssertFalse(rows.contains { $0.item.id.key == target }, "cut off by the top 50")
+        let id = ItemID(provider: "apps", key: target)
+        let row = try XCTUnwrap(provider.candidate(for: id, query: Query(raw: "c")))
+        XCTAssertEqual(row.score, ReferenceScorer.score(name: "Zed Catalog", query: "c", config: .apps))
+        XCTAssertEqual(row.item, provider.item(for: id))
+        XCTAssertNil(provider.candidate(for: id, query: Query(raw: "q")), "it does not match: nothing to bring back")
+        XCTAssertNil(provider.candidate(for: ItemID(provider: "apps", key: "/gone.app"), query: Query(raw: "c")))
+        XCTAssertNil(provider.candidate(for: id, query: Query(raw: "")))
+    }
+
+    /// A link to a bundle is judged by the bundle: a hidden LINK to a visible app is listed
+    /// (the shape of /Applications/Safari.app), a link to a hidden or background-only bundle is not.
+    func testASymbolicLinkIsJudgedByItsTarget() throws {
+        let fm = FileManager.default
+        let real = try makeApp("Elsewhere/Browser.app")
+        let helper = try makeApp("Elsewhere/Agent.app", info: ["LSBackgroundOnly": true])
+        try fm.createDirectory(atPath: folder("Applications"), withIntermediateDirectories: true)
+        let link = folder("Applications/Browser.app"), helperLink = folder("Applications/Agent.app")
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: real)
+        try fm.createSymbolicLink(atPath: helperLink, withDestinationPath: helper)
+        // Hide the link itself, as the system does for Safari's.
+        XCTAssertEqual(lchflags(link, UInt32(UF_HIDDEN)), 0)
+        XCTAssertFalse(AppScanner.isHiddenHelper(link))
+        XCTAssertTrue(AppScanner.isHiddenHelper(helperLink))
+        let records = AppScanner.scan(folders: [folder("Applications")])
+        XCTAssertEqual(records.map(\.path), [link], "the listed path, not the target, is the id")
     }
 }

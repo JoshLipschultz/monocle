@@ -246,8 +246,13 @@ final class FailingStorage: SearchStorage {
          "fallbackIDs":["ok", 3, "ghost", "google"],
          "futureKey":{"anything":1}}
         """
-        let store = SearchEngineStore(storage: InMemorySearchStorage(Data(json.utf8)))
-        #expect(store.loadIssue == nil)
+        let storage = InMemorySearchStorage(Data(json.utf8))
+        let store = SearchEngineStore(storage: storage)
+        // Eight rows are unusable (six in "custom", one each in the two id
+        // lists). The good rows are used, and the original bytes are kept.
+        #expect(store.loadIssue == .skippedRows(8))
+        #expect(storage.preserved == Data(json.utf8))
+        #expect(!store.isEditingBlocked)
         let t = store.table
         #expect(t.engine(id: "ok") == SearchEngine(id: "ok", keyword: "ok", name: "Fine", urlTemplate: "https://ok.example/?q={searchTerms}"))
         #expect(t.engine(id: "broken") != nil)                 // shown so the user can fix it…

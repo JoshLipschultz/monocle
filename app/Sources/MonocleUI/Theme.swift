@@ -94,7 +94,7 @@ public struct Theme: Codable, Sendable, Equatable {
                    title: .init(font: "System", size: 18, color: "#F0EEE6FF", selectedColor: "#141413FF"),
                    subtitle: .init(font: "System", size: 12, color: "#B0AEA5FF", selectedColor: "#141413E0"),
                    shortcut: .init(font: "System", size: 14, color: "#D97757FF", selectedColor: "#141413FF")),
-        list: .init(indicatorColor: "#B0AEA580", indicatorWidth: 3))
+        list: .init(indicatorColor: "#B0AEA599", indicatorWidth: 3))
 }
 
 /// What happened while reading one theme file.
@@ -461,6 +461,7 @@ extension Theme {
         add("caret / search box", search.caret, on: searchBG, 3, false, win + [search.caret, search.background])
         out.append(ContrastPair(pair: "selected row fill / window", ratio: RGBA.contrast(selBG, base), required: 3,
                                 isText: false, dependsOnSystemColours: (win + [row.selectedBackground]).contains(where: ThemeColor.isSystem)))
+        add("position indicator / window", list.indicatorColor, on: base, 3, false, win + [list.indicatorColor])
         return out
     }
 }

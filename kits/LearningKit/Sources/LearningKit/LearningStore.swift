@@ -1,359 +1,284 @@
 import Foundation
 import Synchronization
 
-/// The launcher's memory of what the user picks: learned "typed this, picked
-/// that" associations with a two-in-a-row hard override, weaker boosts for
-/// neighbouring queries, and decayed global usage. Safe to use from any
-/// thread; nothing is async.
-///
-/// - `adjust(query:candidates:)` runs per keystroke: a short lock, no I/O.
-/// - `recordPick`, `forget…`, `resetAll` run when the user acts; they schedule
-///   a write through the injected `LearningScheduler` and return at once.
-/// - `init` reads storage synchronously; `flush()` writes synchronously.
-///   Both belong off the keystroke path (init at launch, flush at quit).
-///
-/// Lifetime: scheduled writes hold the store weakly. Call `flush()` before
-/// releasing the last reference, or a pending debounced write is dropped.
+/// One learned (query, item) association, for a settings screen.
+public struct LearnedPick: Sendable, Equatable, Hashable {
+    /// The normalised query ("ch").
+    public var query: String
+    public var itemID: String
+    /// Times this item was picked for this query.
+    public var count: Int
+    public var lastUsed: Date
+    /// True if this item is the hard override (ranked first) for this query.
+    public var isOverride: Bool
+}
+
+/// Global usage of one item, for a settings screen.
+public struct ItemUsage: Sendable, Equatable, Hashable {
+    public var itemID: String
+    /// Decayed use count now (one use counts 1, halving every half-life).
+    public var score: Double
+    public var lastUsed: Date
+}
+
+/// What the store would promote for a query: the adapter makes sure these
+/// ids are in the top-K it passes to `adjust` (the engine may not rank a
+/// learned item in its top 50 for a one-letter query).
+public struct LearnedItems: Sendable, Equatable {
+    /// The hard override for this exact query, if any.
+    public var overrideID: String?
+    /// Items with a learned boost for this query or a neighbour, strongest first
+    /// (includes the override).
+    public var boostedIDs: [String]
+}
+
+/// The launcher's memory of what the user picks. Thread-safe; every method
+/// takes a short internal lock. See README.md for the model.
 public final class LearningStore: Sendable {
+    public let tuning: LearningTuning
+    /// What happened when the file was read at start-up.
+    public let loadStatus: LoadStatus
 
-    private struct State {
-        var model: LearningModel
-        /// Reused per keystroke: normalised query bytes.
-        var queryBytes: [UInt8]
-        /// Reused per keystroke: learned boosts by item.
-        var boosts: [String: Double]
-        var generation: UInt64 = 0
-        var savedGeneration: UInt64 = 0
-        var writePending = false
-        var writesEnabled: Bool
-        var needsSetAside: Bool
-        var lastWriteError: String?
-    }
-
-    private let state: Mutex<State>
-    /// Serialises writes (snapshot, encode, write) so they land in order.
+    private let model: Mutex<Model>
     private let writeLock = Mutex(())
     private let storage: any LearningStorage
     private let clock: any LearningClock
     private let scheduler: any LearningScheduler
 
-    /// The effective (sanitised) configuration.
-    public let config: LearningConfig
-    /// How loading went.
-    public let loadOutcome: LoadOutcome
-
-    /// Reads `storage` synchronously. Never throws: unreadable storage gives
-    /// an empty store and is reported in `loadOutcome`.
-    public init(
-        config: LearningConfig,
-        storage: any LearningStorage,
-        clock: any LearningClock = SystemLearningClock(),
-        scheduler: any LearningScheduler = DispatchLearningScheduler()
-    ) {
-        let config = config.sanitized
-        self.config = config
+    /// Creates the store and reads its file synchronously (call off the main
+    /// thread at launch if the file might be large; typical files are KBs).
+    public init(storage: any LearningStorage,
+                clock: any LearningClock = SystemClock(),
+                scheduler: any LearningScheduler = DispatchScheduler(),
+                tuning: LearningTuning = LearningTuning()) {
+        self.tuning = tuning
         self.storage = storage
         self.clock = clock
         self.scheduler = scheduler
-        let now = clock.now().timeIntervalSinceReferenceDate
-        var model = LearningModel(config: config)
-        var writesEnabled = true
-        var needsSetAside = false
-        let outcome: LoadOutcome
-        switch Result(catching: { () throws(LearningStorageReadError) -> Data? in try storage.read() }) {
-        case .success(let data?) where !data.isEmpty:
-            switch Result(catching: { () throws(LearningDecodeError) -> LearningModel in
-                try LearningCodec.decode(data, config: config, now: now)
-            }) {
-            case .success(let decoded):
-                model = decoded
-                outcome = .loaded(queries: decoded.queries.count, items: decoded.usage.count)
-            case .failure(.unsupportedVersion(let v)):
-                outcome = .recovered(reason: "unsupported format version \(v)")
-                needsSetAside = true
-            case .failure(.malformed(let reason)):
-                outcome = .recovered(reason: reason)
-                needsSetAside = true
+        let now = clock.now().timeIntervalSince1970
+        var m = Model(tuning: tuning)
+        var status: LoadStatus
+        do {
+            switch try storage.read(maxBytes: tuning.maxFileBytes) {
+            case .absent:
+                status = .noFile
+            case .tooLarge:
+                status = .corruptMovedAside
+            case .data(let data):
+                switch Codec.decode(data, tuning: tuning, now: now) {
+                case .ok(let loaded, let dropped):
+                    m = loaded
+                    status = dropped == 0 ? .loaded : .repaired(droppedEntries: dropped)
+                    if dropped > 0 { m.dirty = true }
+                case .corrupt:
+                    status = .corruptMovedAside
+                case .newer(let v):
+                    status = .newerVersionMovedAside(version: v)
+                }
             }
-        case .success:
-            outcome = .empty
-        case .failure(.tooLarge(let bytes)):
-            outcome = .recovered(reason: "file too large (\(bytes) bytes)")
-            needsSetAside = true
-        case .failure(.unreadable(let reason)):
-            outcome = .readFailed(reason: reason)
-            writesEnabled = false
+        } catch {
+            status = .unreadable(reason: String(describing: error))
         }
-        self.loadOutcome = outcome
-        var queryBytes: [UInt8] = []
-        queryBytes.reserveCapacity(QueryNormalizer.maxInputBytes)
-        var boosts: [String: Double] = [:]
-        boosts.reserveCapacity(Self.boostCapacity(config))
-        self.state = Mutex(State(
-            model: model, queryBytes: queryBytes, boosts: boosts,
-            writesEnabled: writesEnabled, needsSetAside: needsSetAside))
+        switch status {
+        case .corruptMovedAside, .newerVersionMovedAside:
+            let tag: String
+            if case .newerVersionMovedAside(let v) = status { tag = "v\(v)" } else { tag = "corrupt" }
+            do { try storage.quarantine(tag: tag) } catch {
+                status = .unreadable(reason: "could not move aside: \(error)")
+            }
+        default: break
+        }
+        if case .unreadable = status { m.persistenceDisabled = true }
+        self.loadStatus = status
+        self.model = Mutex(m)
+        if m.dirty { scheduleSave() }
     }
 
-    /// Most distinct items `gather` can produce, so the reused dictionary
-    /// never grows on the keystroke path.
-    private static func boostCapacity(_ c: LearningConfig) -> Int {
-        (1 + c.maxCarryDistance + c.maxExtensionsScanned) * c.maxPicksPerQuery
-    }
+    // MARK: Hot path
 
-    // MARK: Keystroke path
-
-    /// Re-scores and re-orders the engine's top-K in place.
+    /// Re-scores the engine's top-K for `query` and sorts it into final order.
     ///
-    /// For each candidate: `score = textScore + learnedBonus + usageBonus`,
-    /// where (with M = `clearTextMargin`)
-    /// - `learnedBonus = M * boostWeight * b`, b in 0...1 the larger of the
-    ///   exact-query boost and any neighbour boost (`carryFactor^distance`);
-    /// - `usageBonus = M * usageWeight * s / (s + usageHalfSaturation)`, s the
-    ///   decayed usage score; always below M.
-    /// The override owner for this exact query, if present, is placed first
-    /// with its score raised to at least one M above every other. The rest are
-    /// ordered by score, then kind (app, file, other), then their incoming
-    /// order (stable).
+    /// For each candidate: `score = textScore + learnedBoost + usageBonus`,
+    /// where `learnedBoost` is the strongest of the exact query's pick boost and
+    /// the weaker carried boosts from its prefixes/extensions, and `usageBonus`
+    /// (< one unit) is the global frecency tie-breaker. The item that is the
+    /// hard override for this exact query (if present) goes first. Ties break
+    /// on `kind`, then on the incoming order.
     ///
-    /// Cost: normalising the query (in place, allocation-free for ASCII), a
-    /// bounded set of hash probes for the query and its neighbours, two
-    /// dictionary lookups per candidate (learned boosts, usage), one `exp2`
-    /// per candidate with usage, and an in-place insertion sort (K² / 4
-    /// comparisons on average; about 600 for K = 50, fewer when the input is
-    /// nearly sorted). No heap allocation for ASCII queries, provided the
-    /// caller's array is uniquely referenced (otherwise Swift copies it once).
-    /// Measured figures are in the README.
+    /// Cost (K = 50, ASCII query): one key normalisation into a stack buffer,
+    /// one trie walk, one id hash lookup per candidate, integer compares
+    /// against at most (1 + maxNeighbourQueries) x maxPicksPerQuery picks, and
+    /// an in-place insertion sort. No heap allocation once the store is warm
+    /// and `candidates` is uniquely referenced (else one copy-on-write).
+    /// Non-ASCII queries allocate during normalisation; K > 64 uses the
+    /// standard library sort.
     public func adjust(query: String, candidates: inout [Candidate]) {
-        let now = clock.now().timeIntervalSinceReferenceDate
-        state.withLock { s in
-            let learnable = QueryNormalizer.normalize(query, into: &s.queryBytes)
-            // Take the reused buffers out of `s` (no copy: they are swapped
-            // and only retained), so nothing below overlaps an access to `s`.
-            var boosts: [String: Double] = [:]
-            swap(&boosts, &s.boosts)
-            boosts.removeAll(keepingCapacity: true)
-            let model = s.model
-            var override: String?
-            if learnable {
-                let bytes = s.queryBytes
-                override = bytes.withUnsafeBufferPointer { buf in
-                    model.gather(buf, count: buf.count, now: now, into: &boosts)
+        let now = clock.now().timeIntervalSince1970
+        QueryNormalizer.withNormalized(query) { key in
+            model.withLock { m in m.adjust(key: key, candidates: &candidates, now: now) }
+        }
+    }
+
+    // MARK: Recording
+
+    /// Records that the user picked `itemID` after typing `query`. Updates the
+    /// pick count, the run/override state for the exact query, and the item's
+    /// global usage. An empty query updates usage only. Schedules a save.
+    public func recordPick(query: String, itemID: String) {
+        let now = clock.now().timeIntervalSince1970
+        let changed = QueryNormalizer.withNormalized(query) { key in
+            model.withLock { m in m.recordPick(key: key, id: itemID, now: now) }
+        }
+        if changed { markDirty() }
+    }
+
+    /// The override and boosted ids for `query` (allocates; once per keystroke
+    /// at most, before asking the engine for its top-K).
+    public func learnedItems(for query: String) -> LearnedItems {
+        QueryNormalizer.withNormalized(query) { key in
+            model.withLock { m -> LearnedItems in
+                let owner = m.collectContributions(key)
+                var best: [Int32: Double] = [:]
+                for c in m.contrib {
+                    for p in m.queries[Int(c.query)].picks {
+                        let b = (1 - exp2(-Double(p.count))) * c.factor
+                        best[p.item] = max(best[p.item] ?? 0, b)
+                    }
                 }
-            }
-            Self.score(&candidates, model: model, boosts: boosts, override: override, now: now)
-            swap(&boosts, &s.boosts)
-        }
-        Self.sort(&candidates)
-    }
-
-    private static func score(_ candidates: inout [Candidate], model: LearningModel,
-                              boosts: [String: Double], override: String?, now: Double) {
-        let c = model.config
-        let margin = c.clearTextMargin
-        let learnedScale = margin * c.boostWeight
-        let usageScale = margin * c.usageWeight
-        let hasBoosts = !boosts.isEmpty
-        var overrideIndex = -1
-        var bestOther = -Double.infinity
-        for i in candidates.indices {
-            let id = candidates[i].id
-            let text = candidates[i].textScore.isNaN ? -Double.infinity : candidates[i].textScore
-            var learned = 0.0
-            if hasBoosts, let b = boosts[id] { learned = learnedScale * b }
-            var used = 0.0
-            if let u = model.usage[id] {
-                let sc = model.usageScore(u, now: now)
-                used = usageScale * (sc / (sc + c.usageHalfSaturation))
-            }
-            candidates[i].learnedBonus = learned
-            candidates[i].usageBonus = used
-            candidates[i].score = text + learned + used
-            candidates[i].isOverride = false
-            if overrideIndex < 0, let override, id == override {
-                overrideIndex = i
-            } else if candidates[i].score > bestOther {
-                bestOther = candidates[i].score
-            }
-        }
-        if overrideIndex >= 0 {
-            candidates[overrideIndex].isOverride = true
-            if bestOther > -Double.infinity {
-                candidates[overrideIndex].score = max(candidates[overrideIndex].score, bestOther + margin)
+                let ordered = best.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+                return LearnedItems(overrideID: owner >= 0 ? m.items[Int(owner)].id : nil,
+                                    boostedIDs: ordered.map { m.items[Int($0.key)].id })
             }
         }
     }
 
-    /// Stable in-place insertion sort: override first, then score descending,
-    /// then kind. Allocation-free.
-    private static func sort(_ candidates: inout [Candidate]) {
-        @inline(__always)
-        func before(_ a: Candidate, _ b: Candidate) -> Bool {
-            if a.isOverride != b.isOverride { return a.isOverride }
-            if a.score != b.score { return a.score > b.score }
-            return a.kind.rawValue < b.kind.rawValue
-        }
-        guard candidates.count > 1 else { return }
-        candidates.withUnsafeMutableBufferPointer { buf in
-            for i in 1..<buf.count {
-                var j = i
-                while j > 0, before(buf[j], buf[j - 1]) {
-                    buf.swapAt(j, j - 1)
-                    j -= 1
-                }
-            }
-        }
-    }
+    // MARK: Forgetting
 
-    // MARK: Mutations
-
-    /// Records that the user picked `item` after typing `query`. Call when a
-    /// result is actioned (Return or an action from the Tab list), not on
-    /// selection. Schedules a debounced write.
+    /// Forgets that `itemID` was picked for exactly `query` (its boost and, if
+    /// it was the override, the override). Global usage is kept, and so are
+    /// picks of the item under neighbouring queries, which may still carry a
+    /// weaker boost to `query`. Returns false if there was no such pick (e.g.
+    /// the row was boosted only by a neighbour): the adapter can then offer
+    /// `forget(itemID:)` instead.
     @discardableResult
-    public func recordPick(query: String, item: String) -> PickOutcome {
-        let now = clock.now().timeIntervalSinceReferenceDate
-        let key = QueryNormalizer.normalize(query)
-        let (outcome, schedule) = state.withLock { s -> (PickOutcome, TimeInterval?) in
-            let outcome = s.model.recordPick(key: key, item: item, now: now)
-            guard outcome.learned || s.model.usage[item] != nil else { return (outcome, nil) }
-            return (outcome, Self.noteMutation(&s, prompt: false, config: config))
+    public func forget(query: String, itemID: String) -> Bool {
+        let now = clock.now().timeIntervalSince1970
+        let changed = QueryNormalizer.withNormalized(query) { key in
+            model.withLock { m in m.forget(key: key, id: itemID, now: now) }
         }
-        if let schedule { scheduleWrite(after: schedule) }
-        return outcome
-    }
-
-    /// The "Forget" action on a result: undoes what was learned about `item`
-    /// for `query`, including its override, and by default for the learned
-    /// queries within carry distance that would still boost it here. Usage
-    /// is kept. Writes promptly. Returns whether anything was removed.
-    @discardableResult
-    public func forget(query: String, item: String, includingNeighbours: Bool = true) -> Bool {
-        guard let key = QueryNormalizer.normalize(query), !key.isEmpty else { return false }
-        return mutate { $0.forget(item: item, forKey: key, includingNeighbours: includingNeighbours) }
-    }
-
-    /// Removes every trace of `item` (all queries and usage). Writes promptly.
-    @discardableResult
-    public func forget(item: String) -> Bool {
-        mutate { $0.forget(item: item) }
-    }
-
-    /// Removes every item for which `shouldRemove` returns true, for example
-    /// items whose file no longer exists. `shouldRemove` runs under the store's
-    /// lock: keep it cheap, or collect ids with `learnedPicks()` and
-    /// `usageEntries()` first and call `forget(item:)`. Returns the count.
-    @discardableResult
-    public func removeItems(where shouldRemove: (String) -> Bool) -> Int {
-        var count = 0
-        _ = mutate { model in
-            count = model.removeItems(where: shouldRemove)
-            return count > 0
-        }
-        return count
-    }
-
-    /// Forgets everything. Writes promptly.
-    public func resetAll() {
-        _ = mutate { model in
-            guard !model.isEmpty else { return false }
-            model.removeAll()
-            return true
-        }
-    }
-
-    private func mutate(_ body: (inout LearningModel) -> Bool) -> Bool {
-        let (changed, schedule) = state.withLock { s -> (Bool, TimeInterval?) in
-            guard body(&s.model) else { return (false, nil) }
-            return (true, Self.noteMutation(&s, prompt: true, config: config))
-        }
-        if let schedule { scheduleWrite(after: schedule) }
+        if changed { markDirty() }
         return changed
     }
 
-    /// Marks a change; returns the delay to schedule a write with, if needed.
-    private static func noteMutation(_ s: inout State, prompt: Bool, config: LearningConfig) -> TimeInterval? {
-        s.generation &+= 1
-        guard s.writesEnabled else { return nil }
-        if prompt { s.writePending = true; return 0 }
-        if s.writePending { return nil }
-        s.writePending = true
-        return config.debounceInterval
+    /// Forgets `itemID` everywhere: every query's pick of it and its usage.
+    public func forget(itemID: String) {
+        forget(itemIDs: [itemID])
     }
 
-    private func scheduleWrite(after delay: TimeInterval) {
-        scheduler.schedule(after: delay) { [weak self] in
-            guard let self else { return }
-            do {
-                try self.write()
-            } catch {
-                self.state.withLock { $0.lastWriteError = String(describing: error) }
-            }
-        }
+    /// Forgets several items everywhere (e.g. ones the index reports deleted).
+    public func forget(itemIDs: Set<String>) {
+        let now = clock.now().timeIntervalSince1970
+        if model.withLock({ $0.forget(ids: itemIDs, now: now) }) { markDirty() }
+    }
+
+    /// Forgets every stored item for which `isGone` returns true. `isGone` runs
+    /// outside the lock, so it may do I/O (e.g. check that a path exists).
+    public func forgetItems(where isGone: (String) -> Bool) {
+        let ids = model.withLock { m in m.items.map(\.id) }
+        let gone = Set(ids.filter(isGone))
+        if !gone.isEmpty { forget(itemIDs: gone) }
+    }
+
+    /// Forgets everything.
+    public func resetAll() {
+        model.withLock { $0.reset() }
+        markDirty()
     }
 
     // MARK: Listing
 
-    /// Every learned pair, most recently used first.
+    /// Every learned (query, item) pair, by query then count (highest first).
     public func learnedPicks() -> [LearnedPick] {
-        state.withLock { $0.model }.learnedPicks()
+        model.withLock { m in
+            var out: [LearnedPick] = []
+            for q in m.queries {
+                for p in q.picks {
+                    out.append(LearnedPick(query: q.key, itemID: m.items[Int(p.item)].id, count: Int(p.count),
+                                           lastUsed: Date(timeIntervalSince1970: p.lastUsed),
+                                           isOverride: p.item == q.owner))
+                }
+            }
+            return out.sorted {
+                if $0.query != $1.query { return $0.query < $1.query }
+                if $0.count != $1.count { return $0.count > $1.count }
+                return $0.itemID < $1.itemID
+            }
+        }
     }
 
-    /// Every item with usage, highest decayed score first.
-    public func usageEntries() -> [UsageEntry] {
-        let now = clock.now().timeIntervalSinceReferenceDate
-        return state.withLock { $0.model }.usageEntries(now: now)
+    /// Global usage of every remembered item, highest score first.
+    public func usage() -> [ItemUsage] {
+        let now = clock.now().timeIntervalSince1970
+        return model.withLock { m in
+            m.items.map { ItemUsage(itemID: $0.id, score: m.decayedUsage($0, now: now),
+                                    lastUsed: Date(timeIntervalSince1970: $0.usageAt)) }
+                .sorted { $0.score != $1.score ? $0.score > $1.score : $0.itemID < $1.itemID }
+        }
     }
 
     // MARK: Persistence
 
-    /// True when there are changes not yet written.
-    public var hasUnsavedChanges: Bool {
-        state.withLock { $0.generation != $0.savedGeneration }
-    }
+    /// True if a change has not been handed to storage yet (false while the
+    /// latest snapshot is being written; true again if that write fails).
+    public var hasUnsavedChanges: Bool { model.withLock { $0.dirty } }
 
-    /// False when loading hit an I/O error and the store will not write.
-    public var writesEnabled: Bool { state.withLock { $0.writesEnabled } }
+    /// The error from the last failed background save, if the latest save failed.
+    public var lastSaveError: String? { model.withLock { $0.lastSaveError } }
 
-    /// The error from the most recent failed background write, cleared by
-    /// the next successful one. The data stays dirty and is retried on the
-    /// next mutation or `flush()`.
-    public var lastWriteError: String? { state.withLock { $0.lastWriteError } }
-
-    /// Writes now if anything changed. Call at quit and before releasing the
-    /// store. Throws the storage's error; a no-op when writes are disabled.
+    /// Writes pending changes now (call on quit). Throws the storage error; the
+    /// changes then stay pending and are retried on the next save.
     public func flush() throws {
-        try write()
+        try writeLock.withLock { _ in
+            let snapshot: Model? = model.withLock { m in
+                m.saveScheduled = false
+                guard m.dirty, !m.persistenceDisabled else { return nil }
+                m.dirty = false
+                // Copy-on-write: shares the arrays until the next mutation.
+                // Drop the copy's hold on the hot-path scratch buffers so an
+                // `adjust` during the write does not copy them.
+                var copy = m
+                copy.contrib = []
+                copy.bfs = []
+                return copy
+            }
+            guard let snapshot else { return }
+            do {
+                try storage.write(Codec.encode(snapshot))
+                model.withLock { $0.lastSaveError = nil }
+            } catch {
+                model.withLock { m in
+                    m.dirty = true
+                    m.lastSaveError = String(describing: error)
+                }
+                throw error
+            }
+        }
     }
 
-    private func write() throws {
-        try writeLock.withLock { _ in
-            let now = clock.now().timeIntervalSinceReferenceDate
-            // O(1) snapshot under the lock (copy-on-write); pruning and
-            // encoding happen on the copy, outside it, so a keystroke never
-            // waits for them. The live model is pruned at the next launch.
-            let snapshot = state.withLock { s -> (LearningModel, UInt64, Bool)? in
-                s.writePending = false
-                guard s.writesEnabled, s.generation != s.savedGeneration else { return nil }
-                return (s.model, s.generation, s.needsSetAside)
-            }
-            guard let (snapshotModel, generation, needsSetAside) = snapshot else { return }
-            var model = snapshotModel
-            let pruned = model.prune(now: now)
-            let data = try LearningCodec.encode(model)
-            if needsSetAside {
-                try storage.setAside()
-                state.withLock { $0.needsSetAside = false }
-            }
-            try storage.write(data)
-            // Adopt the pruned copy if nothing changed meanwhile, so expired
-            // entries also leave memory in a long session. The swap is O(1);
-            // the old model is released after the lock is dropped.
-            var replacement = model
-            state.withLock { s in
-                s.savedGeneration = generation
-                s.lastWriteError = nil
-                if pruned > 0, s.generation == generation { swap(&s.model, &replacement) }
-            }
+    private func markDirty() {
+        let schedule = model.withLock { m -> Bool in
+            m.dirty = true
+            guard !m.saveScheduled, !m.persistenceDisabled else { return false }
+            m.saveScheduled = true
+            return true
+        }
+        if schedule { scheduleSave() }
+    }
+
+    private func scheduleSave() {
+        model.withLock { $0.saveScheduled = true }
+        scheduler.schedule(after: max(0, tuning.saveDebounce)) { [weak self] in
+            try? self?.flush()
         }
     }
 }

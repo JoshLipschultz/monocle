@@ -4,7 +4,9 @@ import Foundation
 /// Pure string inspection: nothing is resolved, fetched or opened.
 ///
 /// Accepted:
-/// - `http://…` / `https://…` with a host (any other scheme is never offered);
+/// - `http://…` / `https://…` with a well-formed host and port (a single
+///   label such as `http://intranet` is fine; any other scheme is never
+///   offered);
 /// - `localhost`, an IPv4 address or a bracketed IPv6 address, each with an
 ///   optional `:port`, path, query and fragment (these get `http://`);
 /// - a dotted host whose last label is a known top-level domain or any
@@ -14,10 +16,13 @@ import Foundation
 ///   `http://`).
 ///
 /// Deliberately rejected: anything containing whitespace, e-mail addresses,
-/// unknown endings (`notes.txt`, `report.pdf`), and endings that are both a
-/// TLD and a common file extension (`main.rs`, `readme.md`, `setup.py`,
-/// `a.zip`) unless the text also has a `www.` prefix, a port, a path, or
-/// three or more labels.
+/// out-of-range ports and IPv4 octets, unknown endings (`notes.txt`,
+/// `report.pdf`), and endings that are both a TLD and a common file or bundle
+/// extension (`main.rs`, `readme.md`, `setup.py`, `a.zip`, `Safari.app`,
+/// `archive.tar.gz`) unless the text also has a scheme, a `www.` prefix, a
+/// port or a path. So `cash.app` needs `www.cash.app`, `cash.app/` or
+/// `https://cash.app`: in a file launcher the bundle name is the likelier
+/// meaning.
 ///
 /// Cost: one pass over the bytes plus, on a match, one string concatenation
 /// and one `URL(string:)`. Non-matches (the usual case while typing) return
@@ -41,18 +46,32 @@ public enum URLDetector {
         }
         if !sawDotOrColon && input != "localhost" && !input.hasPrefix("localhost/") { return nil }
 
-        // Explicit scheme.
+        // Explicit scheme: only when the text *starts* with scheme characters
+        // followed by "://". A "://" further along ("example.com/?next=https://x")
+        // belongs to the path or query of a scheme-less address.
+        var explicitScheme = false
+        var rest = Substring(input)
         if let r = input.range(of: "://") {
-            let scheme = input[..<r.lowerBound].lowercased()
-            guard scheme == "http" || scheme == "https" else { return nil }
-            guard let url = URL(string: input), let host = url.host, !host.isEmpty else { return nil }
-            return url
+            let scheme = input[..<r.lowerBound]
+            let isScheme = !scheme.isEmpty && scheme.utf8.allSatisfy {
+                ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || ($0 >= 0x30 && $0 <= 0x39)
+                    || $0 == 0x2B || $0 == 0x2D || $0 == 0x2E
+            }
+            if isScheme {
+                let lower = scheme.lowercased()
+                guard lower == "http" || lower == "https" else { return nil }
+                explicitScheme = true
+                rest = input[r.upperBound...]
+            }
         }
 
-        // Bare host[:port][/path][?query][#fragment].
-        let authorityEnd = input.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? input.endIndex
-        let authority = input[..<authorityEnd]
-        let hasRest = authorityEnd != input.endIndex
+        // host[:port][/path][?query][#fragment]
+        let authorityEnd = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? rest.endIndex
+        var authority = rest[..<authorityEnd]
+        let hasRest = authorityEnd != rest.endIndex
+        if explicitScheme, let at = authority.lastIndex(of: "@") {
+            authority = authority[authority.index(after: at)...]   // user info
+        }
         if authority.isEmpty || authority.contains("@") { return nil }
 
         let host: Substring
@@ -70,7 +89,7 @@ public enum URLDetector {
                 port = after.dropFirst()
             }
             guard port.map(isPort) ?? true else { return nil }
-            return make("http://", input)
+            return explicitScheme ? make("", input) : make("http://", input)
         } else if let colon = authority.lastIndex(of: ":") {
             host = authority[..<colon]
             port = authority[authority.index(after: colon)...]
@@ -83,20 +102,31 @@ public enum URLDetector {
         var hostText = host.lowercased()
         if hostText.hasSuffix(".") { hostText.removeLast() }
         if hostText.isEmpty { return nil }
-        if hostText == "localhost" { return make("http://", input) }
+        if !explicitScheme, hostText == "localhost" { return make("http://", input) }
 
         let labels = hostText.split(separator: ".", omittingEmptySubsequences: false)
-        guard labels.count >= 2 else { return nil }
         for label in labels where !isLabel(label) { return nil }
+        let lastIsNumeric = labels[labels.count - 1].utf8.allSatisfy { $0 >= 0x30 && $0 <= 0x39 }
+        let isIPv4 = labels.count == 4 && labels.allSatisfy({ isOctet($0) })
 
-        if labels.count == 4, labels.allSatisfy({ isOctet($0) }) { return make("http://", input) }
+        if explicitScheme {
+            // The scheme settles intent, so a single label ("http://intranet")
+            // and any ending are fine; the host and port must still be sane.
+            if lastIsNumeric && !isIPv4 { return nil }
+            return make("", input)
+        }
+
+        guard labels.count >= 2 else { return nil }
+        if isIPv4 { return make("http://", input) }
 
         let tld = String(labels[labels.count - 1])
         guard tld.utf8.allSatisfy({ $0 >= 0x61 && $0 <= 0x7A }) || tld.hasPrefix("xn--") else { return nil }
         if localTLDs.contains(tld) { return make("http://", input) }
 
-        let strongSignal = hasRest || port != nil || labels.count >= 3
         if ambiguousTLDs.contains(tld) {
+            // File names have several dots too ("archive.tar.gz"), so extra
+            // labels are not evidence; `www.`, a port or a path is.
+            let strongSignal = hasRest || port != nil || labels[0] == "www"
             return strongSignal ? make("https://", input) : nil
         }
         if tld.utf8.count == 2 || knownTLDs.contains(tld) || tld.hasPrefix("xn--") {
@@ -145,12 +175,13 @@ public enum URLDetector {
     static let ambiguousTLDs: Set<String> = [
         "md", "py", "rs", "sh", "so", "pl", "ps", "cc", "js", "ts", "cs", "rb", "go", "hs", "kt",
         "vb", "mm", "db", "gz", "xz", "bz", "zip", "mov", "ml", "pm", "st", "sc", "tf", "vi",
+        "app", "pub", "mobi",
     ]
 
     /// Common generic TLDs (two-letter endings are accepted without a list).
     static let knownTLDs: Set<String> = [
-        "com", "org", "net", "edu", "gov", "mil", "int", "info", "biz", "name", "pro", "mobi",
-        "dev", "app", "xyz", "tech", "online", "site", "store", "shop", "blog", "cloud", "page",
+        "com", "org", "net", "edu", "gov", "mil", "int", "info", "biz", "name", "pro",
+        "dev", "xyz", "tech", "online", "site", "store", "shop", "blog", "cloud", "page",
         "wiki", "news", "live", "design", "studio", "world", "today", "space", "club", "link",
         "click", "art", "agency", "systems", "network", "software", "tools", "zone", "email",
         "group", "company", "digital", "media", "social", "video", "games", "finance", "bank",
@@ -159,7 +190,7 @@ public enum URLDetector {
         "work", "works", "one", "plus", "team", "codes", "guru", "life", "land", "earth", "eco",
         "global", "city", "nyc", "london", "berlin", "paris", "tokyo", "swiss", "google",
         "apple", "foundation", "community", "chat", "money", "photos", "pics", "music", "film",
-        "house", "garden", "cafe", "bar", "pub", "wine", "beer", "pizza", "fit", "bike", "auto",
+        "house", "garden", "cafe", "bar", "wine", "beer", "pizza", "fit", "bike", "auto",
         "car", "cars", "audio", "fm", "tv", "io", "ai", "co", "me", "onion",
     ]
 }

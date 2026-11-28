@@ -54,26 +54,40 @@ final class ThemeTests: XCTestCase {
         }
     }
 
+    /// Pairs that are under their requirement and accepted, by theme and pair, with the reason.
+    /// Everything else must meet 4.5:1 (text) or 3:1 (state and position marks).
+    static let acceptedContrastExceptions: [String: String] = [
+        // The brief asks for exactly this clay orange; the dark text on it is 5.9:1 and the fill is unmistakable.
+        "Claude Light | selected row fill / window": "clay #D97757 on ivory is 2.96:1",
+    ]
+
     func testContrastOfAllSixThemes() throws {
+        var systemPairsUnderRequirement: [String] = []
         for theme in shipped().themes {
             let report = theme.contrastReport()
-            XCTAssertEqual(report.count, 11)
+            XCTAssertEqual(report.count, 12)
+            XCTAssertTrue(report.contains { $0.pair == "position indicator / window" && !$0.isText })
             for pair in report {
                 let label = "\(theme.name): \(pair.pair) is \(String(format: "%.2f", pair.ratio)):1"
+                let key = "\(theme.name) | \(pair.pair)"
                 if pair.dependsOnSystemColours {
-                    // Follows this Mac's accent and contrast settings, so only a floor is asserted.
+                    // These follow this Mac's accent colour and contrast setting and are measured against a
+                    // nominal backdrop (the real one is a blur of whatever is behind the panel), so a hard
+                    // 3:1 would make the suite depend on a system setting. A floor is asserted, and every
+                    // pair under its requirement is listed below instead of being passed over in silence.
                     XCTAssertGreaterThanOrEqual(pair.ratio, pair.isText ? 3 : 1.3, label + " (system colours)")
-                } else if pair.isText {
-                    XCTAssertGreaterThanOrEqual(pair.ratio, 4.5, label + ", text needs 4.5:1")
-                } else if theme.name == "Claude Light" && pair.pair == "selected row fill / window" {
-                    // Known and accepted: the clay orange on ivory is just under 3:1. The brief asks for
-                    // exactly this colour; the dark text on it is 5.9:1 and the fill is unmistakable.
+                    if !pair.passes { systemPairsUnderRequirement.append(label + " (needs \(pair.required))") }
+                } else if let reason = Self.acceptedContrastExceptions[key] {
+                    XCTAssertFalse(pair.passes, label + ": listed as an exception (\(reason)) but it passes; remove it from the list")
                     XCTAssertEqual(pair.ratio, 2.96, accuracy: 0.03, label)
                 } else {
-                    XCTAssertGreaterThanOrEqual(pair.ratio, 3, label + ", needs 3:1")
+                    XCTAssertGreaterThanOrEqual(pair.ratio, pair.required, label + ", needs \(pair.required):1")
                 }
             }
         }
+        // Printed on every run: the system-theme pairs that are under 3:1 or 4.5:1 with THIS Mac's colours.
+        print("CONTRAST system-colour pairs under their requirement on this Mac: "
+              + (systemPairsUnderRequirement.isEmpty ? "none" : systemPairsUnderRequirement.joined(separator: "; ")))
         // The maths itself.
         XCTAssertEqual(RGBA.contrast(RGBA(hex: "#000000")!, RGBA(hex: "#FFFFFF")!), 21, accuracy: 0.001)
         XCTAssertEqual(RGBA.contrast(RGBA(hex: "#141413")!, RGBA(hex: "#D97757")!), 5.90, accuracy: 0.02)

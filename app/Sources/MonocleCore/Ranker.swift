@@ -2,8 +2,9 @@ import Foundation
 
 /// One committed choice: the user typed `query` and ran an action on `item`.
 /// Fired for every commit path (Return, Command-digit, click, an action run
-/// from the Tab list). `query` is always the ITEM query, never the text typed
-/// to filter the action list.
+/// from the Tab list). `query` is always the ITEM query exactly as typed, never
+/// the text typed to filter the action list. Not fired for actions with
+/// `countsAsPick: false`, nor for one that only opens a further list or fails.
 public struct PickEvent: Sendable, Equatable {
     public var query: String
     public var item: Item
@@ -33,16 +34,42 @@ public struct PickEvent: Sendable, Equatable {
 /// (query "ch", item Chrome, position 1, topItemID Chess). On later "ch"
 /// queries `rerank` raises Chrome's score, and once the ranker decides the pick
 /// is an override it sets `pin = PinLevel.learned`, which puts Chrome on row 0.
-/// If Chrome would not even be among the providers' results for a query,
-/// `learnedItemIDs` names it and the pipeline fetches it from its provider.
+/// If Chrome is not among the providers' results for a query (each provider
+/// returns its best 50 at most), `learnedItemIDs` names it and the pipeline
+/// asks Chrome's provider for it WITH ITS REAL TEXT SCORE
+/// (`Provider.candidate(for:query:)`), so a boost adds to the right number.
 ///
-/// Called on the main actor inside the keystroke: answer from memory, never do I/O here.
+/// What the ranker is told about the text:
+/// - `query.raw` is the search field as typed. Key memory on
+///   `Query.key(for: query.raw)` (trimmed, lowercased).
+/// - `query.keyword` is non-nil when an EXCLUSIVE keyword is active
+///   ("w cats": only the web-search provider answers). A pick made under a
+///   keyword is remembered under its own raw text like any other; what a ranker
+///   must not do is carry memory from keyword-less texts ("w") over to it.
+///   The pipeline also refuses to inject an item whose provider is not routed.
+/// - `query.text` is the text being matched (without the exclusive keyword).
+///
+/// What `rerank` sees: on a keystroke, the synchronous rows of every routed
+/// provider (at most 50 each) plus the learned items that were brought back,
+/// before sorting and before the cut to 50. An item that does not match the
+/// text is never there: a learned id whose provider says it does not match is
+/// dropped. `rerank` is ALSO called with a subset of the rows for the same
+/// query: each streamed batch on its own, one provider's rows after its index
+/// changed, even a single row. So what it does to a candidate must depend only
+/// on that candidate and the query, never on which other rows are in the array.
+///
+/// Called on the main actor inside the keystroke: answer from memory, never do
+/// I/O here. Load the store in `registrar.onStart` and write it in the
+/// background and in `registrar.onStop`.
 @MainActor
 public protocol Ranker: AnyObject {
-    /// Items remembered for this query that must be considered even if no
-    /// provider returned them. Unknown or stale ids are dropped by the pipeline.
+    /// Items remembered for this query (or for a neighbouring one) that should
+    /// be considered even if no provider returned them. Unknown, stale and
+    /// non-matching ids are dropped by the pipeline.
     func learnedItemIDs(for query: Query) -> [ItemID]
-    /// Adjust `score` and/or `pin` of the candidates in place. Do not add or remove rows.
+    /// Adjust `score`, `pin` and/or `tieBreak` of the candidates in place. Do
+    /// not add or remove rows. For `tieBreak` add multiples of
+    /// `TieBreak.usageStep`; leave the provider's low 16 bits alone.
     func rerank(query: Query, candidates: inout [Candidate])
     func recordPick(_ event: PickEvent)
     /// Forget what was learned about an item: for one typed query, or for all (nil).

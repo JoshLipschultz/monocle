@@ -84,6 +84,9 @@ final class CurrencyTests: XCTestCase {
             ("0.5 jpy in eur", "0.003125 EUR"), ("3 jpy in eur", "0.01875 EUR"), ("0.001 usd in jpy", "0.128 JPY"),
             ("0.004 usd * 1", "0.004 USD"), ("-0.004 usd * 1", "-0.004 USD"), ("7.5 jpy * 1", "7.5 JPY"),
             ("0.05 eur * 1", "0.05 EUR"), ("0.5 eur * 1", "0.50 EUR"), ("1 eur / 3", "0.33 EUR"),
+            // Ordinary sub-unit amounts keep minor units; tiny ones get four digits, not ten.
+            ("$0.40 / 3", "0.13 USD"), ("$0.25 / 3", "0.08 USD"), ("$0.02 / 3", "0.006667 USD"), ("0.01 usd / 3", "0.003333 USD"),
+            ("0.055 eur * 1", "0.055 EUR"), ("1 jpy in eur", "0.00625 EUR"), ("$1e-20 * 1", "1e-20 USD"),
             ("1.005 usd * 1", "1.01 USD"), ("0 usd in eur", "0.00 EUR"), ("100 eur in jpy", "16,000 JPY"),
         ])
         let r = en.evaluate("0.5 jpy in eur")

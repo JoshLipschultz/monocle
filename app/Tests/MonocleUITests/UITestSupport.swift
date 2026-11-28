@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 import MonocleCore
+@_exported import MonocleTestSupport
 @testable import MonocleUI
 
 let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -129,11 +130,6 @@ struct Rig {
         }
         XCTAssertEqual(icons.cachedCount, all.count, "icons did not render")
     }
-}
-
-struct FixedClock: MonocleClock {
-    var date: Date
-    func now() -> Date { date }
 }
 
 /// Pixels of a rendered CGImage, top row first, RGBA.

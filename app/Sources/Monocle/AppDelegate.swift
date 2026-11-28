@@ -8,7 +8,8 @@ final class AppProviderHost: ProviderHost {
     let storage: StorageRoot
     let clock: any MonocleClock
     private let store: SettingsStore
-    var onProviderChange: ((ProviderID) -> Void)?
+    var onIndexChange: ((ProviderID) -> Void)?
+    var onKeywordsChange: ((ProviderID) -> Void)?
     var onPrewarm: (([ItemIcon]) -> Void)?
 
     init(storage: StorageRoot, store: SettingsStore, clock: any MonocleClock) {
@@ -17,7 +18,8 @@ final class AppProviderHost: ProviderHost {
         self.clock = clock
     }
     var settings: Settings { store.settings }
-    func providerDidChange(_ id: ProviderID) { onProviderChange?(id) }
+    func indexDidChange(_ id: ProviderID) { onIndexChange?(id) }
+    func keywordsDidChange(_ id: ProviderID) { onKeywordsChange?(id) }
     func prewarmIcons(_ icons: [ItemIcon]) { onPrewarm?(icons) }
 }
 
@@ -62,20 +64,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let ranker = registrar.ranker ?? PassthroughRanker()
         pipeline = QueryPipeline(providers: registrar.providers, ranker: ranker)
+        for (kind, rank) in registrar.kindRanks { pipeline.kindRank[kind] = rank }
         let icons = IconCache()
         let scale = NSScreen.main?.backingScaleFactor ?? 2
         launcher = LauncherController(theme: currentTheme, visibleRows: settings.settings.visibleRowCount, scale: scale,
                                       pipeline: pipeline, actions: registrar.actions, icons: icons,
                                       actionHost: SystemActionHost(ranker: ranker), recorder: recorder, clock: clock)
         panel = PanelController(launcher: launcher, theme: currentTheme, recorder: recorder)
+        panel.onShowSettings = { [weak self] in self?.showSettings() }
 
         providerHost = AppProviderHost(storage: storage, store: settings, clock: clock)
-        providerHost.onProviderChange = { [weak self] _ in
-            self?.pipeline.reloadKeywords()
-            self?.launcher.indexChanged()
-        }
+        // An index change re-asks that one provider and keeps the selected row where it is;
+        // a keyword change only re-reads the keyword table (it applies from the next keystroke).
+        providerHost.onIndexChange = { [weak self] id in self?.launcher.indexChanged(id) }
+        providerHost.onKeywordsChange = { [weak self] _ in self?.pipeline.reloadKeywords() }
         providerHost.onPrewarm = { icons.prewarm($0) }
-        for provider in registrar.providers { provider.start(host: providerHost) }
+        // Start handlers (stores of modules without a provider), then the providers.
+        registrar.startAll(host: providerHost)
 
         hotkey.onPress = { [weak self] entry, age in
             guard let self else { return }
@@ -99,22 +104,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         hotkey.teardown()
-        for provider in registrar?.providers ?? [] { provider.stop() }
+        registrar?.stopAll()
         timingLog?.flushNow()
     }
 
-    private func registerHotkey(_ chord: HotkeyChord) {
+    /// `isChange`: the user just picked another chord (as opposed to launch).
+    private func registerHotkey(_ chord: HotkeyChord, isChange: Bool = false) {
         let reg = hotkey.register(chord)
         Log.line("hotkey: \(reg.summary)")
         if reg.active == nil {
             Log.line("hotkey: NOT registered; use the status item to show the launcher")
-        } else if reg.usedFallback {
-            Log.line("hotkey: \(reg.requested) could not be registered, using \(reg.active!) instead")
+        } else if let active = reg.active, active != reg.requested {
+            Log.line("hotkey: \(reg.requested) could not be registered, using \(active) instead")
+            // A failed CHANGE goes back to the chord that was working, and settings.json goes back with it
+            // (the failure stays in the status menu). At launch the saved chord is left alone: whatever
+            // holds it now may be gone next time.
+            guard isChange else { return }
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.settings.settings.hotkey == reg.requested, self.hotkey.activeChord == active else { return }
+                    self.settings.update { $0.hotkey = active }
+                }
+            }
         }
     }
 
     private func settingsChanged(from old: Settings, to new: Settings) {
-        if old.hotkey != new.hotkey { registerHotkey(new.hotkey) }
+        if old.hotkey != new.hotkey, hotkey.activeChord != new.hotkey { registerHotkey(new.hotkey, isChange: true) }
         if old.themeName != new.themeName {
             currentTheme = themes.theme(named: new.themeName)
             panel.apply(theme: currentTheme)
@@ -126,11 +142,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func buildMenu() {
         menu = StatusMenuController { [unowned self] in
-            StatusMenuModel(hotkeyLine: self.hotkey.statusLine, themeNames: self.themes.themeNames,
-                            currentTheme: self.currentTheme.name,
-                            moduleCommands: self.registrar.menuCommands.map(\.title),
-                            problems: self.settings.settings.problems + self.themes.themeProblems)
+            // A hand edit of settings.json is picked up each time the menu opens.
+            self.settings.reloadIfChangedOnDisk()
+            return StatusMenuModel(hotkeyLine: self.hotkey.statusLine, themeNames: self.themes.themeNames,
+                                   currentTheme: self.currentTheme.name,
+                                   moduleCommands: self.registrar.menuCommands.map(\.title),
+                                   moduleCommandStates: self.registrar.menuCommands.map { $0.isChecked?() },
+                                   problems: (self.hotkey.lastFailure.map { ["Hotkey: " + $0] } ?? [])
+                                       + self.settings.settings.problems + self.themes.themeProblems,
+                                   hasIndexManagement: self.registrar.settingsPresenter != nil)
         }
+        menu.onManageIndex = { [unowned self] in self.registrar.settingsPresenter?.showIndexManagement() }
         menu.onShowLauncher = { [unowned self] in self.panel.show(fromHotkey: false) }
         menu.onPickTheme = { [unowned self] name in self.settings.update { $0.themeName = name } }
         menu.onSettings = { [unowned self] in self.showSettings() }
@@ -155,8 +177,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             presenter.showSettings()
             return
         }
-        // No settings window yet: show the file it would edit.
-        settings.save()
+        // No settings window yet: show the file it would edit. Edits made to it by hand are read
+        // first, and the file is only written when it does not exist yet (never over an edit).
+        settings.reloadIfChangedOnDisk()
+        if !FileManager.default.fileExists(atPath: storage.settingsFile.path) { settings.save() }
         NSWorkspace.shared.activateFileViewerSelecting([storage.settingsFile])
     }
 }

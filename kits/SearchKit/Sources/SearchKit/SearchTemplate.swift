@@ -31,6 +31,12 @@ public enum SearchTemplateError: Error, Equatable, Sendable {
 /// - in the path or fragment: the same, except a space becomes `%20`
 ///   (and `/` becomes `%2F`, so a query never adds path segments).
 /// Non-ASCII input is normalised to NFC before encoding.
+///
+/// Literal template text is made URL-safe at compile time: characters that
+/// are not legal in a URL (`[ ] | ^ " < > \ `` ` ``, non-ASCII, a `%` that
+/// does not start an escape) are percent-encoded, and a non-ASCII host is
+/// converted to punycode. The expansion is therefore always a strictly valid
+/// URL and the query is encoded exactly once.
 public struct SearchTemplate: Sendable, Equatable {
     public static let placeholder = "{searchTerms}"
 
@@ -57,7 +63,7 @@ public struct SearchTemplate: Sendable, Equatable {
     public init(_ template: String) throws(SearchTemplateError) {
         let raw = template.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { throw .empty }
-        let bytes = Array(raw.utf8)
+        var bytes = Array(raw.utf8)
         for b in bytes where b <= 0x20 || b == 0x7F { throw .invalidURL }
 
         // Scheme.
@@ -78,6 +84,18 @@ public struct SearchTemplate: Sendable, Equatable {
             throw .unsupportedScheme(nil)
         }
 
+        // An internationalised host is converted to its ASCII (punycode) form
+        // once, here, so expansion never has to.
+        let authorityEnd = bytes[schemeLength...].firstIndex(where: {
+            $0 == UInt8(ascii: "/") || $0 == UInt8(ascii: "?") || $0 == UInt8(ascii: "#")
+        }) ?? bytes.count
+        let authority = bytes[schemeLength..<authorityEnd]
+        if authority.contains(where: { $0 >= 0x80 }), !authority.contains(UInt8(ascii: "{")) {
+            guard let url = URL(string: String(decoding: bytes[..<authorityEnd], as: UTF8.self)),
+                  url.absoluteString.utf8.allSatisfy({ $0 < 0x80 }) else { throw .invalidURL }
+            bytes = Array(url.absoluteString.utf8) + bytes[authorityEnd...]
+        }
+
         // Segments.
         var segments: [Segment] = []
         var literal: [UInt8] = []
@@ -85,6 +103,8 @@ public struct SearchTemplate: Sendable, Equatable {
         var inAuthority = true
         var authorityLength = 0
         var termCount = 0
+        var sawFragment = false
+        var literalCount = 0
         var i = 0
         while i < bytes.count {
             let b = bytes[i]
@@ -96,7 +116,7 @@ public struct SearchTemplate: Sendable, Equatable {
                     throw .unknownPlaceholder(name)
                 }
                 if inAuthority { throw .placeholderInHost }
-                if !literal.isEmpty { segments.append(.literal(literal)); literal = [] }
+                if !literal.isEmpty { literalCount += literal.count; segments.append(.literal(literal)); literal = [] }
                 segments.append(.terms(context))
                 termCount += 1
                 i = close + 1
@@ -116,19 +136,50 @@ public struct SearchTemplate: Sendable, Equatable {
                     authorityLength += 1
                 }
             }
-            literal.append(b)
+            // Literal characters that are not legal in a URL are percent-
+            // encoded now. Otherwise `URL(string:)` would re-encode the whole
+            // component at expansion time, including the "%" of the already
+            // encoded query ("c%2B%2B" -> "c%252B%252B").
+            var mustEncode = false
+            if !inAuthority {
+                switch b {
+                case 0x80...,
+                     UInt8(ascii: "["), UInt8(ascii: "]"), UInt8(ascii: "|"), UInt8(ascii: "^"),
+                     UInt8(ascii: "\""), UInt8(ascii: "<"), UInt8(ascii: ">"), UInt8(ascii: "\\"),
+                     UInt8(ascii: "`"):
+                    mustEncode = true
+                case UInt8(ascii: "%"):
+                    mustEncode = !(i + 2 < bytes.count && Self.isHex(bytes[i + 1]) && Self.isHex(bytes[i + 2]))
+                case UInt8(ascii: "#"):
+                    mustEncode = sawFragment   // a second "#" inside the fragment
+                    sawFragment = true
+                default:
+                    break
+                }
+            }
+            if mustEncode {
+                literal.append(UInt8(ascii: "%"))
+                literal.append(Self.hex[Int(b >> 4)])
+                literal.append(Self.hex[Int(b & 0x0F)])
+            } else {
+                literal.append(b)
+            }
             i += 1
         }
-        if !literal.isEmpty { segments.append(.literal(literal)) }
+        if !literal.isEmpty { literalCount += literal.count; segments.append(.literal(literal)) }
         guard authorityLength > 0 else { throw .missingHost }
         guard termCount > 0 else { throw .missingPlaceholder }
 
         self.raw = raw
         self.segments = segments
         self.termCount = termCount
-        self.literalBytes = bytes.count - termCount * Self.placeholder.utf8.count
+        self.literalBytes = literalCount
 
-        guard let url = URL(string: expand("test")), let host = url.host, !host.isEmpty else {
+        // Self-check with an awkward query: Foundation must accept the
+        // expansion exactly as written (nothing left for it to re-encode).
+        let probe = expand("c++ \u{E9}&#%/?=")
+        guard let url = URL(string: probe, encodingInvalidCharacters: false),
+              url.absoluteString == probe, let host = url.host, !host.isEmpty else {
             throw .invalidURL
         }
     }
@@ -169,7 +220,7 @@ public struct SearchTemplate: Sendable, Equatable {
     /// The URL for `query`, or nil if Foundation rejects the expansion (not
     /// expected for a template that compiled).
     public func url(for query: String) -> URL? {
-        URL(string: expand(query))
+        URL(string: expand(query), encodingInvalidCharacters: false)
     }
 
     /// Rewrites the placeholder spellings other tools use (`%s`, `{query}`)
@@ -184,6 +235,11 @@ public struct SearchTemplate: Sendable, Equatable {
     }
 
     private static let hex: [UInt8] = Array("0123456789ABCDEF".utf8)
+
+    @inline(__always)
+    private static func isHex(_ b: UInt8) -> Bool {
+        (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
+    }
 
     @inline(__always)
     private static func isUnreserved(_ b: UInt8) -> Bool {

@@ -34,7 +34,8 @@ import Testing
         ("readme.md/", "https://readme.md/"),
         ("www.crates.rs", "https://www.crates.rs"),
         ("docs.rs/serde", "https://docs.rs/serde"),
-        ("a.b.sh", "https://a.b.sh"),
+        ("www.a.b.sh", "https://www.a.b.sh"),
+        ("a.b.sh:8080", "https://a.b.sh:8080"),
     ])
     func detects(_ input: String, _ expected: String) {
         #expect(URLDetector.detect(input)?.absoluteString == expected)
@@ -42,7 +43,7 @@ import Testing
 
     @Test(arguments: [
         "", " ", "cats", "w cats", "example.com cats", "example .com", "hello world.com x",
-        "readme.md", "main.rs", "setup.py", "build.sh", "lib.so", "archive.zip", "clip.mov", "index.js",
+        "readme.md", "main.rs", "setup.py", "build.sh", "lib.so", "archive.zip", "clip.mov", "index.js", "a.b.sh",
         "notes.txt", "report.pdf", "photo.jpeg", "App.swift", "data.json",
         "1.5", "3.14159", "2.5e3", "1.2.3", "v1.2", "1.2.3.4.5", "256.1.1.1", "1.2.3.999",
         "e.g", "i.e.", ".com", "example.", "a..com", "-a.com", "a-.com", "exa_mple.com",

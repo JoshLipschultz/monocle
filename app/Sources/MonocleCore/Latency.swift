@@ -50,7 +50,7 @@ public final class TimingLog: @unchecked Sendable {
     public let maxBytes: Int
     private let queue = DispatchQueue(label: "app.monocle.personal.timing-log", qos: .utility)
     private let lock = NSLock()
-    private var pending: [Data] = []
+    private var pending: [TimingSample] = []
     private var flushScheduled = false
 
     public init(file: URL, maxBytes: Int = 1_000_000) {
@@ -62,10 +62,10 @@ public final class TimingLog: @unchecked Sendable {
         file.deletingPathExtension().appendingPathExtension("1").appendingPathExtension(file.pathExtension)
     }
 
+    /// Cheap on the calling thread: the sample is only queued. Encoding and writing happen on the utility queue.
     public func append(_ sample: TimingSample) {
-        guard let data = try? JSONEncoder().encode(sample) else { return }
         lock.lock()
-        pending.append(data)
+        pending.append(sample)
         let schedule = !flushScheduled
         flushScheduled = true
         lock.unlock()
@@ -77,10 +77,12 @@ public final class TimingLog: @unchecked Sendable {
 
     private func writePending() {
         lock.lock()
-        let lines = pending
+        let samples = pending
         pending.removeAll()
         flushScheduled = false
         lock.unlock()
+        let encoder = JSONEncoder()
+        let lines = samples.compactMap { try? encoder.encode($0) }
         guard !lines.isEmpty else { return }
         let fm = FileManager.default
         try? fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -119,7 +121,11 @@ public final class TimingLog: @unchecked Sendable {
 @MainActor
 public final class LatencyRecorder {
     public static let capacityPerKind = 2000
-    public private(set) var samples: [String: [TimingSample]] = [:]
+    /// The oldest samples are dropped this many at a time, so a full history costs nothing per record.
+    static let dropBlock = 250
+    /// Per kind, oldest first: the last `capacityPerKind` samples.
+    public var samples: [String: [TimingSample]] { store.mapValues { Array($0.suffix(LatencyRecorder.capacityPerKind)) } }
+    private var store: [String: [TimingSample]] = [:]
     public var log: TimingLog?
     public var clock: any MonocleClock
 
@@ -131,10 +137,11 @@ public final class LatencyRecorder {
     public func record(kind: String, ms: [String: Double], queryLength: Int? = nil, resultCount: Int? = nil) {
         let sample = TimingSample(kind: kind, at: clock.now().timeIntervalSince1970, ms: ms,
                                   queryLength: queryLength, resultCount: resultCount)
-        var list = samples[kind, default: []]
-        if list.count >= LatencyRecorder.capacityPerKind { list.removeFirst(list.count - LatencyRecorder.capacityPerKind + 1) }
-        list.append(sample)
-        samples[kind] = list
+        // In place: no copy of the history. The array may run `dropBlock` over capacity before it is trimmed.
+        store[kind, default: []].append(sample)
+        if store[kind]!.count >= LatencyRecorder.capacityPerKind + LatencyRecorder.dropBlock {
+            store[kind]!.removeFirst(LatencyRecorder.dropBlock)
+        }
         log?.append(sample)
     }
 

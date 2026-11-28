@@ -53,9 +53,13 @@ final class RankerHookTests: XCTestCase {
         XCTAssertEqual(rows.count, 50)
         XCTAssertEqual(Set(rows.map(\.item.id)).count, 50)
 
-        // It also works when the item does not match the text at all ("zz" learned for Chess-like cases).
+        // Brought back with its REAL text score (36 for a word start), not 0, so a boost adds to the right number.
+        XCTAssertEqual(rows[0].score, 36 + 2)
+
+        // An item that does not match the text is not brought back, whatever the ranker remembers:
+        // a pick can only have been made on a row that matched.
         ranker.picks["q"] = [target.id: 2]
-        XCTAssertEqual(pipeline.setQuery("q").map(\.item), [target])
+        XCTAssertEqual(pipeline.setQuery("q").map(\.item), [])
 
         // A remembered item that no longer exists is dropped without a trace.
         ranker.picks["c"] = [ItemID(provider: "apps", key: "Uninstalled"): 2, ItemID(provider: "gone", key: "x"): 2]

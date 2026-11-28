@@ -165,7 +165,7 @@ public final class AppsProvider: Provider {
         isScanning = false
         scanCount += 1
         if !added.isEmpty { host?.prewarmIcons(added) }
-        if changed { host?.providerDidChange(id) }
+        if changed { host?.indexDidChange(id) }
         onIndexChanged?()
     }
 
@@ -184,20 +184,29 @@ public final class AppsProvider: Provider {
         return items[slot]
     }
 
+    /// One app with its real text score, also when the top 50 cut it off (a learned pick).
+    public func candidate(for id: ItemID, query: Query) -> Candidate? {
+        guard id.provider == self.id, !query.isEmpty, let slot = slotByPath[id.key], let item = items[slot],
+              let score = engine.score(query.text, slot: slot) else { return nil }
+        return Candidate(item: item, score: score)
+    }
+
     /// Every indexed app's icon, for prewarming.
     public var allIcons: [ItemIcon] { items.compactMap { $0?.icon } }
 }
 
-/// Open and Show in Finder for applications. A fuller set (Quit, Show Info) comes
-/// from MonocleActions, which registers at a higher priority.
+/// Open and Show in Finder for applications. Open is the default action of
+/// the `.app` kind (what Return runs): this module owns the kind. MonocleActions
+/// adds Quit and Show Info after these, at the same priority and never as a default.
 @MainActor
 public final class AppActions: ActionProvider {
     public init() {}
 
-    public func actions(for item: Item, query: String) -> [Action] {
+    public func actions(for context: ActionContext) -> [Action] {
+        let item = context.item
         guard let url = item.payload.fileURL else { return [] }
         return [
-            Action(id: .open, title: "Open", subtitle: item.title, icon: .symbol("arrow.up.forward.app")) { ctx in
+            Action(id: .open, title: "Open", subtitle: item.title, icon: .symbol("arrow.up.forward.app"), isDefault: true) { ctx in
                 ctx.host.open(url)
                 return .dismiss
             },

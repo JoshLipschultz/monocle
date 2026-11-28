@@ -11,5 +11,5 @@
     "subtitle": { "font": "System", "size": 12, "color": "system:secondaryLabelColor", "selectedColor": "system:alternateSelectedControlTextColor" },
     "shortcut": { "font": "System", "size": 13, "color": "system:secondaryLabelColor", "selectedColor": "system:alternateSelectedControlTextColor" }
   },
-  "list": { "indicatorColor": "system:tertiaryLabelColor", "indicatorWidth": 3 }
+  "list": { "indicatorColor": "system:secondaryLabelColor", "indicatorWidth": 3 }
 }

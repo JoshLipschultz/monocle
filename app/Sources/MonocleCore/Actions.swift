@@ -35,7 +35,10 @@ public protocol ActionHost: AnyObject {
     /// already asked the user when the action says `needsConfirmation`.
     @discardableResult func moveToTrash(_ url: URL) -> Bool
     /// Whether the application bundle at this URL is running now (Quit shows only then).
+    /// Safe to call while building the action list: `ActionProvider` gets the host too.
     func isApplicationRunning(at url: URL) -> Bool
+    /// The applications that can open this file, the default one first (Open With...).
+    func applications(toOpen url: URL) -> [URL]
     /// Ask the running application to quit, as its Quit menu item would.
     func quitApplication(at url: URL)
     /// Finder's Get Info window.
@@ -64,6 +67,8 @@ public final class RecordingActionHost: ActionHost {
     public var ranker: any Ranker
     /// What `isApplicationRunning(at:)` answers.
     public var runningApplications: Set<URL> = []
+    /// What `applications(toOpen:)` answers, for any file.
+    public var applicationsToOpen: [URL] = []
     /// What `moveToTrash` returns.
     public var trashSucceeds = true
 
@@ -78,6 +83,7 @@ public final class RecordingActionHost: ActionHost {
     public func quickLook(_ url: URL) { effects.append(.quickLook(url)) }
     @discardableResult public func moveToTrash(_ url: URL) -> Bool { effects.append(.trash(url)); return trashSucceeds }
     public func isApplicationRunning(at url: URL) -> Bool { runningApplications.contains(url) }
+    public func applications(toOpen url: URL) -> [URL] { applicationsToOpen }
     public func quitApplication(at url: URL) { effects.append(.quit(url)) }
     public func showInfo(_ url: URL) { effects.append(.showInfo(url)) }
 }
@@ -86,12 +92,35 @@ public final class RecordingActionHost: ActionHost {
 public enum ActionOutcome: Sendable, Equatable {
     /// Hide the panel (the usual case).
     case dismiss
-    /// Stay open and go back to the results.
+    /// Stay open and go back to the results, on the row the action was run on.
     case keepOpen
     /// Stay open and put this text in the search field (Browse Into, keyword hand-off).
     case setQuery(String)
+    /// Stay open and show a further list of actions for the same item (Open
+    /// With... -> one action per application). `title` is the placeholder of
+    /// the search field while the list shows. Escape or Shift-Tab goes back one
+    /// level. The action that returns this is not reported as a pick; the one
+    /// chosen from the list is.
+    case showActions(title: String, actions: [Action])
+    /// Stay open and say in one short line what went wrong (Move to Trash could
+    /// not move the file). Shown as a single row; Return or Escape goes back.
+    case failed(String)
+
+    /// Lists compare by title and action ids (closures cannot be compared).
+    public static func == (a: ActionOutcome, b: ActionOutcome) -> Bool {
+        switch (a, b) {
+        case (.dismiss, .dismiss), (.keepOpen, .keepOpen): return true
+        case (.setQuery(let x), .setQuery(let y)): return x == y
+        case (.showActions(let t1, let l1), .showActions(let t2, let l2)): return t1 == t2 && l1.map(\.id) == l2.map(\.id)
+        case (.failed(let x), .failed(let y)): return x == y
+        default: return false
+        }
+    }
 }
 
+/// The item, the text typed to find it, and the host. Handed to
+/// `ActionProvider.actions(for:)` when the list is built and to
+/// `Action.perform` when an action runs.
 public struct ActionContext {
     public let item: Item
     /// The text typed to find the item.
@@ -104,42 +133,68 @@ public struct ActionContext {
     }
 }
 
-/// One entry of the action list. Return runs the first action for the item's
-/// kind; Tab lists them all (SPEC 4).
+/// One entry of the action list. Return runs the item's DEFAULT action; Tab
+/// lists them all with the default first (SPEC 4).
 public struct Action: Identifiable, Sendable {
     public var id: ActionID
     public var title: String
     public var subtitle: String
     public var icon: ItemIcon
+    /// What Return runs on the item. Set by the ONE module that owns the kind
+    /// (MonocleApps for `.app`; MonocleActions for `.file` and `.folder`; a
+    /// provider module for the kinds it issues). Modules that only add actions
+    /// to someone else's kind never set it, whatever their priority.
+    public var isDefault: Bool
     /// The launcher asks before running it (Move to Trash).
     public var needsConfirmation: Bool
-    /// false for housekeeping actions that should not teach the ranker (Forget).
+    /// The question the confirmation asks. nil: "<title>?" with the item's title underneath.
+    public var confirmationMessage: String?
+    /// false for housekeeping actions that should not teach the ranker (Forget, Browse Into).
     public var countsAsPick: Bool
     public var perform: @MainActor @Sendable (ActionContext) -> ActionOutcome
 
     public init(id: ActionID, title: String, subtitle: String = "", icon: ItemIcon = .none,
-                needsConfirmation: Bool = false, countsAsPick: Bool = true,
+                isDefault: Bool = false, needsConfirmation: Bool = false, confirmationMessage: String? = nil,
+                countsAsPick: Bool = true,
                 perform: @escaping @MainActor @Sendable (ActionContext) -> ActionOutcome) {
         self.id = id
         self.title = title
         self.subtitle = subtitle
         self.icon = icon
+        self.isDefault = isDefault
         self.needsConfirmation = needsConfirmation
+        self.confirmationMessage = confirmationMessage
         self.countsAsPick = countsAsPick
         self.perform = perform
     }
 }
 
-/// Supplies actions for an item. Asked each time the list is opened, so the
-/// answer can depend on the moment (Quit only while the app runs).
+/// Supplies actions for an item. Asked each time the list is opened (and on
+/// Return, to find the default), so the answer can depend on the moment:
+/// `context.host.isApplicationRunning(at:)` decides whether Quit is offered,
+/// `context.host.applications(toOpen:)` fills Open With.... Build the list
+/// from the host only: never NSWorkspace directly, so tests stay off the real machine.
 @MainActor
 public protocol ActionProvider: AnyObject {
-    func actions(for item: Item, query: String) -> [Action]
+    func actions(for context: ActionContext) -> [Action]
 }
 
-/// Actions keyed by item kind. Providers with a higher priority come first;
-/// equal priorities keep registration order. If two providers offer the same
-/// action id for an item, the earlier one wins.
+/// Actions keyed by item kind.
+///
+/// **What Return runs** does not depend on list order or priority: it is the
+/// first action marked `isDefault`. Only if no action for the item is marked
+/// does the first action of the list stand in.
+///
+/// **Order of the Tab list:** the default action first, then providers by
+/// priority (higher first), equal priorities in registration order, each
+/// provider's actions in the order it returned them. The agreed priorities:
+/// 0 for everything registered for specific kinds (the default), -100 for
+/// actions registered for all kinds (Forget, Ask Claude about this). A module
+/// has no reason to pass another number.
+///
+/// If two providers offer the same action id for an item, the earlier one in
+/// that order wins and the other is dropped; if the dropped one was the
+/// default, the one that replaces it is the default (the id keeps its role).
 @MainActor
 public final class ActionRegistry {
     private struct Entry {
@@ -167,27 +222,48 @@ public final class ActionRegistry {
         entries.sort { ($0.priority, -$0.order) > ($1.priority, -$1.order) }
     }
 
-    public func actions(for item: Item, query: String) -> [Action] {
+    /// The Tab list: the default action first, then the rest in registry order.
+    public func actions(for context: ActionContext) -> [Action] {
         var out: [Action] = []
-        var seen = Set<ActionID>()
+        var indexByID: [ActionID: Int] = [:]
+        let item = context.item
         for e in entries where e.kinds?.contains(item.kind) ?? true {
-            for a in e.provider.actions(for: item, query: query) where seen.insert(a.id).inserted {
-                out.append(a)
+            for a in e.provider.actions(for: context) {
+                if let i = indexByID[a.id] {
+                    // A replacement of the default action is the default: Return keeps meaning that id.
+                    if a.isDefault { out[i].isDefault = true }
+                } else {
+                    indexByID[a.id] = out.count
+                    out.append(a)
+                }
             }
+        }
+        if let i = out.firstIndex(where: \.isDefault), i > 0 {
+            let d = out.remove(at: i)
+            out.insert(d, at: 0)
         }
         return out
     }
 
-    /// What Return runs.
-    public func defaultAction(for item: Item, query: String) -> Action? {
-        actions(for: item, query: query).first
+    public func actions(for item: Item, query: String, host: any ActionHost) -> [Action] {
+        actions(for: ActionContext(item: item, query: query, host: host))
+    }
+
+    /// What Return runs: the action marked `isDefault`, else the first of the list.
+    public func defaultAction(for context: ActionContext) -> Action? { actions(for: context).first }
+
+    public func defaultAction(for item: Item, query: String, host: any ActionHost) -> Action? {
+        defaultAction(for: ActionContext(item: item, query: query, host: host))
     }
 }
 
 /// An action provider from a closure, for small modules and tests.
 @MainActor
 public final class ClosureActionProvider: ActionProvider {
-    private let make: @MainActor (Item, String) -> [Action]
-    public init(_ make: @escaping @MainActor (Item, String) -> [Action]) { self.make = make }
-    public func actions(for item: Item, query: String) -> [Action] { make(item, query) }
+    private let make: @MainActor (ActionContext) -> [Action]
+    /// The closure gets the whole context (item, query, host).
+    public init(context make: @escaping @MainActor (ActionContext) -> [Action]) { self.make = make }
+    /// The closure gets the item and the text typed to find it.
+    public init(_ make: @escaping @MainActor (Item, String) -> [Action]) { self.make = { make($0.item, $0.query) } }
+    public func actions(for context: ActionContext) -> [Action] { make(context) }
 }

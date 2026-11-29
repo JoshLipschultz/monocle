@@ -9,7 +9,6 @@ extension PanelMaterialSetting {
     var title: String {
         switch self {
         case .glass: return "Glass"
-        case .clearGlass: return "Clear Glass"
         case .vibrancy: return "Vibrancy"
         }
     }
@@ -23,7 +22,7 @@ enum ExtraSettings {
     static let showRowShortcutsKey = "showRowShortcuts"
     static let instantSendTextKey = "instantSendText"
 
-    /// What an absent `panelMaterial` means (SPEC 18: glass).
+    /// What an absent `panelMaterial` means (vibrancy).
     static let defaultPanelMaterial = PanelMaterialSetting.standard
     static let defaultShowRowShortcuts = false
     static let defaultInstantSendText = false

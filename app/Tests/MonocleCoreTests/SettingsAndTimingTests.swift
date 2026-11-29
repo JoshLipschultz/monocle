@@ -94,7 +94,7 @@ final class SettingsTests: XCTestCase {
     /// The wave-4 options (SPEC 18-20): typed, defaulted, written only once set, and read back.
     func testPanelMaterialRowShortcutsAndInstantSendText() throws {
         let fresh = Settings()
-        XCTAssertEqual(fresh.panelMaterial, .glass)
+        XCTAssertEqual(fresh.panelMaterial, .vibrancy)
         XCTAssertFalse(fresh.showRowShortcuts)
         XCTAssertFalse(fresh.instantSendText)
         let untouched = try JSONSerialization.jsonObject(with: JSONEncoder().encode(fresh)) as? [String: Any]
@@ -120,7 +120,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(odd.problems.count, 1, "\(odd.problems)")
         XCTAssertEqual(odd.unknownKeys["x"], .number(1))
         let frosted = try JSONDecoder().decode(Settings.self, from: Data(#"{"panelMaterial": "frosted"}"#.utf8))
-        XCTAssertEqual(frosted.panelMaterial, .glass)
+        XCTAssertEqual(frosted.panelMaterial, .vibrancy)
         XCTAssertEqual(frosted.problems.count, 1)
     }
 

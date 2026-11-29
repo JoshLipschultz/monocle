@@ -219,16 +219,16 @@ public struct KeywordOverride: Codable, Equatable, Sendable {
 }
 
 /// What the System themes' panel is made of (SPEC 18, "Material: both"): Liquid Glass or classic
-/// vibrancy. Stored as "glass", "clearglass" or "vibrancy" under `panelMaterial`; MonocleUI turns
-/// it into views (`PanelMaterial`). Clear glass is Liquid Glass's see-through style, with a light
-/// dimming so the text stays legible over a busy desktop.
+/// vibrancy. Stored as "glass" or "vibrancy" under `panelMaterial`; MonocleUI turns it into views
+/// (`PanelMaterial`). ("clearglass", briefly offered in build 2, reads as glass: the clear style
+/// drew a grey card under dark text on a white desktop.)
 public enum PanelMaterialSetting: String, Codable, CaseIterable, Sendable {
     case glass
-    case clearGlass = "clearglass"
     case vibrancy
 
-    /// Glass, as SPEC 18 says, unless its show latency is found to miss SPEC 3 row 1.
-    public static let standard = PanelMaterialSetting.glass
+    /// Vibrancy: the frosted, high-contrast look the owner preferred to Liquid Glass on screen
+    /// (2026-11-29, SPEC 18 as amended). Glass stays a choice in Settings > General.
+    public static let standard = PanelMaterialSetting.vibrancy
 }
 
 /// How long the launcher keeps what was typed after it hides (Settings > General > Keep what
@@ -418,8 +418,8 @@ public struct Settings: Codable, Equatable, Sendable {
             }
         }
         if let raw = read(.panelMaterial, String.self, into: &problems) {
-            storedPanelMaterial = PanelMaterialSetting(rawValue: raw.lowercased())
-            if storedPanelMaterial == nil { problems.append("panelMaterial: \"\(raw)\" is not \"glass\", \"clearglass\" or \"vibrancy\"; using glass") }
+            storedPanelMaterial = raw.lowercased() == "clearglass" ? .glass : PanelMaterialSetting(rawValue: raw.lowercased())
+            if storedPanelMaterial == nil { problems.append("panelMaterial: \"\(raw)\" is not \"glass\" or \"vibrancy\"; using vibrancy") }
         }
         storedShowRowShortcuts = read(.showRowShortcuts, Bool.self, into: &problems)
         storedInstantSendText = read(.instantSendText, Bool.self, into: &problems)

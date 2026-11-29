@@ -318,7 +318,7 @@ final class LaunchBarBehaviourTests: XCTestCase {
         XCTAssertTrue(PanelController.shown(system, rowShortcuts: true).list.showsShortcuts)
         XCTAssertEqual(PanelController.shown(system, rowShortcuts: false), system)
         XCTAssertEqual(PanelMaterial(PanelMaterialSetting.vibrancy), .vibrancy)
-        XCTAssertEqual(PanelMaterial(Settings().panelMaterial), .glass, "glass by default (SPEC 18)")
+        XCTAssertEqual(PanelMaterial(Settings().panelMaterial), .vibrancy, "vibrancy by default (SPEC 18)")
     }
 
     // MARK: Material
@@ -327,7 +327,7 @@ final class LaunchBarBehaviourTests: XCTestCase {
     /// view under it; a brand theme has neither.
     func testThePanelMaterialChoice() throws {
         let system = try theme("System Light")
-        let content = LauncherContentView(theme: system, visibleRows: 3, scale: 2)
+        let content = LauncherContentView(theme: system, visibleRows: 3, scale: 2, material: .glass)
         func glass() -> NSGlassEffectView? { content.subviews.compactMap { $0 as? NSGlassEffectView }.first }
         func effect() -> NSVisualEffectView? { content.subviews.compactMap { $0 as? NSVisualEffectView }.first }
         XCTAssertEqual(content.material, .glass)

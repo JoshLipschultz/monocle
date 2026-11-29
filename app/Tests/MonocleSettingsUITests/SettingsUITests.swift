@@ -354,34 +354,34 @@ final class HotkeyRecorderTests: XCTestCase {
             return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         }
         // Defaults, and none of the keys in the file.
-        XCTAssertEqual(vc.material, .glass)
+        XCTAssertEqual(vc.material, .vibrancy)
         XCTAssertFalse(vc.showRowShortcuts)
         XCTAssertFalse(vc.instantSendText)
         XCTAssertTrue(vc.materialApplies)
         let before = try file()
         for key in ["panelMaterial", "showRowShortcuts", "instantSendText"] { XCTAssertNil(before[key], key) }
 
-        vc.setMaterial(.vibrancy)
+        vc.setMaterial(.glass)
         vc.setShowRowShortcuts(true)
         vc.setInstantSendText(true)
-        XCTAssertEqual(vc.material, .vibrancy)
+        XCTAssertEqual(vc.material, .glass)
         XCTAssertTrue(vc.showRowShortcuts)
         XCTAssertTrue(vc.instantSendText)
         let after = try file()
-        XCTAssertEqual(after["panelMaterial"] as? String, "vibrancy")
+        XCTAssertEqual(after["panelMaterial"] as? String, "glass")
         XCTAssertEqual((after["showRowShortcuts"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() }, true, "a JSON Boolean")
         XCTAssertEqual(after["showRowShortcuts"] as? Bool, true)
         XCTAssertEqual(after["instantSendText"] as? Bool, true)
         XCTAssertEqual(after["themeName"] as? String, "System", "the other settings are untouched")
         // Read back by a fresh store, as the app reads them.
         let reread = SettingsStore(storage: storage).settings
-        XCTAssertEqual(ExtraSettings.panelMaterial(in: reread), .vibrancy)
+        XCTAssertEqual(ExtraSettings.panelMaterial(in: reread), .glass)
         XCTAssertTrue(ExtraSettings.showRowShortcuts(in: reread))
         XCTAssertTrue(ExtraSettings.instantSendText(in: reread))
 
         // A hand edit shows up; a value the page does not know reads as the default.
         store.update { ExtraSettings.set(.string("Frosted"), for: ExtraSettings.panelMaterialKey, in: &$0) }
-        XCTAssertEqual(vc.material, .glass)
+        XCTAssertEqual(vc.material, .vibrancy)
         vc.setInstantSendText(false)
         XCTAssertEqual(try file()["instantSendText"] as? Bool, false)
 

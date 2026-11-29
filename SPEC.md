@@ -350,7 +350,7 @@ Ground rules for every wave:
 
 - **Icon:** concept A, Chain (`design/icon/concepts/A-chain`), with the bead-chain menu-bar glyph.
 - **Settings:** classic toolbar-tab Settings window, plus a separate **Index & Keywords** window on ⌥⌘I (Folders, Search Engines, Keywords). This overrides DESIGN.md 6.1's single sidebar window.
-- **Material:** both. The System themes offer Liquid Glass *and* classic vibrancy as a choice in Settings > General ("Panel material"). Glass is the default if its show latency stays within §3 row 1; otherwise vibrancy is the default.
+- **Material:** both. The System themes offer Liquid Glass *and* classic vibrancy as a choice in Settings > General ("Panel material"). Vibrancy is the default (owner, 29 Nov, after comparing both on screen with LaunchBar): frosted, with solid high-contrast text. Glass stays a choice.
 - **Default theme:** System (follows light and dark and the accent colour).
 - **Grouped forms (audit H2):** SwiftUI `Form` with `.formStyle(.grouped)` hosted in AppKit, for the most native look (my call).
 - **Metrics (audit H5):** accept DESIGN.md's recalled metrics now (width 680, 22 pt field, 15 pt titles, 44 pt rows) and retune by eye after you've used it (my call).

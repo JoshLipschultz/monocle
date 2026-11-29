@@ -23,14 +23,27 @@ public struct InstantSendEnvironment {
     /// Asks for a permission from a deliberate action of the user (Return on the explainer row).
     /// Never called on the hold path.
     public var permissions: any PermissionChecking
+    /// The module whose rows run something with the held input (MonocleShortcuts), looked up when
+    /// Return goes to such a row; nil when none is registered.
+    public var inputTarget: @MainActor () -> (any SubjectInputTarget)?
+    /// The calculator's answer for held text (MonocleCalc's `CalcService`), asked once per hold.
+    public var calculate: @MainActor (String) -> CalcAnswer?
+    /// The prompt templates for the held subject's Tab list (MonocleAI's `PromptTemplateSource`).
+    public var templateActions: @MainActor (HeldSubject) -> [Action]
 
     public init(filing: FileFiling = FileFiling(index: { nil }), folders: any FolderDestinationSource,
                 claudeApplication: @escaping @MainActor () -> URL?, engines: @escaping @MainActor () -> [SearchEngineRow],
-                permissions: any PermissionChecking) {
+                permissions: any PermissionChecking,
+                inputTarget: @escaping @MainActor () -> (any SubjectInputTarget)? = { nil },
+                calculate: @escaping @MainActor (String) -> CalcAnswer? = { _ in nil },
+                templateActions: @escaping @MainActor (HeldSubject) -> [Action] = { _ in [] }) {
         self.filing = filing
         self.folders = folders
         self.claudeApplication = claudeApplication
         self.engines = engines
         self.permissions = permissions
+        self.inputTarget = inputTarget
+        self.calculate = calculate
+        self.templateActions = templateActions
     }
 }

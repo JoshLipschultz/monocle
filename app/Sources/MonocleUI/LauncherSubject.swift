@@ -10,10 +10,15 @@ public struct LauncherSubject: Equatable, Sendable {
     /// subject of several items has no file payload of its own ("3 items"), so ask mode takes
     /// its chips from here (wave 5 merge). Dropped with the subject when the panel closes.
     public let files: [AskAttachment]
-    public init(item: Item, title: String, files: [AskAttachment] = []) {
+    /// The answer for held text that is a calculation ("1,039.2"), worked out once when the text
+    /// was picked up (design/WAVE6.md "instant-calculate"): the header shows "= 1,039.2" as the
+    /// name, with the held text dimmed under it. nil for everything else.
+    public let answer: String?
+    public init(item: Item, title: String, files: [AskAttachment] = [], answer: String? = nil) {
         self.item = item
         self.title = title
         self.files = files
+        self.answer = answer
     }
 
     /// The chips the subject brings into ask mode: its files, or the item itself when it is one

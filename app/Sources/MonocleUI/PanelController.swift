@@ -23,11 +23,24 @@ final class LauncherPanel: NSPanel {
     /// out then (the fade runs in another window), so this only guards a key that was already
     /// queued for it: dropped, not typed into a launcher that is going away.
     var isClosing = false
+    /// Every key-down passes here first (first-keystroke safety, `PanelController.filterKeyDown`):
+    /// it comes back as it was, rewritten, or nil when it is held for replay.
+    var keyDownFilter: ((NSEvent) -> NSEvent?)?
+    /// A modifier key went down or up while the panel was key.
+    var flagsDidChange: ((NSEvent.ModifierFlags) -> Void)?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
-    override func sendEvent(_ event: NSEvent) {
-        guard event.type == .keyDown else { return super.sendEvent(event) }
+    override func sendEvent(_ original: NSEvent) {
+        if original.type == .flagsChanged { flagsDidChange?(original.modifierFlags) }
+        guard original.type == .keyDown else { return super.sendEvent(original) }
         if isClosing { return }
+        let event: NSEvent
+        if let keyDownFilter {
+            guard let filtered = keyDownFilter(original) else { return }
+            event = filtered
+        } else {
+            event = original
+        }
         keyDownWillDispatch?(event)
         defer { keyDownDidDispatch?() }
         // Command chords are caught here, before the window dispatches the key: the panel does
@@ -69,6 +82,24 @@ public final class PanelController: NSObject, NSWindowDelegate {
     private var theme: Theme
     /// The fade on hiding; internal so tests can give it their own animator.
     let hideFade = PanelHideFade()
+    /// Runs at the start of every show, before the panel is ordered front: the app looks for a
+    /// newer build on disk and the What's New line here (cheap: a stat), so the first frame
+    /// already has them.
+    public var willShow: (() -> Void)?
+
+    // MARK: First-keystroke safety (SPEC 24, E)
+
+    /// The active hotkey's modifiers (the app sets them when it registers the chord): Option
+    /// still held from them is not applied to the first letters typed (`FirstKeyNormalizer`).
+    public var hotkeyModifiers: NSEvent.ModifierFlags = [.option]
+    /// A hold of the shortcut is under way (Instant Send, SPEC 20): it decides what the panel
+    /// shows, so keys typed meanwhile are not held for the field.
+    public var isHolding: () -> Bool = { false }
+    /// The keyboard's modifiers now. A seam for tests: `NSEvent.modifierFlags` reads the real keyboard.
+    var currentModifierFlags: () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }
+    /// Internal, with the buffer below, so tests can set the state a hotkey show leaves.
+    var firstKey = FirstKeyNormalizer()
+    var typeAhead = TypeAheadBuffer<NSEvent>()
 
     public init(launcher: LauncherController, theme: Theme, recorder: LatencyRecorder?) {
         self.launcher = launcher
@@ -100,6 +131,8 @@ public final class PanelController: NSObject, NSWindowDelegate {
             self?.launcher.keyOrigin = (age >= 0 && age < 1 ? e.timestamp : now, now)
         }
         panel.keyDownDidDispatch = { [weak self] in self?.launcher.keyOrigin = nil }
+        panel.keyDownFilter = { [weak self] e in self?.filterKeyDown(e) ?? e }
+        panel.flagsDidChange = { [weak self] flags in self?.firstKey.flagsChanged(flags) }
 
         launcher.onRequestHide = { [weak self] in self?.hide() }
         launcher.confirm = { [weak self] action, item in self?.confirm(action, item) ?? false }
@@ -198,11 +231,14 @@ public final class PanelController: NSObject, NSWindowDelegate {
         let interval = Signposts.signposter.beginInterval("HotkeyToShown")
         // Back mid-fade: the fade ends here (with its reset) instead of holding the show up.
         hideFade.finishNow(fadingWindow)
+        launcher.willShow()      // kept input, or the empty state if its time is up (SPEC 24)
+        willShow?()              // the app's newer-build check and What's New line, for the header
         positionPanel()
         panel.orderFrontRegardless()
         panel.makeKey()
         if launcher.content.field.currentEditor() == nil { panel.makeFirstResponder(launcher.content.field) }
         launcher.content.styleFieldEditor()
+        armFirstKeys(fromHotkey: fromHotkey, at: t0)
         let t1 = CACurrentMediaTime()
         CATransaction.flush()
         let t2 = CACurrentMediaTime()
@@ -278,8 +314,75 @@ public final class PanelController: NSObject, NSWindowDelegate {
     /// The panel is gone (ordered out, or about to show again): back to the empty state.
     private func didHide() {
         panel.isClosing = false
+        firstKey.disarm()
+        typeAhead.close()
         launcher.reset()
         onDidHide?()
+    }
+
+    /// After the show: the normalizer is armed for a hotkey press, and the type-ahead buffer
+    /// opens only if the field is not taking keys yet, so the usual show leaves both idle.
+    private func armFirstKeys(fromHotkey: Bool, at time: TimeInterval) {
+        if fromHotkey {
+            firstKey.arm(hotkeyModifiers: hotkeyModifiers, held: currentModifierFlags(), at: time)
+        } else {
+            firstKey.disarm()
+        }
+        if fieldTakesKeys { typeAhead.close() } else { typeAhead.open(at: time) }
+    }
+
+    /// The panel is key and its field is first responder: a key-down goes into the field.
+    private var fieldTakesKeys: Bool {
+        panel.isKeyWindow && launcher.content.field.currentEditor() != nil
+    }
+
+    /// Every key-down, before the panel's own dispatch. Held while the field is not ready (and
+    /// no hold of the shortcut is deciding the panel), otherwise normalised.
+    func filterKeyDown(_ event: NSEvent) -> NSEvent? {
+        if typeAhead.openedAt != nil {
+            if fieldTakesKeys {
+                replayTypeAhead(at: event.timestamp)
+            } else if !isHolding(), typeAhead.hold(event, at: event.timestamp) {
+                takeKeyboardIfReady(at: event.timestamp)
+                return nil
+            }
+        }
+        return normalized(event)
+    }
+
+    /// The event with the hotkey's trailing Option taken off, if `FirstKeyNormalizer` says so.
+    func normalized(_ event: NSEvent) -> NSEvent {
+        guard firstKey.isArmed else { return event }
+        switch firstKey.decide(modifierFlags: event.modifierFlags, charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                               at: event.timestamp) {
+        case .pass:
+            return event
+        case .rewrite(let characters, let flags):
+            guard let plain = FirstKeyNormalizer.rewritten(event, characters: characters, modifierFlags: flags) else { return event }
+            recorder?.count("firstKeyRewritten")
+            return plain
+        }
+    }
+
+    /// Gives the field the keyboard if the panel is key, and replays what was held once it has it.
+    private func takeKeyboardIfReady(at time: TimeInterval) {
+        guard panel.isKeyWindow else { return }
+        if launcher.content.field.currentEditor() == nil { panel.makeFirstResponder(launcher.content.field) }
+        if fieldTakesKeys { replayTypeAhead(at: time) }
+    }
+
+    /// The held keys go into the field in the order they came (each through the normalizer).
+    private func replayTypeAhead(at time: TimeInterval) {
+        let keys = typeAhead.drain(at: time)
+        guard !keys.isEmpty else { return }
+        recorder?.count("typeAheadReplayed", by: keys.count)
+        for key in keys { panel.sendEvent(key) }
+    }
+
+    /// The panel became key: keys held until now can go into the field.
+    public func windowDidBecomeKey(_ notification: Notification) {
+        guard typeAhead.openedAt != nil else { return }
+        takeKeyboardIfReady(at: CACurrentMediaTime())
     }
 
     /// The panel lost key status: the user clicked elsewhere or another panel took the keyboard.

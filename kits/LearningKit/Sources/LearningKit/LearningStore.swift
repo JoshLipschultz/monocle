@@ -176,6 +176,14 @@ public final class LearningStore: Sendable {
         forget(itemIDs: [itemID])
     }
 
+    /// Forgets only that `itemID` was used: its usage record is cleared (score 0, never used),
+    /// and every learned pick of it stays, so what was typed to find it still finds it. For a
+    /// "recently used" list: removing an item from it must not undo its ranking.
+    public func forgetUsage(itemID: String) {
+        let now = clock.now().timeIntervalSince1970
+        if model.withLock({ $0.forgetUsage(id: itemID, now: now) }) { markDirty() }
+    }
+
     /// Forgets several items everywhere (e.g. ones the index reports deleted).
     public func forget(itemIDs: Set<String>) {
         let now = clock.now().timeIntervalSince1970

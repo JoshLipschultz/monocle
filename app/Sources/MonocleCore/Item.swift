@@ -38,6 +38,15 @@ public struct ItemKind: Hashable, Codable, Sendable, RawRepresentable, Expressib
     public static let action: ItemKind = "action"
     /// An inline answer or plain text row (currency, a message).
     public static let text: ItemKind = "text"
+    /// Why text found nothing ("Files aren’t searched", "Still indexing"): a row a provider adds
+    /// through `Provider.noMatchRows`, at most one per query (SPEC 24). Its subtitle is the next
+    /// step ("Turn on in Settings…"); the module that issues it registers its actions.
+    public static let noMatchReason: ItemKind = "monocle.reason"
+    /// A developer project: a folder that holds a git repository (MonocleProjects). Browsed into
+    /// with the right arrow like a folder.
+    public static let project: ItemKind = "project"
+    /// One of the user's Shortcuts (MonocleShortcuts).
+    public static let shortcut: ItemKind = "shortcut"
 }
 
 /// How the row's icon is found. Resolved by the UI's icon cache off the

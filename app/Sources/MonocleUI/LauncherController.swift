@@ -58,6 +58,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     public private(set) var shownActions: [Action] = []
     private var actionEngine = MatchEngine(config: .apps)
     private var actionHits: [Hit] = []
+    /// The action each slot of `actionEngine` names: its title first, then its search words.
+    private var actionSlotOwner: [Int] = []
     /// The text typed to find items (kept while the action list has the field).
     public private(set) var itemQuery = ""
     public private(set) var textChangeCount = 0
@@ -129,6 +131,115 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// Takes the undo row away when its time is up. A test passes its own and fires it by hand.
     public var scheduleUndoExpiry: (TimeInterval, @escaping @MainActor () -> Void) -> (@MainActor () -> Void) = LauncherController.mainQueueTimer
     private var cancelUndoExpiry: (@MainActor () -> Void)?
+    // MARK: Recent items (SPEC 24, "empty-state-recents")
+
+    /// Settings > General > Show recent items when nothing is typed. Off until the app sets the
+    /// user's choice, so a launcher made without settings shows today's empty field.
+    public var showsRecentItems = false {
+        didSet {
+            guard showsRecentItems != oldValue else { return }
+            if !showsRecentItems { recents = [] }
+            if itemQuery.isEmpty, state.mode == .results, !keepsInput { resetToEmpty() }
+        }
+    }
+    public static let recentLimit = 6
+    /// The rows of the recent items, made at hide time so a show draws them with no work.
+    private var recents: [Candidate] = []
+    /// The results are the recent items (the empty field, nothing selected until a key picks one).
+    public private(set) var showsRecents = false
+    /// The header's line over the recent items.
+    public static let recentsTitle = "Recent"
+
+    /// The recent items as rows, from the ranker's use and the providers' current rows.
+    private func makeRecents() -> [Candidate] {
+        guard showsRecentItems else { return [] }
+        return pipeline.recentItems(limit: LauncherController.recentLimit).map { Candidate(item: $0, score: 0) }
+    }
+
+    /// The recent items are made again where they are, or would be, showing: the empty field in
+    /// the results, listing them with no row picked or listing nothing. For when what they are made from changes outside a
+    /// query: a provider's index (a file's row exists only once the index has it), the store of
+    /// what was used loading. Never on a keystroke.
+    private func remakeRecentsIfIdle() {
+        guard showsRecentItems, itemQuery.isEmpty, state.mode == .results, state.scope == nil, subject == nil,
+              !ask.isActive, showsRecents ? !state.results.hasSelection : results.isEmpty else { return }
+        recents = makeRecents()
+        if showsRecents {
+            results = []                        // the old recent items, not anything the field found
+            state.results.reset(count: 0)
+        }
+        showRecentsIfDue()
+    }
+
+    /// What the recent items are made from may have changed outside the launcher: the app calls
+    /// it once the modules' stores have loaded at launch, after the first recent items were made
+    /// from nothing.
+    public func refreshRecentItems() {
+        remakeRecentsIfIdle()
+        redraw()
+    }
+
+    /// The empty field in the results with nothing found and nothing held: the recent items show
+    /// instead, with no row selected. Otherwise whatever the query found stays.
+    private func showRecentsIfDue() {
+        showsRecents = false
+        guard showsRecentItems, !recents.isEmpty, results.isEmpty, subject == nil, state.mode == .results,
+              state.scope == nil, itemQuery.isEmpty, !ask.isActive else { return }
+        results = recents
+        state.results.resetUnselected(count: results.count)
+        showsRecents = true
+    }
+
+    // MARK: Kept input and recall (SPEC 24, "retain-last-input")
+
+    /// How long what was typed is kept after the panel hides (Settings > General > Keep what you
+    /// typed). `.never` until the app sets the user's choice, so a launcher made without settings
+    /// hides to the empty state as it always did.
+    public var keepInput: KeepInputSetting = .never {
+        didSet {
+            // Changed while input is kept (Settings is open, the panel hidden): the new choice
+            // applies to what is kept now, counted from the hide.
+            guard keepsInput, keepInput != oldValue, let keptSince else { return }
+            if keepInput == .never { resetToEmpty() } else { armKeptInputExpiry(hiddenAt: keptSince) }
+        }
+    }
+    /// Ends kept input once its time is up while the panel is hidden. The app's runs on the wall
+    /// clock, so the time asleep counts; a test passes its own and fires it by hand.
+    public var scheduleKeptInputExpiry: (TimeInterval, @escaping @MainActor () -> Void) -> (@MainActor () -> Void) = LauncherController.wallClockTimer
+    /// The panel is hidden with the last input still in place, until `keptUntil` (nil: for ever).
+    private var keepsInput = false
+    private var keptUntil: Date?
+    /// When the panel hid with the input kept, so a change of `keepInput` counts from there.
+    private var keptSince: Date?
+    private var cancelKeptInputExpiry: (@MainActor () -> Void)?
+    /// The panel came back with the kept input, all of it selected so typing replaces it; until
+    /// the next text change.
+    public private(set) var showsKeptInput = false
+
+    /// The texts Return or a pick came from, newest first, at most `historyLimit`. In memory
+    /// only: never written anywhere.
+    public private(set) var history: [String] = []
+    public static let historyLimit = 10
+    /// Which entry of `history` Up arrow put in the field; nil once anything else changes the text.
+    private var historyIndex: Int?
+
+    /// The results as they were when Tab on an engine or fallback row entered its scope: Tab
+    /// again, before anything is typed there, goes back to them (SPEC 23, Tab toggles).
+    private struct ScopeReturn {
+        var text: String
+        var scope: SearchScope?
+        var viewport: ListViewport
+        var selectedID: ItemID?
+    }
+    private var tabScopeReturn: ScopeReturn?
+
+    /// A main-queue timer on the wall clock (time asleep counts) that can be called off.
+    nonisolated public static func wallClockTimer(_ delay: TimeInterval, _ work: @escaping @MainActor () -> Void) -> (@MainActor () -> Void) {
+        let item = DispatchWorkItem { MainActor.assumeIsolated { work() } }
+        DispatchQueue.main.asyncAfter(wallDeadline: .now() + delay, execute: item)
+        return { item.cancel() }
+    }
+
     /// Which list `pushRows` last drew: the mode and the depth of nested action lists.
     private var shownList: (LauncherState.Mode, Int) = (.results, 0)
     /// The text in the field has stood for `settleDelay` without finding anything.
@@ -172,14 +283,15 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         pipeline.onAsyncUpdate = { [weak self] rows in self?.lateResults(rows) }
         pipeline.onStreamsFinished = { [weak self] in self?.streamsFinished() }
         // The empty query's state is in place before the first show, so the first show looks like every later one.
-        reset()
+        resetToEmpty()
     }
 
     public var mode: LauncherState.Mode { state.mode }
     /// The active search scope (SPEC 16), or nil.
     public var scope: SearchScope? { state.scope }
+    /// The selected result, or nil (none, or the recent items before a row is picked).
     public var selectedItem: Item? {
-        results.indices.contains(state.results.selected) ? results[state.results.selected].item : nil
+        state.results.hasSelection && results.indices.contains(state.results.selected) ? results[state.results.selected].item : nil
     }
 
     // MARK: Theme and settings
@@ -258,6 +370,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     private func textChanged(_ typed: String, timed: Bool = true, mayEnterScope: Bool = true) {
         if ask.interceptText(typed, mayEnter: mayEnterScope) { return }  // ASK HOOK: "claude " enters ask mode
         if noticeState != nil { endNoticeForTyping(typed) }
+        historyIndex = nil
+        tabScopeReturn = nil
+        showsKeptInput = false
         let t0 = CACurrentMediaTime()
         textChangeCount += 1
         // The field is one line: pasted line breaks become spaces.
@@ -282,6 +397,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             Signposts.signposter.endInterval("Engine", engine)
             engineSeconds = CACurrentMediaTime() - t0
             state.results.reset(count: results.count)
+            showRecentsIfDue()          // Backspace to the empty field: the recent items again
             content.list.concealIndicator()  // a new list, at its top: no thumb (SPEC 13)
             resultsChangedByTyping()
         case .actions:
@@ -370,11 +486,17 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     }
 
     private func filterActions(_ text: String) {
-        if text.isEmpty {
+        if text.isEmpty || allActions.contains(where: \.takesText) {
+            // An action that takes the text (an abbreviation being typed) is never filtered away.
             shownActions = allActions
         } else {
             _ = actionEngine.query(text, into: &actionHits)
-            shownActions = actionHits.map { allActions[$0.id] }
+            // Best match first; an action found by its title and a search word is listed once.
+            shownActions.removeAll(keepingCapacity: true)
+            var listed = Set<Int>()
+            for hit in actionHits where listed.insert(actionSlotOwner[hit.id]).inserted {
+                shownActions.append(allActions[actionSlotOwner[hit.id]])
+            }
         }
         state.actions.reset(count: shownActions.count)
         content.list.concealIndicator()
@@ -400,9 +522,10 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
                     hint = scope == state.scope ? RowLayout.returnHintText : RowLayout.scopeHintText
                 }
                 out.append(RowModel(key: item.id.description, title: shownTitle(of: item),
-                                    subtitle: LauncherController.secondaryText(for: item), hint: hint,
+                                    subtitle: pipeline.rowDetail(for: item) ?? LauncherController.secondaryText(for: item), hint: hint,
                                     icon: icons.image(for: item.icon), iconIsTemplate: icons.isTemplate(item.icon),
-                                    iconIsTile: item.icon.isTile, browsable: LauncherController.isBrowsable(item)))
+                                    iconIsTile: item.icon.isTile, browsable: LauncherController.isBrowsable(item),
+                                    isDimmed: showsRecents))
             case .actions:
                 let action = shownActions[index]
                 // A notice is not something to pick: no Command-digit beside it. Its fix is the one
@@ -415,9 +538,10 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
                     hint = isUndo ? RowLayout.undoHintText : ""
                     if !isUndo, n.notice.fix?.id == action.id { browsable = true }
                 }
+                // A row's detail (a text transform's result) is worked out here, for visible rows only.
                 out.append(RowModel(key: "action:" + action.id.rawValue,
                                     title: action.needsConfirmation ? LauncherController.withEllipsis(action.title) : action.title,
-                                    subtitle: "", hint: hint,
+                                    subtitle: action.detail?.text ?? "", hint: hint,
                                     icon: icons.image(for: action.icon), iconIsTemplate: icons.isTemplate(action.icon),
                                     iconIsTile: action.icon.isTile, browsable: browsable, isNotice: isNotice))
             }
@@ -440,17 +564,19 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         if item.kind == .calculation { return item.subtitle }
         // An engine's own row ("eBay", "Search eBay"); a fallback row's title already says it all.
         if let entry = item.scopeEntry, entry.text.isEmpty { return item.subtitle }
-        // A row that explains a missing permission says what happens next ("Then hold the shortcut again").
-        if explainerKinds.contains(item.kind) { return item.subtitle }
+        // A row that explains a missing permission says what happens next ("Then hold the shortcut
+        // again"); a reason for finding nothing, what fixes it ("Turn on in Settings…").
+        if explainerKinds.contains(item.kind) || item.kind == .noMatchReason { return item.subtitle }
         return ""
     }
 
     /// Rows that explain something and whose second line is the next step (Instant Send's
-    /// permission explainer). Named here by kind: MonocleUI does not link the modules.
-    static let explainerKinds: Set<ItemKind> = [ItemKind("instantSend.permission")]
+    /// permission explainer), or says honestly what Return does (a prompt template: "your prompt
+    /// is on the clipboard", SPEC 21). Named here by kind: MonocleUI does not link the modules.
+    static let explainerKinds: Set<ItemKind> = [ItemKind("instantSend.permission"), ItemKind("ai.template")]
 
     /// The header's name for an explainer row on the empty field, in place of "Monocle".
-    static let explainerHeaderTitle = "Instant Send"
+    public static let explainerHeaderTitle = "Instant Send"
 
     /// The name of the folder the item is in ("Garden Shed"), not its path.
     static func parentFolderName(of item: Item) -> String {
@@ -461,12 +587,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         return (item.subtitle as NSString).lastPathComponent
     }
 
-    /// A row that can be browsed into ends in a chevron: a folder.
-    static func isBrowsable(_ item: Item) -> Bool { item.kind == .folder }
+    /// A row that can be browsed into ends in a chevron: a folder, or a project (a folder too).
+    static func isBrowsable(_ item: Item) -> Bool { item.kind == .folder || item.kind == .project }
 
-    /// Two visible rows with the same title tell themselves apart by their folders (SPEC 19: "shown
-    /// only when two results share a name"): a row that has no secondary text and is on disk gets
-    /// its parent folder name. At most 9 rows, so the pairwise check costs nothing.
     /// Action rows that share a title on screen (two destination folders named 'Invoices') show
     /// their `Action.distinguisher` dimmed, as result rows show the parent folder; a title that
     /// is alone shows none.
@@ -479,12 +602,20 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         }
     }
 
+    /// Two visible rows with the same title tell themselves apart by their folders (SPEC 19: "shown
+    /// only when two results share a name"): a row that has no secondary text and is on disk gets
+    /// its parent folder name. A folder or project row whose secondary text is something else (a
+    /// project's branch) gets the folder in front of it ("work · main"): two "api" repositories on
+    /// "main" would otherwise draw alike. A file's secondary text is already its folder, so it is
+    /// left alone. At most 9 rows, so the pairwise check costs nothing.
     static func nameSharedTitles(_ rows: inout [RowModel], items: [Candidate], range: Range<Int>) {
         guard rows.count > 1 else { return }
-        for i in rows.indices where rows[i].subtitle.isEmpty {
+        for i in rows.indices {
             guard rows.indices.contains(where: { $0 != i && rows[$0].title == rows[i].title }) else { continue }
             let item = items[range.lowerBound + i].item
-            if item.payload.fileURL != nil { rows[i].subtitle = parentFolderName(of: item) }
+            guard item.payload.fileURL != nil, rows[i].subtitle.isEmpty || isBrowsable(item) else { continue }
+            let folder = parentFolderName(of: item)
+            rows[i].subtitle = rows[i].subtitle.isEmpty ? folder : folder + " \u{00B7} " + rows[i].subtitle
         }
     }
 
@@ -529,14 +660,15 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         cancelSettle?()
         cancelSettle = nil
         settled = false
-        guard results.isEmpty, showsNoResults else {
+        let empty = results.isEmpty && showsNoResults
+        guard empty || mayOfferNoMatchRows else {
             heldRows = nil
             return
         }
         // The synchronous answer is known within the frame, and it is empty. If no stream is
         // running that is the whole answer: the previous rows go. If one is, the answer is not
         // known yet, and the previous rows stay as a picture until it is.
-        if pipeline.isAwaitingStreams, !lastResultRows.isEmpty {
+        if empty, pipeline.isAwaitingStreams, !lastResultRows.isEmpty {
             heldRows = lastResultRows.map { row in
                 var held = row
                 held.hint = ""                  // Command-digit does nothing on a held row
@@ -548,23 +680,52 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         guard settleDelay > 0 else {
             settled = true
             heldRows = nil
+            addNoMatchRowsIfDue()
             return
         }
         cancelSettle = scheduleSettle(settleDelay) { [weak self] in self?.settle() }
     }
 
-    /// The text has stood long enough: held rows go, and if nothing was found the line says so.
+    /// The text has stood long enough: held rows go, and if nothing was found the line says so
+    /// (and the rows that help, or say why, are added).
     private func settle() {
         cancelSettle = nil
         guard !settled else { return }
         settled = true
         heldRows = nil
-        if state.mode == .results, results.isEmpty { redraw() }
+        let added = addNoMatchRowsIfDue()
+        if state.mode == .results, added || results.isEmpty { redraw() }
+    }
+
+    /// Text in the results that found nothing real (none, or only the fallback searches), outside
+    /// a scope and with nothing held: once it has stood, the no-match rows may be added (SPEC 24).
+    /// The pipeline's test looks at the first row only, so a keystroke with results pays nothing.
+    private var mayOfferNoMatchRows: Bool {
+        state.mode == .results && subject == nil && state.scope == nil && !pipeline.showsNoMatchRows
+            && pipeline.findsNothingReal && itemQuery.contains { !$0.isWhitespace }
+    }
+
+    /// Adds the pipeline's no-match rows when they are due and no provider is still streaming
+    /// (the streams' end asks again). True when rows were added.
+    @discardableResult
+    private func addNoMatchRowsIfDue() -> Bool {
+        guard mayOfferNoMatchRows, !pipeline.isAwaitingStreams else { return false }
+        let before = results.count
+        results = pipeline.addNoMatchRows()
+        guard results.count != before else { return false }
+        state.results.setCount(results.count)
+        return true
     }
 
     /// Every stream of the current query has ended: the result set is complete.
     private func streamsFinished() {
-        guard state.mode == .results, results.isEmpty else { return }
+        guard state.mode == .results else { return }
+        if settled, addNoMatchRowsIfDue() {
+            heldRows = nil
+            redraw()
+            return
+        }
+        guard results.isEmpty else { return }
         // Nothing came: the held rows go now; the line follows when the text has settled.
         if heldRows != nil || settled {
             heldRows = nil
@@ -599,11 +760,11 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             // select, so Return, a click and Command-1 do nothing.
             let models = viewport.isEmpty ? [] : rowModels()
             if state.mode == .results, !models.isEmpty { lastResultRows = models }
-            content.setRows(models, selectedSlot: viewport.isEmpty ? nil : viewport.slot(for: viewport.selected),
+            content.setRows(models, selectedSlot: viewport.isEmpty || !viewport.hasSelection ? nil : viewport.slot(for: viewport.selected),
                             indicator: viewport.indicator)
         }
         content.setHeader(headerState())
-        if state.mode == .results { pipeline.selectedIndex = state.results.selected }
+        if state.mode == .results, !showsRecents { pipeline.selectedIndex = state.results.selected }
     }
 
     // MARK: Header (SPEC 19)
@@ -644,7 +805,15 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         let hasText = typed.contains { !$0.isWhitespace }
         if let subject {
             if state.scope != nil || content.hasMarkedText { return .field }
-            return .item(headerItem(for: subject.item, name: subject.title, typed: typed, sends: true, notice: headerNotice))
+            // Held text with an answer (design/WAVE6.md "instant-calculate"), while the answer's row
+            // is what Return runs (results, nothing typed): "= 1,039.2" is the name, the text it came
+            // from is dimmed under it (until a notice needs that line), and there is no Send badge,
+            // since Return copies. Once a destination is typed, or in the Tab list (whose Copy is
+            // the held text's), the header is the held text again.
+            let answer = hasText || state.mode != .results ? nil : subject.answer
+            let name = answer.map { "= " + $0 } ?? subject.title
+            let notice = headerNotice ?? answer.map { _ in HeaderNotice(message: subject.title, isFailure: false) }
+            return .item(headerItem(for: subject.item, name: name, typed: typed, sends: answer == nil, notice: notice))
         }
         switch state.mode {
         case .actions:
@@ -664,6 +833,12 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             if let notice = headerNotice, let item = selectedItem {
                 return .item(headerItem(for: item, name: shownTitle(of: item), typed: typed, notice: notice))
             }
+            // Nothing real was found and only the no-match rows are listed (Ask Claude, a reason):
+            // the header says so, whichever of them is selected (SPEC 24).
+            if hasText, results.first?.pin == PinLevel.noMatch {
+                fieldText = nil
+                return LauncherController.noResultsHeader(typed: typed, icons: icons)
+            }
             // Text that continues (or backs up over) what the field showed keeps the field while it finds nothing.
             let continuesField = fieldText.map { typed.hasPrefix($0) || $0.hasPrefix(typed) } ?? false
             if LauncherController.showsField(scoped: state.scope != nil, exclusiveKeyword: pipeline.query.keyword != nil,
@@ -675,13 +850,25 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
                 return .field
             }
             fieldText = nil
+            if showsRecents {
+                // The recent items: "Monocle" over one line until a row is picked, then the row. The
+                // line is the announcement when there is one (a build waiting, then What's New: the
+                // app picks which), else "Recent": one line under the idle title, never two.
+                if let item = selectedItem { return .item(headerItem(for: item, name: shownTitle(of: item), typed: "")) }
+                if announcement != nil { announcementWasDrawn = true }
+                return .item(HeaderItem(icon: nil, name: LauncherController.idleTitle, isPlaceholder: true,
+                                        notice: HeaderNotice(message: announcement ?? LauncherController.recentsTitle,
+                                                             isFailure: false)))
+            }
             guard hasText else {
                 // The permission explainer (after a hold that could not read): its own icon and
                 // "Instant Send", not the idle "Monocle" over a row that is about something else.
                 if let item = selectedItem, LauncherController.explainerKinds.contains(item.kind) {
                     return .item(headerItem(for: item, name: LauncherController.explainerHeaderTitle, typed: ""))
                 }
-                return .item(HeaderItem(icon: nil, name: LauncherController.idleTitle, isPlaceholder: true))
+                if announcement != nil { announcementWasDrawn = true }
+                return .item(HeaderItem(icon: nil, name: LauncherController.idleTitle, isPlaceholder: true,
+                                        notice: announcement.map { HeaderNotice(message: $0, isFailure: false) }))
             }
             if let item = selectedItem { return .item(headerItem(for: item, name: shownTitle(of: item), typed: typed)) }
             if noResultsLineIsDue { return LauncherController.noResultsHeader(typed: typed, icons: icons) }
@@ -785,8 +972,21 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     }
 
     private func applyIndexChanges(_ providers: [ProviderID]) {
+        // A recent file's row may exist only now: the recent items showing, or kept for the
+        // show that finds the kept input's time up, are made again.
+        defer { if keepsInput { recents = makeRecents() } else { remakeRecentsIfIdle() } }
         asksFirst.removeAll(keepingCapacity: true)
         for id in providers {
+            if showsRecents {
+                // The recent items are not the pipeline's rows: they stay unless the empty field
+                // now finds something of its own (Instant Send's explainer row), which wins.
+                let found = pipeline.refresh(changed: id)
+                guard !found.isEmpty else { continue }
+                showsRecents = false
+                results = found
+                state.results.reset(count: results.count)
+                continue
+            }
             pipeline.selectedIndex = state.results.selected
             let hadRows = !results.isEmpty
             results = pipeline.refresh(changed: id)
@@ -812,6 +1012,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         asksFirst.removeAll(keepingCapacity: true)
         results = pipeline.setQuery(itemQuery, scope: state.scope)
         state.results.reset(count: results.count)
+        // A forget or a pick may have changed what was used last.
+        if itemQuery.isEmpty { recents = makeRecents() }
+        showRecentsIfDue()
         content.list.concealIndicator()
         resultsChangedByTyping()
         if let id, let i = results.firstIndex(where: { $0.item.id == id }) { state.results.select(i) }
@@ -837,10 +1040,13 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             if state.mode == .actions, into ? browseIntoAction() : browseOutOfAction() { return true }
             if into ? browseIntoSelection() : browseUp() { return true }
         }
-        // Option-Return (the field editor's newline-ignoring Return): copy into a held folder row.
+        // Option-Return (the field editor's newline-ignoring Return): copy into a held folder row,
+        // else Return with Option handed to the action (`optionReturn`).
         if commandSelector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)),
-           NSApp?.currentEvent?.modifierFlags.intersection([.command, .option, .control, .shift]) == .option,
-           sendSelection(modifiers: .option) { return true }
+           NSApp?.currentEvent?.modifierFlags.intersection([.command, .option, .control, .shift]) == .option {
+            if !sendSelection(modifiers: .option) { optionReturn() }
+            return true
+        }
         guard let key = LauncherController.key(for: commandSelector) else { return false }
         handle(key)
         return true
@@ -875,9 +1081,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// False when the selection is not a folder, so the key moves the caret as usual.
     @discardableResult
     public func browseIntoSelection() -> Bool {
-        guard browsableText != nil, results.indices.contains(state.results.selected) else { return false }
+        guard browsableText != nil, state.results.hasSelection, results.indices.contains(state.results.selected) else { return false }
         let item = results[state.results.selected].item
-        guard item.kind == .folder, let url = item.payload.fileURL, url.isFileURL else { return false }
+        guard LauncherController.isBrowsable(item), let url = item.payload.fileURL, url.isFileURL else { return false }
         replaceText(BrowseQuery.text(forFolder: url.path))
         return true
     }
@@ -944,7 +1150,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
 
     /// The file of the selected result row, when it is a file or folder on disk.
     public var selectedFileURL: URL? {
-        guard state.mode == .results, !ask.isActive, results.indices.contains(state.results.selected),
+        guard state.mode == .results, !ask.isActive, state.results.hasSelection, results.indices.contains(state.results.selected),
               let url = results[state.results.selected].item.payload.fileURL, url.isFileURL else { return nil }
         return url
     }
@@ -996,7 +1202,13 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             actionHost.closeQuickLook()
             return
         }
+        // Tab toggles (SPEC 23): straight back out of a scope Tab entered, while nothing is typed there.
+        if key == .tab, state.mode == .results, !ask.isActive, let back = tabScopeReturn {
+            leaveTabScope(back)
+            return
+        }
         if ask.intercept(key) { return }  // ASK HOOK: keys in ask mode; Tab on an Ask row enters it
+        if key == .up || key == .down, recallHistory(key) { return }
         // Instant Send (SPEC 20): Tab lists the subject's own actions at once, whatever row is
         // selected; Escape drops the subject (after leaving a scope) before it would hide the panel.
         if subject != nil, state.mode == .results {
@@ -1042,24 +1254,106 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         redraw()
     }
 
+    // MARK: Recall and Tab back (SPEC 24, 23)
+
+    /// Up arrow in the empty field with nothing selected puts the last text Return or a pick came
+    /// from in the field, all of it selected; Up again walks back through `history`, Down
+    /// forward. Down on the newest leaves the walk and moves into its rows. False: the key is
+    /// the list's.
+    private func recallHistory(_ key: LauncherKey) -> Bool {
+        guard state.mode == .results, subject == nil, !ask.isActive else { return false }
+        if let i = historyIndex {
+            if key == .up {
+                if i + 1 < history.count { recall(i + 1) }
+                return true
+            }
+            guard i > 0 else {
+                historyIndex = nil
+                return false
+            }
+            recall(i - 1)
+            return true
+        }
+        guard key == .up, state.scope == nil, content.text.isEmpty, !history.isEmpty,
+              results.isEmpty || !state.results.hasSelection else { return false }
+        recall(0)
+        return true
+    }
+
+    private func recall(_ index: Int) {
+        let text = history[index]
+        content.text = text
+        textChanged(text, timed: false)
+        historyIndex = index       // after the text change, which ends a walk
+        content.selectAllText()
+    }
+
+    /// Remembers the text a Return or a pick came from, newest first (`history`).
+    private func remember(_ text: String) {
+        guard text.contains(where: { !$0.isWhitespace }) else { return }
+        history.removeAll { $0 == text }
+        history.insert(text, at: 0)
+        if history.count > LauncherController.historyLimit { history.removeLast() }
+    }
+
+    /// Leaves a scope Tab entered, back to the results as they were: the same text, the same row
+    /// selected and the same scroll position.
+    private func leaveTabScope(_ back: ScopeReturn) {
+        tabScopeReturn = nil
+        state.leaveScope()
+        scopeTypedWord = nil
+        content.setScope(nil)
+        content.placeholderText = LauncherController.searchPlaceholder
+        if let scope = back.scope {
+            enterScope(scope, text: back.text, typedWord: nil)
+        } else {
+            content.text = back.text
+        }
+        textChanged(back.text, timed: false, mayEnterScope: false)
+        if results.count == back.viewport.count, results.indices.contains(back.viewport.selected),
+           results[back.viewport.selected].item.id == back.selectedID {
+            state.results = back.viewport
+        } else if let id = back.selectedID, let i = results.firstIndex(where: { $0.item.id == id }) {
+            state.results.select(i)
+        }
+        redraw()
+    }
+
     // MARK: Instant Send (SPEC 20)
 
     /// Shows the launcher in the Instant Send state for `subject`: the header shows it with a
     /// "Send" badge, the field is empty and typing searches for where to send it. Whatever the
     /// launcher showed before is dropped. The caller puts the panel on screen.
     public func present(subject: LauncherSubject) {
-        reset()
+        // The hold took over a show whose idle header was up for a moment at most: its line has
+        // not been seen, and comes again next time.
+        announcementWasDrawn = false
+        resetToEmpty()
         self.subject = subject
+        if showsRecents {
+            // Not with a subject held (this wave): the empty field shows what the query finds.
+            showsRecents = false
+            results = pipeline.results
+            state.results.reset(count: results.count)
+        }
         // Rows that take selected text as their query rank first for an abbreviation (SPEC 20).
         // Worked out once here, so a keystroke pays only a few comparisons per row.
         pipeline.subjectQueryTargets = actions.queryTargets(for: subject.item)
-        redraw()
+        // Held text with an answer (design/WAVE6.md "instant-calculate"): the empty field is asked
+        // again, so the answer's row, which exists only for this subject, comes first. Once per
+        // hold. A row the user already arrowed to while the read finished stays selected;
+        // otherwise the first row (the answer) is. Every other subject redraws as before.
+        if subject.answer != nil {
+            requery(keeping: state.results.selected > 0 ? selectedItem?.id : nil)
+        } else {
+            redraw()
+        }
     }
 
     /// Drops the subject and returns to the ordinary, empty launcher (Escape does this).
     public func clearSubject() {
         guard subject != nil else { return }
-        reset()
+        resetToEmpty()
         redraw()
     }
 
@@ -1075,7 +1369,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// Tab with a subject: its actions, right away (Open, Open With…, Quick Look, …).
     private func openSubjectActions() {
         guard let subject else { return }
-        let list = actions.actions(for: context(for: subject.item, listing: true))
+        // Nothing of a hold is kept: its item is not given an abbreviation.
+        let list = actions.actions(for: context(for: subject.item, listing: true)).filter { $0.id != .assignAbbreviation }
         guard !list.isEmpty else { return }
         actionItem = subject.item
         actionRow = 0
@@ -1085,15 +1380,35 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
 
     // MARK: Actions
 
-    private func context(for item: Item, listing: Bool = false, updates: NoticeUpdate? = nil) -> ActionContext {
+    private func context(for item: Item, listing: Bool = false, updates: NoticeUpdate? = nil, input: String = "") -> ActionContext {
         ActionContext(item: item, query: effectiveQuery, host: actionHost, listing: listing, modifiers: returnModifiers,
-                      updateNotice: updates)
+                      updateNotice: updates, input: input)
     }
 
-    /// The keys held with the Return being handled (`sendSelection(modifiers:)`); empty otherwise.
+    /// The keys held with the Return being handled (`sendSelection(modifiers:)`, `optionReturn()`);
+    /// empty otherwise.
     private var returnModifiers: ActionModifiers = []
 
-    /// ⌘Return, ⌥Return or ⌘⌥Return with files held and a folder row selected: moves, copies or
+    /// ⌥Return where `sendSelection` does not take it: Return, with Option in the action's
+    /// `ActionContext.modifiers` (a prompt template goes to the other assistant; every other
+    /// action ignores it). Not for a folder or project row or an action that opens a list (a held subject's
+    /// folder targets read Option as "copy at once"): only `sendSelection` files at once, and only
+    /// where it allows (never in a scope or ask mode), so there ⌥Return is a plain Return.
+    public func optionReturn() {
+        let filesAtOnce: Bool
+        switch state.mode {
+        case .results:
+            let row = state.results.selected
+            filesAtOnce = results.indices.contains(row) && LauncherController.isBrowsable(results[row].item)
+        case .actions:
+            filesAtOnce = shownActions.indices.contains(state.actions.selected) && shownActions[state.actions.selected].opensList
+        }
+        if !filesAtOnce { returnModifiers = .option }
+        defer { returnModifiers = [] }
+        handle(.returnKey)
+    }
+
+    /// ⌘Return, ⌥Return or ⌘⌥Return with files held and a folder (or project) row selected: moves, copies or
     /// makes an alias there at once (SPEC 24, `FileFiling.operation(for:)`), the keys being the
     /// deliberate choice the confirmation would otherwise ask for. False (nothing done) anywhere
     /// else, so the key keeps its usual meaning (⌘Return: ask mode).
@@ -1101,7 +1416,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     public func sendSelection(modifiers: ActionModifiers) -> Bool {
         // Never in ask mode: the row under the prompt is not what ⌘Return is aimed at there.
         guard subject != nil, !ask.isActive, state.mode == .results, state.scope == nil, FileFiling.operation(for: modifiers) != nil,
-              results.indices.contains(state.results.selected), results[state.results.selected].item.kind == .folder
+              results.indices.contains(state.results.selected), LauncherController.isBrowsable(results[state.results.selected].item)
         else { return false }
         returnModifiers = modifiers
         defer { returnModifiers = [] }
@@ -1133,8 +1448,10 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         if let scope = scopeToEnter(from: item) {
             // Tab on an engine row or a fallback row enters its scope instead of listing actions.
             let text = item.scopeEntry?.text ?? ""
+            let back = ScopeReturn(text: itemQuery, scope: state.scope, viewport: state.results, selectedID: item.id)
             enterScope(scope, text: text, typedWord: nil)
             textChanged(text)
+            tabScopeReturn = back    // after the text change, which ends any earlier one
             return
         }
         let list = actions.actions(for: context(for: item, listing: true))
@@ -1163,10 +1480,22 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     private func showTopLevel(selecting index: Int) {
         guard let level = levels.last else { return }
         shownActions = level.actions
-        actionEngine.build(names: level.actions.map(\.title))
+        // The titles, then each action's search words ("delete" finds Move to Trash), once per list.
+        var names: [String] = []
+        actionSlotOwner.removeAll(keepingCapacity: true)
+        for (i, action) in level.actions.enumerated() {
+            for name in [action.title] + action.searchWords {
+                names.append(name)
+                actionSlotOwner.append(i)
+            }
+        }
+        actionEngine.build(names: names)
         state.enterActions(count: level.actions.count)
         if index > 0 { state.actions.select(index) }
-        content.text = ""
+        // An input list (its one action takes the text) may start with a value, selected.
+        let input = level.actions.count == 1 && level.actions[0].takesText ? level.actions[0].initialInput : ""
+        content.text = input
+        if !input.isEmpty { content.selectAllText() }
         content.placeholderText = level.title
         redraw()
     }
@@ -1176,7 +1505,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         let action = shownActions[index]
         if action.id == LauncherController.noticeID { closeActions(); return }
         if let n = noticeState, n.depth == levels.count { runNoticeAction(action); return }
-        run(action, on: item, position: actionRow)
+        run(action, on: item, position: actionRow, input: action.takesText ? content.text : "")
     }
 
     /// One level back (Escape, Shift-Tab): from a list an action opened to the
@@ -1222,7 +1551,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     }
 
     /// `learns: false` for a notice's fix or undo: they answer the notice, not the query.
-    private func run(_ action: Action, on item: Item, position: Int, learns: Bool = true) {
+    private func run(_ action: Action, on item: Item, position: Int, learns: Bool = true, input: String = "") {
         if action.needsConfirmation {
             guard let confirm else {
                 Log.line("action \(action.id.rawValue) needs confirmation and no confirmer is installed: not run")
@@ -1235,7 +1564,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         let title = action.title
         let outcome = action.perform(context(for: item, updates: { [weak self] notice in
             self?.laterNotice(notice, serial: serial, title: title, item: item, position: position)
-        }))
+        }, input: input))
         // Whatever notice showed was about an earlier action: a new outcome takes it down.
         if outcome.notice == nil { clearNotice() }
         switch outcome {
@@ -1249,8 +1578,10 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             // typed to find it, so there is nothing to learn (and nothing of it may be stored).
             if learns, action.countsAsPick, item.id != subject?.item.id, !raisedBySubjectRule(item, at: position) {
                 pipeline.recordPick(item: item, position: position, actionID: action.id, queryText: effectiveQuery,
-                                    date: clock.now())
+                                    date: clock.now(), fromRecents: showsRecents)
             }
+            // Up arrow brings it back (never with a subject: its text is the hold's).
+            if learns, subject == nil { remember(effectiveQuery) }
         }
         switch outcome {
         case .dismiss:
@@ -1346,6 +1677,23 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         }
     }
 
+    /// What a notice that no row's action gave is about (`present(notice:)`).
+    static let noticeItemKind = ItemKind("monocle.notice")
+
+    /// Shows a notice that no action of a row produced: something the launcher was asked to do
+    /// for the user could not be done (an Instant Send hold that macOS refused Finder's
+    /// selection to, SPEC 24). Whatever showed before goes; the header names `title` with the
+    /// notice's line under it, and a failure's fix is the one row, as after any action. Escape,
+    /// Tab or typing go to the empty results.
+    public func present(notice: ActionNotice, title: String = LauncherController.explainerHeaderTitle) {
+        resetToEmpty()
+        let symbol = ItemIcon.symbol(notice.symbol ?? notice.defaultSymbol)
+        let item = Item(id: ItemID(provider: "monocle", key: "notice"), kind: LauncherController.noticeItemKind,
+                        title: title, icon: symbol)
+        noticeSerial += 1
+        show(notice, title: title, on: item, position: 0, serial: noticeSerial)
+    }
+
     /// A notice's Undo is on offer now: its row shows and its time is not up. While it is,
     /// Command-Z is the undo's (`PanelChord.noticeUndo`) and not the field's.
     public var offersUndo: Bool {
@@ -1403,6 +1751,26 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         cancelUndoExpiry = nil
     }
 
+    // MARK: Announcement (SPEC 24, E)
+
+    /// A line under the idle "Monocle" for the rest of this show ("New: …" after an update, or
+    /// that a newer build is ready), dimmed as a success notice is. Set by the app as the panel
+    /// shows; `reset` takes it away.
+    public private(set) var announcement: String?
+    /// The idle header drew `announcement` during this show (and no hold took the panel over
+    /// after, `present(subject:)`). A flag only: the render path does no more than set it.
+    private var announcementWasDrawn = false
+    /// On hide (`reset`), with the announcement the idle header showed this time, so the app can
+    /// count a What's New line as seen only once it really was.
+    public var onAnnouncementShown: ((String) -> Void)?
+
+    public func announce(_ line: String?) {
+        guard line != announcement else { return }
+        announcement = line
+        announcementWasDrawn = false
+        redraw()
+    }
+
     // MARK: Show, hide and reset
 
     /// The panel was just put on screen. Providers that depend on the state of the machine
@@ -1417,14 +1785,113 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         }
     }
 
+    /// The panel is about to be put on screen (`PanelController.show`, before the first frame).
+    /// Kept input whose time is up goes now; otherwise it is what shows, all of its text selected
+    /// so the next key replaces it and Return runs the selected row again. Nothing is searched:
+    /// the rows, selection and scroll position are the ones the panel hid with.
+    public func willShow() {
+        guard keepsInput else { return }
+        if let keptUntil, clock.now() >= keptUntil {
+            // The timer is late (the Mac slept): the recent items were made at the hide.
+            resetToEmpty(remakingRecents: false)
+            return
+        }
+        endKeptInput()
+        showsKeptInput = true
+        content.selectAllText()
+    }
+
+    private func endKeptInput() {
+        keepsInput = false
+        keptUntil = nil
+        keptSince = nil
+        cancelKeptInputExpiry?()
+        cancelKeptInputExpiry = nil
+    }
+
+    /// Whether hiding now keeps what was typed for the next show: a setting other than Never,
+    /// text in the results, and none of ask mode, an action list or an Instant Send subject.
+    private var keepsInputOnHide: Bool {
+        keepInput != .never && !ask.isActive && state.mode == .results && subject == nil
+            && (state.scope != nil || itemQuery.contains { !$0.isWhitespace })
+    }
+
+    /// Hiding with the input kept: the text, scope, rows, selection and scroll stay as they are
+    /// (the pipeline keeps the same query, so index changes still apply); the passing state goes.
+    private func keepInputForNextShow() {
+        ask.reset()
+        clearNotice()
+        if cancelSettle != nil {
+            cancelSettle?()
+            settle()                        // what was due to be said, is said
+        }
+        heldRows = nil
+        actionHost.closeQuickLook()
+        content.list.forgetPointer()
+        content.list.concealIndicator()
+        historyIndex = nil
+        tabScopeReturn = nil
+        showsKeptInput = false
+        keepsInput = true
+        let now = clock.now()
+        keptSince = now
+        armKeptInputExpiry(hiddenAt: now)
+        // Made now, at the hide, for a show that finds the kept input's time up.
+        recents = makeRecents()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pushRows()
+        CATransaction.commit()
+    }
+
+    /// Ends the kept input `keepInput.window` after `hiddenAt`, or never (Always).
+    private func armKeptInputExpiry(hiddenAt: Date) {
+        cancelKeptInputExpiry?()
+        cancelKeptInputExpiry = nil
+        guard let window = keepInput.window else {
+            keptUntil = nil
+            return
+        }
+        let until = hiddenAt.addingTimeInterval(window)
+        keptUntil = until
+        let remaining = until.timeIntervalSince(clock.now())
+        guard remaining > 0 else {
+            resetToEmpty()
+            return
+        }
+        cancelKeptInputExpiry = scheduleKeptInputExpiry(remaining) { [weak self] in
+            guard let self, self.keepsInput else { return }
+            self.resetToEmpty()
+        }
+    }
+
     private func requestHide() {
         if let onRequestHide { onRequestHide() } else { reset() }
     }
 
-    /// Back to the empty state, done at hide time so the next show has nothing to compute.
+    /// The panel hid: what was typed is kept for the next show when `keepInput` says so
+    /// (`keepsInputOnHide`), otherwise back to the empty state. Done at hide time either way, so
+    /// the next show has nothing to compute.
     public func reset() {
+        // An announcement the idle header drew this show has been seen, also when the input is
+        // kept for the next show (which opens on that input, not on the idle header).
+        if announcementWasDrawn, let announcement { onAnnouncementShown?(announcement) }
+        announcementWasDrawn = false
+        if keepsInputOnHide { keepInputForNextShow() } else { resetToEmpty() }
+    }
+
+    /// Back to the empty state: hiding without kept input, a new subject, a notice from outside.
+    /// `remakingRecents` false: the recent items made at the hide are shown as they are.
+    private func resetToEmpty(remakingRecents: Bool = true) {
+        endKeptInput()
+        showsKeptInput = false
+        historyIndex = nil
+        tabScopeReturn = nil
         ask.reset()  // ASK HOOK: hiding ends ask mode and forgets its prompt and chips
         clearNotice()
+        if announcementWasDrawn, let announcement { onAnnouncementShown?(announcement) }
+        announcement = nil
+        announcementWasDrawn = false
         cancelSettle?()
         cancelSettle = nil
         settled = false
@@ -1449,6 +1916,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         content.placeholderText = LauncherController.searchPlaceholder
         results = pipeline.setQuery("")
         state.results.reset(count: results.count)
+        if remakingRecents { recents = makeRecents() }
+        showRecentsIfDue()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         pushRows()

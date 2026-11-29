@@ -237,6 +237,16 @@ struct Model {
         return true
     }
 
+    /// Forgets that `id` was used (its usage drops to nothing, as if never used), keeping every
+    /// pick of it under any query. An item nothing references then goes at the compaction.
+    mutating func forgetUsage(id: String, now: Double) -> Bool {
+        guard let item = itemIndex[ItemKey(id)] else { return false }
+        items[Int(item)].usage = 0
+        items[Int(item)].usageAt = 0
+        compact(now: now)
+        return true
+    }
+
     mutating func forget(ids: Set<String>, now: Double) -> Bool {
         let doomed = Set(ids.compactMap { itemIndex[ItemKey($0)] })
         guard !doomed.isEmpty else { return false }

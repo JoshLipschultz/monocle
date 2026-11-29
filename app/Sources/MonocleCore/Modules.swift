@@ -126,16 +126,25 @@ public struct SettingsField: Identifiable {
     /// For a `.button` that deletes or resets something: the question asked before `set` runs.
     /// Read when the button is pressed, so it can count what is about to go. nil: no question.
     public var confirmation: SettingsConfirmation?
+    /// For a `.table`: the columns whose cells hold several lines (a prompt template). Their
+    /// editor grows with the text and Option-Return starts a new line.
+    public var multilineColumns: Set<Int>
+    /// For a `.table`: the columns whose cells are one of fixed choices (a template's Assistant),
+    /// drawn as pop-up menus. A new row starts on each column's first choice.
+    public var choiceColumns: [Int: [String]]
     public var get: @MainActor () -> JSONValue
     public var set: @MainActor (JSONValue) -> Void
 
     public init(id: String, label: String, help: String = "", kind: Kind, confirmation: SettingsConfirmation? = nil,
+                multilineColumns: Set<Int> = [], choiceColumns: [Int: [String]] = [:],
                 get: @escaping @MainActor () -> JSONValue, set: @escaping @MainActor (JSONValue) -> Void = { _ in }) {
         self.id = id
         self.label = label
         self.help = help
         self.kind = kind
         self.confirmation = confirmation
+        self.multilineColumns = multilineColumns
+        self.choiceColumns = choiceColumns
         self.get = get
         self.set = set
     }
@@ -286,8 +295,15 @@ public final class ModuleRegistrar {
     public private(set) var registeredModules: [String] = []
     /// Every keyword the registered providers declare, with the user's changes, and the way to
     /// change them (the Keywords page of the Index & Keywords window).
-    public private(set) lazy var keywordCatalog = KeywordCatalog(providers: { [unowned self] in self.providers },
-                                                                  settings: settings)
+    public private(set) lazy var keywordCatalog: KeywordCatalog = {
+        let catalog = KeywordCatalog(providers: { [unowned self] in self.providers }, settings: settings, abbreviations: abbreviations)
+        // Looked up when an abbreviation is checked, by which time the calculator has registered.
+        catalog.readsAsMaths = { [unowned self] in self.service(MathsDetecting.self)?.readsAsMaths($0) ?? false }
+        return catalog
+    }()
+    /// The hand-assigned abbreviations (SPEC 24), in `<storage>/abbreviations.json`: read by the
+    /// pipeline on each keystroke, changed through `keywordCatalog`.
+    public private(set) lazy var abbreviations = AbbreviationStore(file: AbbreviationStore.file(in: storage))
     private var services: [ObjectIdentifier: Any] = [:]
     private var reindexHandlers: [@MainActor () -> Void] = []
     private var startHandlers: [@MainActor () -> Void] = []
@@ -369,6 +385,18 @@ public final class ModuleRegistrar {
     /// webSearch 6, folder 20, file 21; a kind without a rank gets 10.
     public func setKindRank(_ rank: Int, for kind: ItemKind) { kindRanks[kind] = rank }
 
+    /// The dimmed trailing text of rows of a kind a module minted, made only for rows on screen
+    /// (see `QueryPipeline.rowDetail(for:)`). The app copies them into the pipeline.
+    public private(set) var rowDetails: [ItemKind: @MainActor (Item) -> String] = [:]
+
+    /// Gives rows of `kind` a trailing text (SPEC 19: secondary text only where it carries
+    /// information): a project's branch, a notice's next step. `detail` runs when the row is
+    /// drawn, at most once per visible row and redraw, never for a row that is not on screen,
+    /// so it may do a little work (a project reads its branch here); it must not block.
+    public func add(rowDetail detail: @escaping @MainActor (Item) -> String, for kind: ItemKind) {
+        rowDetails[kind] = detail
+    }
+
     /// The query pipeline over everything the modules registered: the providers in
     /// registration order, the ranker (a pass-through until a module installs one) and the
     /// kind ranks. The app builds its pipeline with this, and so do the tests that register
@@ -376,8 +404,12 @@ public final class ModuleRegistrar {
     public func makePipeline(limit: Int = QueryPipeline.defaultLimit) -> QueryPipeline {
         let pipeline = QueryPipeline(providers: providers, ranker: ranker ?? PassthroughRanker(), limit: limit)
         for (kind, rank) in kindRanks { pipeline.kindRank[kind] = rank }
+        pipeline.rowDetails = rowDetails
         // The user's renamed and switched-off keywords, now and whenever they change.
         pipeline.followKeywordOverrides(of: settings)
+        pipeline.abbreviations = abbreviations
+        // Text on its way to a sum gets no "nothing found" rows (SPEC 24).
+        if let maths = service(MathsDetecting.self) { pipeline.readsAsMaths = { maths.readsAsMaths($0) } }
         return pipeline
     }
 

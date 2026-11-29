@@ -10,9 +10,13 @@ public final class InstantSend {
     public let session = InstantSendSession()
     public let notices = InstantSendNoticeProvider()
     public let environment: InstantSendEnvironment
+    /// Whether macOS refused Finder's selection last time (`Settings.instantSend`).
+    public let finderDenial: FinderDenialMemory
 
-    public init(environment: InstantSendEnvironment) {
+    public init(environment: InstantSendEnvironment, finderDenial: FinderDenialMemory = FinderDenialMemory()) {
         self.environment = environment
+        session.calculate = environment.calculate
+        self.finderDenial = finderDenial
     }
 }
 
@@ -28,13 +32,18 @@ public enum InstantSendModule: MonocleModule {
 
     /// With the machine's side replaced (tests).
     @MainActor public static func register(in registrar: ModuleRegistrar, environment: InstantSendEnvironment) {
-        let send = InstantSend(environment: environment)
+        let send = InstantSend(environment: environment,
+                               finderDenial: FinderDenialMemory(settings: registrar.settings, clock: registrar.clock))
         registrar.provide(InstantSend.self, send)
         registrar.add(provider: send.notices)
         registrar.setKindRank(0, for: InstantSendIDs.noticeKind)
         registrar.add(actions: NoticeActions(notices: send.notices, permissions: environment.permissions),
                       for: [InstantSendIDs.noticeKind])
         registrar.add(subjectTargets: SubjectTargets(session: send.session, environment: environment))
+        // Held text (design/WAVE6.md, Stream B): its answer as the first row of the empty field,
+        // and what is held for the modules whose rows exist only while something is (templates).
+        registrar.add(provider: HeldAnswerProvider(session: send.session))
+        registrar.provide(HeldSubjectSource.self, send.session as any HeldSubjectSource)
     }
 }
 

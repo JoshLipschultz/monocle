@@ -9,6 +9,8 @@ public struct ActionID: Hashable, Codable, Sendable, RawRepresentable, Expressib
     public static let open: ActionID = "open"
     public static let showInFinder: ActionID = "showInFinder"
     public static let forget: ActionID = "forget"
+    /// "Assign Abbreviation…" / "Abbreviation: ff" (SPEC 24).
+    public static let assignAbbreviation: ActionID = "assignAbbreviation"
 }
 
 /// The side effects an action may cause, behind a protocol so tests record
@@ -71,6 +73,15 @@ public protocol ActionHost: AnyObject {
     func makeAlias(_ items: [FilingItem], in folder: URL) -> FilingResult
     /// Puts a filing back (the notice's Undo); nil when it was put back.
     func undoFiling(_ record: FilingRecord) -> FilingFailure?
+
+    /// Shows `text` in huge type across the screen until a key or a click (Large Type,
+    /// design/WAVE6.md "text-actions"). Called by an action that then hides the launcher.
+    func showLargeType(_ text: String)
+    /// Reads `text` aloud with the system voice; showing the launcher again stops it.
+    func speak(_ text: String)
+    /// Asks where to save `text` as a plain-text file (a Save panel proposing `suggestedName`)
+    /// and writes it there. Nothing is written unless the user picks a place.
+    func saveText(_ text: String, suggestedName: String)
 }
 
 public extension ActionHost {
@@ -84,6 +95,10 @@ public extension ActionHost {
                    progress: @escaping @MainActor @Sendable (FilingProgress) -> Void) -> FilingResult { .failed(.unsupported) }
     func makeAlias(_ items: [FilingItem], in folder: URL) -> FilingResult { .failed(.unsupported) }
     func undoFiling(_ record: FilingRecord) -> FilingFailure? { .unsupported }
+    // Large Type, speech and Save as Text: a host that cannot show them (a test's) does nothing.
+    func showLargeType(_ text: String) {}
+    func speak(_ text: String) {}
+    func saveText(_ text: String, suggestedName: String) {}
 }
 
 /// An `ActionHost` that only writes down what it was asked to do. For tests in
@@ -106,6 +121,9 @@ public final class RecordingActionHost: ActionHost {
         case showInfo(URL)
         case file(FilingOperation, [FilingItem], into: URL)
         case undoFiling(FilingRecord)
+        case largeType(String)
+        case speak(String)
+        case saveText(String, suggestedName: String)
     }
     public var effects: [Effect] = []
     public var ranker: any Ranker
@@ -169,6 +187,10 @@ public final class RecordingActionHost: ActionHost {
             FiledItem(source: $0.source, result: folder.appendingPathComponent($0.name))
         }))
     }
+
+    public func showLargeType(_ text: String) { effects.append(.largeType(text)) }
+    public func speak(_ text: String) { effects.append(.speak(text)) }
+    public func saveText(_ text: String, suggestedName: String) { effects.append(.saveText(text, suggestedName: suggestedName)) }
 }
 
 /// What the launcher does after an action ran.
@@ -287,22 +309,27 @@ public struct ActionContext {
     /// The list is being built to be SHOWN (Tab), not to find what Return runs. Providers may then
     /// add rows that cost a lookup, such as the applications that open a file (listed inline).
     public let listing: Bool
-    /// The modifier keys held with Return (Instant Send's ⌘Return moves into a folder at once).
-    /// Empty for an ordinary Return, a click and the Tab list.
+    /// The modifier keys held with Return (Instant Send's ⌘Return moves into a folder at once;
+    /// ⌥Return on a prompt template sends it to the other assistant). Empty for an ordinary
+    /// Return, a click and the Tab list.
     public let modifiers: ActionModifiers
     /// For work that ends after `perform` returned (a large copy): replaces the notice this
     /// action's outcome showed, for a progress line ('Copying 3 of 7 · 42%') and then the end
     /// (a success with its Undo, or a failure). nil where no launcher shows notices (tests, the
     /// list being built).
     public let updateNotice: NoticeUpdate?
+    /// What is typed in the action list's field, for an action that takes it (`Action.takesText`:
+    /// an abbreviation being assigned). Empty for every other action.
+    public let input: String
     public init(item: Item, query: String, host: any ActionHost, listing: Bool = false, modifiers: ActionModifiers = [],
-                updateNotice: NoticeUpdate? = nil) {
+                updateNotice: NoticeUpdate? = nil, input: String = "") {
         self.item = item
         self.query = query
         self.host = host
         self.listing = listing
         self.modifiers = modifiers
         self.updateNotice = updateNotice
+        self.input = input
     }
 }
 
@@ -356,13 +383,29 @@ public struct Action: Identifiable, Sendable {
     /// Right arrow on the row: a list of its own, as a folder row browses into its contents
     /// (a destination's subfolders). nil: Right arrow moves the caret.
     public var browse: (@MainActor @Sendable (ActionContext) -> ActionOutcome)?
+    /// A second line the action list draws for this row, worked out only once the row is on
+    /// screen (a text transform's result). nil: the row is its title alone, as most are.
+    public var detail: ActionDetail?
+    /// More words the action list finds it by ("delete" for Move to Trash); the title is what
+    /// is drawn. Typed text that matches the title or any of them lists the action.
+    public var searchWords: [String]
+    /// The action list's field is this action's input, not a filter (`ActionContext.input`):
+    /// typing never hides it, and Return hands it what was typed. For a list made of it alone.
+    public var takesText: Bool
+    /// For an action that takes text: what the field starts with, all of it selected so typing
+    /// replaces it and Return keeps it (Change… on an abbreviation starts with the current one).
+    public var initialInput: String
     public var perform: @MainActor @Sendable (ActionContext) -> ActionOutcome
 
     public init(id: ActionID, title: String, subtitle: String = "", icon: ItemIcon = .none,
                 isDefault: Bool = false, needsConfirmation: Bool = false, confirmationMessage: String? = nil,
                 confirmationDetail: String? = nil, confirmationButton: String? = nil, isDestructive: Bool = false,
-                losesData: Bool = false, countsAsPick: Bool = true, opensList: Bool = false,
+                losesData: Bool = false, countsAsPick: Bool = true, opensList: Bool = false, detail: ActionDetail? = nil,
+                searchWords: [String] = [], takesText: Bool = false, initialInput: String = "",
                 perform: @escaping @MainActor @Sendable (ActionContext) -> ActionOutcome) {
+        self.searchWords = searchWords
+        self.takesText = takesText
+        self.initialInput = initialInput
         self.id = id
         self.title = title
         self.subtitle = subtitle
@@ -376,6 +419,7 @@ public struct Action: Identifiable, Sendable {
         self.losesData = losesData
         self.countsAsPick = countsAsPick
         self.opensList = opensList
+        self.detail = detail
         self.perform = perform
     }
 }

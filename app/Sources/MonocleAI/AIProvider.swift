@@ -46,6 +46,9 @@ final class AIProvider: Provider {
     /// The ask rows of the latest query that had any, by id, for `item(for:)` (at most two).
     private var lastAskItems: [ItemID: Item] = [:]
 
+    /// The prompt templates' rows while Instant Send holds something (PromptTemplates.swift).
+    var templates: PromptTemplateRows?
+
     /// Whether the calculator reads a text as maths (`MathsDetecting`, looked up when a text is
     /// typed): such text gets an answer, or will, and no Ask rows under it.
     private let readsAsMaths: @MainActor (String) -> Bool
@@ -72,6 +75,7 @@ final class AIProvider: Provider {
     /// Availability or the options changed: rebuild the command rows and say so.
     func environmentDidChange() {
         rebuildCommands()
+        templates?.rebuild()
         host?.indexDidChange(id)
     }
 
@@ -119,6 +123,7 @@ final class AIProvider: Provider {
             }
         }
         appendAskRows(query, into: &results)
+        templates?.append(query, into: &results)
     }
 
     private func appendAskRows(_ query: Query, into results: inout [Candidate]) {
@@ -211,10 +216,27 @@ final class AIProvider: Provider {
         return false
     }
 
+    /// Text that found nothing (SPEC 24): Claude's Ask row, whatever the text reads like, when
+    /// Claude is installed and Ask rows are on. Tab on it enters ask mode, as on any Ask row.
+    func noMatchRows(for query: Query, into results: inout [Candidate]) {
+        guard environment.options.askFallback, query.keyword == nil, Self.hasVisibleContent(query.text) else { return }
+        for action in HandoffCatalog.actions(for: .text, availability: environment.availability,
+                                             includeUnconfirmed: environment.options.showUnconfirmedRoutes)
+        where action.app == .claude {
+            let item = askItem(action, text: query.text)
+            lastAskItems[item.id] = item
+            results.append(Candidate(item: item, score: 0))
+            return
+        }
+    }
+
+    /// An Ask row is never a recent item (its title is the prompt); a command row is.
+    func recentItem(for id: ItemID) -> Item? { commands.first { $0.id == id } }
+
     func item(for id: ItemID) -> Item? {
         guard id.provider == self.id else { return nil }
         // An ask row carries the typed text, so only the one last issued can be given back.
-        return commands.first { $0.id == id } ?? lastAskItems[id]
+        return commands.first { $0.id == id } ?? lastAskItems[id] ?? templates?.item(for: id)
     }
 }
 

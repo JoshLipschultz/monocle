@@ -11,6 +11,8 @@ import MonocleCore
 ///   switch (`isEnabled` / `setEnabled`), per-folder counts, scanning, denied, and what is wrong
 ///   with a folder. The module has no settings page of its own: everything about file search is
 ///   on the Index tab.
+/// - `RepositoryFolderSource` (the same object): the indexed folders that hold a ".git", which
+///   MonocleProjects lists as project rows (their own folder rows are then left out of search);
 /// - `ExcludedFolderSource` (the same object): what each excluded folder hides (SPEC 22), and
 ///   "Exclude from Index…" in a folder's Tab list (`ExcludeFolderActions`, asks first).
 ///
@@ -41,8 +43,14 @@ public enum FilesModule: MonocleModule {
         registrar.provide(ExcludedFolderSource.self, provider)
         // Move to…'s destinations, and the catalogue following a move at once (SPEC 24).
         registrar.provide(FolderIndex.self, provider)
+        // The folders that hold a repository, for MonocleProjects (dev-projects).
+        registrar.provide(RepositoryFolderSource.self, provider)
         // "Exclude from Index…" on folder rows (SPEC 22); Open and the rest are MonocleActions'.
-        registrar.add(actions: ExcludeFolderActions(provider: provider), for: [.folder])
+        registrar.add(actions: ExcludeFolderActions(provider: provider), for: [.folder, .project])
+        // Return on "Files aren’t searched" and "<Folder> isn’t readable" (SPEC 24).
+        registrar.add(actions: NoMatchReasonActions(showFolders: { [weak registrar] in
+            registrar?.settingsPresenter?.showIndexAndKeywords(page: .folders)
+        }), for: [.noMatchReason])
         return provider
     }
 }

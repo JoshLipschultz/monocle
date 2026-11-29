@@ -1323,6 +1323,21 @@ Not verified (needs a person at the keyboard, or was deliberately not run):
 - Icon rendering through NSWorkspace, FSEvents on the real application folders,
   behaviour on a second display with another scale, the window shadow.
 - Signing: `scripts/make_app.sh --no-sign` was run; the signing branch was not.
+  Its identity choice is tested through `--print-identity` with a fake `security`,
+  its build counter through `--next-build-number` in a temp file;
+  `make_signing_identity.sh` only through `--dry-run` (wave 6, SPEC 24). The
+  staging folder and the final rename (`build/.staging/Monocle.app` → `build/`)
+  have not run. Copy a build into dist/ whole, so a running Monocle never offers a
+  half-copied bundle: `ditto build/Monocle.app dist/.Monocle.app.new && rm -rf
+  dist/Monocle.app && mv dist/.Monocle.app.new dist/Monocle.app`.
+- Wave 6 infrastructure (SPEC 24, E): the rewritten ⌥-key reaching the field
+  editor as a plain letter, a type-ahead replay on a real panel, and the
+  relaunch helper (`DetachedRelauncher`: wait for the pid, `open -n`) have not
+  run. Tests cover the decisions (`FirstKeyNormalizer`, `TypeAheadBuffer`), the
+  panel's filter on synthetic events, the helper's arguments and environment,
+  the update monitor over temp bundles (signature, executable, settle time), the
+  idle header's update line, the menu item and the What's New line. Dead keys
+  (⌥e) typed in the window go through the input manager and are untested.
 
 ## 12. Decisions on what v1 leaves out
 
@@ -2090,3 +2105,159 @@ tested, with `setMarkedText` off screen); the
   character typed keeps 17 pt and the accent caret; a chip's × click; ↑↓ over filtered recents;
   ⇧Tab back to the same results; a theme switch while in ask mode; the glass and vibrancy behind
   the panel with the body hidden; Cowork accepting `file=` and the clipboard holding the prompt.
+
+## 17. Held text (wave 6, Stream B: design/WAVE6.md)
+
+What Instant Send offers once selected text is held, and the seams it added. Nothing here runs
+on a plain keystroke beyond an empty-text check (the answer row) and one stored-value read (the
+template rows, only once something is typed).
+
+- **Seams in MonocleCore (`HeldText.swift`).** `HeldSubject` / `HeldSubjectSource` (what Instant
+  Send holds, published by its session); `CalcService` / `CalcAnswer` (MonocleCalc's calculator
+  for held text, cached rates only); `PromptTemplateSource` (MonocleAI's templates as Tab-list
+  rows); `ActionDetail` (an action row's second line, worked out when the row is drawn and kept).
+  `Action.detail`, `ActionHost.showLargeType/speak/saveText` (defaults do nothing; the
+  recording host records them), `SettingsField.multilineColumns` / `.choiceColumns` (pop-up
+  cells), `LauncherSubject.answer`.
+- **Instant Calculate.** `InstantSendSession.begin` asks `CalcService` once for text and returns
+  the subject with its answer. `LauncherController.present(subject:)` now re-queries the empty
+  field when the subject has an answer, so `HeldAnswerProvider` ("instantSend.answer") puts the
+  `.calculation` row first; while the field is empty the header shows "= answer" with the held
+  text as its dimmed second line and no Send badge. Once something is typed the header is the
+  held text again, since Return then sends it; so is it in the Tab list. Return on the row goes through the send hook:
+  Copy Result.
+- **Transforms (kits/TextKit).** Pure `TextTransform`s; `InstantSendTextTargets` builds the held
+  text's Tab list (Copy · answer copies · templates · Ask Claude · transforms · Large Type · Speak
+  · Save as Text File… · engines), for held text up to 10,000 UTF-16 units. A transform whose
+  row depends on its result (case changes, decodes, JSON) is worked out when the list is built;
+  the others have an exact `mayApply` (Sort Lines: an in-order check, not a sort) and are worked
+  out when the row is drawn (`LauncherController.rowModels` reads `action.detail`), cached per
+  subject in the session. No listed row changes nothing.
+- **Large Type** (`MonocleUI/LargeTypeWindow.swift`): `LargeTypeLayout` is the pure sizing;
+  `LargeTypePanel` is a non-activating panel that takes the keyboard and closes on any key, a
+  click, or losing key (the launcher showing again). Text with more than four line breaks gets a
+  line each (a list stays large); only a paragraph too long for that is drawn at the minimum. Speak stops the same way, and the player (and the text in
+  its utterance) is let go whether it finished or was stopped.
+- **Prompt templates** (`MonocleAI/PromptTemplates.swift`): `PromptTemplateRows` makes the rows
+  (through `AIProvider.query`), is a `SubjectTargetProvider` (Return, and the SPEC 20 rule for
+  short text) and the `PromptTemplateSource`. Filling is HandoffKit's `PromptTemplate.fill`; the
+  hand-off is `AskHandoff.submit`. Stored in `Settings.modules["AI"].prompts` (nil: the six
+  built-ins) and `.translateInto`.
+- **⌥Return switches a template's assistant** (wired at the merge, §20): the send action reads
+  `ActionContext.modifiers` and hands the prompt to the other assistant
+  (`PromptTemplateRows.otherAssistant`: installed, and never files to Gemini; otherwise a failure
+  notice and nothing handed over).
+- **Not built:** Tab on a template row → Edit in Ask Mode (Tab with a subject always lists the
+  subject's actions, and ask mode keeps held text out, wave 5); group headers in the action list
+  ("Ask Claude", "Transform"; the list has no header rows).
+- **Not verified on screen:** Large Type keeping the keyboard after the launcher hides, Speak's
+  stop on the launcher showing, the Save panel from a non-activating app, the multi-line table
+  cell's Option-Return.
+
+## 18. Developer projects and Shortcuts (wave 6, Stream D)
+
+- **Seams (`MonocleCore/SourceSeams.swift`).** `RepositoryFolderSource` (published by MonocleFiles):
+  the indexed folders that hold a `.git`, a change callback fired after an applied batch, and
+  `hidesRepositoryFolderRows`, which MonocleProjects sets so file search leaves those folder rows
+  out (search and learned-pick lookups only; Browse Into still lists them). `SubjectInputTarget`
+  (published by MonocleShortcuts): the send action for a row that takes Instant Send's held files
+  or text as input; `SubjectTargets` reaches it through `InstantSendEnvironment.inputTarget` in
+  its one `(.shortcut, _)` case.
+- **Row details.** `ModuleRegistrar.add(rowDetail:for:)` gives a kind a trailing text made when a
+  row is drawn; the pipeline carries them (`QueryPipeline.rowDetail(for:)`) and
+  `LauncherController.rowModels` asks it before its own `secondaryText`. Projects draw the branch
+  there from memory (`BranchReader.cachedHead`): a row drawn first this show queues its HEAD
+  check, the draw's rows are checked together on a utility task, and `indexDidChange("projects")`
+  redraws when a branch changed, so no keystroke touches the disk. `nameSharedTitles` puts the
+  folder before such a detail when two browsable rows share a name ("work · main"). The shortcut
+  failure row draws why it failed, the result row "Copy Result".
+- **A project is a folder too.** ProjectActions registers at priority 10 for `.project`;
+  MonocleActions (`ContextualActions`, which maps `.project` to the kit's folder but never marks
+  its Open default), MonocleAI (FileHandoffActions, AskAboutActions; `AskAttachment` takes a
+  project as a folder) and MonocleFiles (ExcludeFolderActions) also register for `.project`. The
+  rows both would list share ids (`.open`, `.showInFinder`, `copyPath`, `openInTerminal`,
+  `browseInto`, HandoffKit's `handoff.claude.code`), so the registry keeps the project's row once.
+- **FileIndexKit.** A `flags` column (bit `EntryFlags.repository`) set from the directory listing
+  (`DirectoryListing.holdsGitMarker`, `CrawlResult.flags`/`topIsRepository`, the FTS path too),
+  persisted in snapshot version 2; an event whose last component is `.git` with a create, remove
+  or rename flag marks its folder dirty. The bridge sends `FileOp.setRepository` with every
+  folder change; `FileCatalog.repositories` and `repositoriesVersion` (bumped by flag changes and
+  folder renames) drive `onRepositoriesChange`.
+- **Keys.** Both `cc` (Claude Code, projects) and `sc` (Shortcuts) are non-exclusive word keywords
+  with scopes that enter when typed, like the engines. `LauncherController.isBrowsable` takes
+  `.project` as well as `.folder` (chevron, →).
+- **Shortcut output.** Every run passes `--output-path`; only Run and Copy Result adds
+  `--output-type public.plain-text` (`ShortcutRunRequest.outputAsText`), so an image result cannot
+  fail a plain run. `ShortcutRunJob.readOutput` keeps a result only when it is UTF-8.
+- **Not verified**: the `shortcuts` tool's real output format and repeated `--input-path` (read
+  from its help text only), a real run's text output, what the tool writes for a non-text result
+  without `--output-type`, Claude's Code session opening on a folder
+  from `claude://code/new?folder=`, and anything on screen (the branch drawn dimmed, the chevron).
+
+## 19. Panel state: No Results, kept input, recent items, abbreviations (wave 6, Stream C)
+
+- **No Results.** `Provider.noMatchRows(for:into:)` (default: none) is asked only once text has
+  stood (the settle delay) and found nothing above the fallbacks; its rows come in at
+  `PinLevel.noMatch` under them (Claude's Ask row; MonocleFiles' one reason, kind
+  `.noMatchReason`, whose Return `NoMatchReasonActions` handles). With only such rows the header
+  is `noResultsHeader`. Not in a scope, under an exclusive keyword, with a subject or for maths.
+- **Notices from outside an action.** `LauncherController.present(notice:title:)` empties the
+  launcher and shows a notice that no row's action gave (Instant Send's Finder denial, through
+  `PanelInstantSendAdapter`; `FinderDenialMemory` keeps it in `Settings.instantSend`). It assumes
+  the panel is about to show or showing: a module posting from the background would need a
+  MonocleCore service that waits for the next show (§20).
+- **Kept input.** `LauncherController.keepInput` (`Settings.keepInput`) decides at hide time
+  (`reset()`: `keepInputForNextShow()` or `resetToEmpty()`); `willShow()`, called by
+  `PanelController.show` before the app's own `willShow`, shows it selected or empties the field
+  once its window is up. ↑/↓ on the empty field walk the last 10 texts a pick came from (memory
+  only); `tabScopeReturn` makes Tab toggle back out of a scope Tab entered.
+- **Recent items.** `Ranker.recentItemIDs(limit:)` (LearnedRanker: from the use the store keeps)
+  and `Provider.recentItem(for:)` (default `item(for:)`) are asked at hide time only;
+  `showRecentsIfDue` lists them unselected (`resetUnselected`) and dimmed, so Return, Tab, Space
+  and → do nothing until a key picks a row. A pick from them is `PickEvent.fromRecents` (use
+  only); Remove from Recents is `LearningStore.forgetUsage`. Remade on an index change or the
+  store loading, while the field is idle (`remakeRecentsIfIdle`).
+- **Abbreviations and search words.** `AbbreviationStore` (`<storage>/abbreviations.json`) pins its
+  item at `PinLevel.abbreviation` for exactly its text; `KeywordCatalog.validateAbbreviation` /
+  `assignAbbreviation` check it against every keyword (both ways), reserved prefixes, other
+  abbreviations and sums. `Action.takesText` / `initialInput` and `ActionContext.input` make the
+  action list's field an action's input; `Action.searchWords` are matched as well as the title.
+- **Cost.** `Wave6KeystrokeCostTests` types the same keys with and without 200 abbreviations,
+  the maths gate, recent items and kept input: within 2% (plus a 4 µs floor).
+
+## 20. Wave 6 as merged
+
+The streams were merged in one change; where two added the same kind of hook it became one:
+`ActionContext(item:query:host:listing:modifiers:updateNotice:input:)`, `Action`'s
+`distinguisher`/`sentence`/`browse` (A), `detail` (B) and `searchWords`/`takesText`/`initialInput`
+(C), `InstantSendEnvironment(filing:…:inputTarget:calculate:templateActions:)` (A, D, B), and the
+host's filing calls (A) beside Large Type, Speak and Save as Text (B) in `SystemActionHost`.
+Seams wired at the merge, each with a test:
+
+- **⌥Return** (`LauncherController.optionReturn`, `Wave6MergeTests`): where `sendSelection` does not
+  take it, Return runs with `returnModifiers = .option`, so the action sees it in
+  `ActionContext.modifiers` (B's template switch, `PromptTemplateTests`). A folder row, or an
+  action that opens a list (a held subject's folder target, which reads Option as "copy at
+  once"), gets a plain Return: only `sendSelection` files at once, and only where it allows.
+  `sendSelection` and this rule take a project row as a folder (`isBrowsable`), since the send
+  hook sends held files to a project as to a folder.
+- **Projects learn from their folder** (`LearnedRanker.storedID`, `ProjectLearningAliasTests`): a
+  "projects:<path>" row with no memory of its own uses what was learned for "files:<path>" in
+  `rerank`, `hasMemory`, `forget` and `forgetUse`; the lookup runs only on a miss and compares
+  one provider string. `.project` joins `neighbourBoostedKinds`. A project's own first pick is
+  recorded under its own id (recent items then show the project), after which the folder's
+  history no longer applies.
+- **The idle header's one line** (`Wave6MergeTests`): over the recent items it is the
+  announcement (relaunch hint, else What's New, as the app picks) or else "Recent", and drawing
+  it there counts as seen; `reset()` reports a drawn announcement also when the input is kept.
+- **No row twice** (`Wave6MergeIntegrationTests`): the Tab lists of a file, a folder, a project,
+  held text and held files have unique ids and titles with every module registered; "cc" and
+  "sc" (D's scope keywords) are refused as abbreviations.
+- **A's late failure over C's empty field** (`Wave6MergeTests`): a failure that arrives while the
+  panel is hidden (`missedFailure`) shows on the next show over the recent items or the kept
+  input, and Escape goes back to them.
+- **Left as built:** Shortcuts' background failures and results stay rows on the empty field
+  (§18); they win over the recent items for their show and the recent items come back on the
+  next (`Wave6MergeIntegrationTests`). Moving them to notices needs a MonocleCore service (MonocleShortcuts does not link
+  MonocleUI) whose post waits for the next show when the panel is hidden (A's `missedFailure`)
+  and never empties typed text, a held subject or ask mode, as `present(notice:)` does.

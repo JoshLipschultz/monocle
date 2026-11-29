@@ -14,7 +14,7 @@ let featureModules = [
     "MonocleFiles", "MonocleLearning", "MonocleActions", "MonocleCalc", "MonocleWebSearch",
     "MonocleSettingsUI", "MonocleAI", "MonocleCurrency", "MonocleClipboard",
     "MonocleSystemCommands", "MonocleSettingsPanes", "MonocleRunningApps", "MonocleEmoji",
-    "MonocleSelection",
+    "MonocleSelection", "MonocleProjects", "MonocleShortcuts",
 ]
 
 /// The finished logic packages in ../kits that the app links, by package name.
@@ -23,7 +23,7 @@ let featureModules = [
 let kitPackages = [
     "CalcKit", "CurrencyKit", "ActionsKit", "HandoffKit", "SearchKit", "LearningKit",
     "FileIndexKit", "ClipboardKit", "SystemCommandsKit", "SettingsPanesKit", "RunningAppsKit", "EmojiKit",
-    "SelectionKit",
+    "SelectionKit", "TextKit",
 ]
 
 /// Which kit products each module links: (product, package). The first product
@@ -45,8 +45,11 @@ let kitProducts: [String: [(product: String, package: String)]] = [
     "MonocleRunningApps": [("RunningAppsKit", "RunningAppsKit"), ("RunningAppsKitAppKit", "RunningAppsKit")],
     "MonocleEmoji": [("EmojiKit", "EmojiKit")],
     // Instant Send (SPEC 20): hold detection and the selection readers, plus HandoffKit for
-    // "Send to Claude" on several files and "Ask Claude" on selected text.
-    "MonocleSelection": [("SelectionKit", "SelectionKit"), ("SelectionKitSystem", "SelectionKit"), ("HandoffKit", "HandoffKit")],
+    // "Send to Claude" on several files and "Ask Claude" on selected text, and TextKit for held text's transforms.
+    "MonocleSelection": [("SelectionKit", "SelectionKit"), ("SelectionKitSystem", "SelectionKit"), ("HandoffKit", "HandoffKit"),
+                         ("TextKit", "TextKit")],
+    // Developer projects: "Start Claude Code Session" goes through HandoffKit's route.
+    "MonocleProjects": [("HandoffKit", "HandoffKit")],
 ]
 /// Modules that draw their own windows and reuse MonocleUI's themes and icon cache.
 /// (There is no hotkey recorder control in MonocleUI: the settings module builds
@@ -97,10 +100,13 @@ targets.append(.executableTarget(
 // It links every app module, MonocleUI (for off-screen rendering) and the kits' pure-logic
 // products (for the kits' protocols, which the fakes implement). See docs/ARCHITECTURE.md section 11.
 var integrationDeps: [Target.Dependency] = ["MonocleCore", "MonocleUI", "MonocleApps", "MonocleTestSupport"]
+var integrationKits: Set<String> = []
 for name in featureModules {
     integrationDeps.append(.target(name: name))
-    // The first product of a kit is its pure logic: the protocols the fakes implement.
-    if let kit = kitProducts[name]?.first { integrationDeps.append(.product(name: kit.product, package: kit.package)) }
+    // The first product of a kit is its pure logic: the protocols the fakes implement (once each).
+    if let kit = kitProducts[name]?.first, integrationKits.insert(kit.product).inserted {
+        integrationDeps.append(.product(name: kit.product, package: kit.package))
+    }
 }
 targets.append(.testTarget(name: "MonocleIntegrationTests", dependencies: integrationDeps,
                            path: "Tests/MonocleIntegrationTests", swiftSettings: swift6))

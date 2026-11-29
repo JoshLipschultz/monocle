@@ -221,11 +221,12 @@ final class SubjectActions: ActionProvider {
             ctx.host.copyToPasteboard(text)
             return .dismiss
         }]
-        if let claude = environment.claudeApplication(),
-           let ask = SendTargets.sendToClaude(contents, id: "handoff.claude.ask", isDefault: false, countsAsPick: false,
-                                              icon: .fileIcon(path: claude.path)) {
-            list.append(ask)
+        let ask = environment.claudeApplication().flatMap {
+            SendTargets.sendToClaude(contents, id: "handoff.claude.ask", isDefault: false, countsAsPick: false,
+                                     icon: .fileIcon(path: $0.path))
         }
+        // The answer's copies, the templates, the transforms, Large Type, Speak, Save (InstantSendTextTargets.swift).
+        list += InstantSendTextTargets.actions(text: text, session: session, environment: environment, ask: ask)
         // "w" finds Wikipedia: search the enabled engines for the text.
         let words = text.split(whereSeparator: \.isWhitespace).prefix(6).joined(separator: " ")
         for engine in environment.engines() where engine.isEnabled {
@@ -315,6 +316,10 @@ final class SubjectTargets: SubjectTargetProvider {
 
     func sendAction(subject: Item, to context: ActionContext) -> Action? {
         let row = context.item
+        // Held text's answer row (design/WAVE6.md "instant-calculate"): Return copies the answer.
+        if row.id == HeldTextIDs.answerItem {
+            return session.liveAnswer.map(InstantSendTextTargets.copyAnswer)
+        }
         // The subject's own row is not a destination (a folder subject into itself).
         guard row.id.provider != InstantSendIDs.provider, let contents = session.contents(for: subject) else { return nil }
         let name = contents.quotedName
@@ -370,7 +375,8 @@ final class SubjectTargets: SubjectTargetProvider {
                                             countsAsPick: true)
             open.title = "Open \(name) with \(SendTargets.appName(app))"
             return open
-        case (.folder, .files(let files)):
+        case (.folder, .files(let files)), (.project, .files(let files)):
+            // A project is a folder too: its plain folder row is left out of search in its favour.
             // Not into one of the items, nor into the folder they are all in already (the
             // filing would refuse after the user confirmed: the row says it cannot go there).
             guard let folder = row.payload.fileURL, folder.isFileURL, SendTargets.canReceive(folder, files),
@@ -379,6 +385,14 @@ final class SubjectTargets: SubjectTargetProvider {
                                                 countsAsPick: true, filing: environment.filing)
             move.title = "Move or Copy \(name) Here"
             return move
+        case (.shortcut, _):
+            // A shortcut takes the files, or the text, as its input (MonocleShortcuts, through Core).
+            let input: SubjectInput
+            switch contents {
+            case .files(let files): input = .files(files.map(\.url))
+            case .text(let text): input = .text(text)
+            }
+            return environment.inputTarget()?.sendAction(input, to: row)
         default:
             // Text has no destination among apps and folders; nothing goes to a file, an answer or a command.
             return nil

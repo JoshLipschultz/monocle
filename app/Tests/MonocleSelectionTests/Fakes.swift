@@ -153,6 +153,12 @@ final class FakeFrontmost: FrontmostAppProviding, @unchecked Sendable {
         log.entries.append("noticesChanged")
         launcher?.indexChanged(InstantSendIDs.provider)
     }
+    var notices: [ActionNotice] = []
+    func present(notice: ActionNotice) {
+        log.entries.append("presentNotice(\(notice.message))")
+        notices.append(notice)
+        launcher?.present(notice: notice)
+    }
 }
 
 /// Records what was asked for; never prompts.
@@ -216,7 +222,7 @@ final class HoldRig {
 
     init(frontmost app: SourceApp? = Fixture.finder, finder: any SelectionSource = FakeSource(.files([Fixture.report])),
          text: any SelectionSource = FakeSource(.text("hello there")), environment: InstantSendEnvironment? = nil,
-         deadline: TimeInterval = 0.25, sharing: InstantSend? = nil) {
+         deadline: TimeInterval = 0.25, sharing: InstantSend? = nil, finderDenial: FinderDenialMemory = FinderDenialMemory()) {
         scheduler = FakeScheduler(clock: clock)
         panel = FakePanel(log: log)
         send = sharing ?? InstantSend(environment: environment ?? makeEnvironment())
@@ -229,7 +235,8 @@ final class HoldRig {
         controller = InstantSendController(coordinator: coordinator, frontmost: FakeFrontmost(app, log: log), panel: panel,
                                            session: send.session, notices: send.notices,
                                            readsText: { reads?() ?? false },
-                                           isDirectory: { $0.hasDirectoryPath }, clock: clock, scheduler: scheduler)
+                                           isDirectory: { $0.hasDirectoryPath }, finderDenial: finderDenial,
+                                           clock: clock, scheduler: scheduler)
         controller.log = { _ in }
         reads = { [unowned self] in self.readsText }
         panel.onHide = { [unowned self] in self.controller.panelDidHide() }

@@ -79,11 +79,12 @@ public struct AskAttachment: Equatable, Hashable, Sendable {
         self.isFolder = isFolder
     }
 
-    /// A file or folder row (or an Instant Send subject that is one). Nothing is read from disk:
-    /// the item's kind says whether it is a folder.
+    /// A file, folder or project row (or an Instant Send subject that is one). Nothing is read
+    /// from disk: the item's kind says whether it is a folder (a project is one).
     public init?(item: Item) {
-        guard item.kind == .file || item.kind == .folder, let url = item.payload.fileURL, url.isFileURL else { return nil }
-        self.init(url: url, isFolder: item.kind == .folder)
+        guard item.kind == .file || item.kind == .folder || item.kind == .project,
+              let url = item.payload.fileURL, url.isFileURL else { return nil }
+        self.init(url: url, isFolder: item.kind != .file)
     }
 
     /// The chip's text.

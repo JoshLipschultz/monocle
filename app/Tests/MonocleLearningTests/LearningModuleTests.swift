@@ -60,12 +60,12 @@ final class LearningModuleTests: XCTestCase {
         let chess = try XCTUnwrap(rig.row("Chess", for: "ch")).item
         func actions(_ item: Item, _ query: String) -> [Action] { rig.registrar.actions.actions(for: item, query: query, host: rig.host) }
 
-        XCTAssertEqual(actions(chrome, "ch").map(\.id), [.open, "trash"], "nothing learned, nothing to forget")
+        XCTAssertEqual(actions(chrome, "ch").map(\.id), [.open, .assignAbbreviation, "trash"], "nothing learned, nothing to forget")
         rig.pick("Google Chrome", for: "ch")
         rig.pick("Google Chrome", for: "ch")
 
         let list = actions(chrome, "ch")
-        XCTAssertEqual(list.map(\.id), [.open, .forget, "trash"], "under the row's own actions, above the destructive one")
+        XCTAssertEqual(list.map(\.id), [.open, .forget, .assignAbbreviation, "trash"], "under the row's own actions, above the destructive one")
         XCTAssertEqual(rig.registrar.actions.defaultAction(for: chrome, query: "ch", host: rig.host)?.id, .open)
         let forget = try XCTUnwrap(list.first { $0.id == .forget })
         XCTAssertEqual(forget.title, "Forget Learned Pick")
@@ -79,13 +79,16 @@ final class LearningModuleTests: XCTestCase {
         XCTAssertTrue(actions(chrome, " CH ").contains { $0.id == .forget })
         XCTAssertTrue(actions(chrome, "c").contains { $0.id == .forget }, "the boost carried to \"c\" can be undone there")
         XCTAssertFalse(actions(chrome, "go").contains { $0.id == .forget })
-        XCTAssertFalse(actions(chrome, "").contains { $0.id == .forget })
+        // On the empty field the row is a recent item: what is offered there is Remove from Recents.
+        let listed = rig.registrar.actions.actions(for: ActionContext(item: chrome, query: "", host: rig.host, listing: true))
+        XCTAssertEqual(listed.first { $0.id == .forget }?.title, "Remove from Recents")
+        XCTAssertFalse(actions(chrome, "").contains { $0.id == .forget }, "only in the Tab list, not in Return's lookup")
 
         // Run it: the panel stays open, nothing else happens, and the row is back where its text puts it.
         XCTAssertEqual(forget.perform(ActionContext(item: chrome, query: "ch", host: rig.host)), .keepOpen)
         XCTAssertEqual(rig.host.effects, [])
         XCTAssertFalse(rig.ranker.hasMemory(of: chrome.id, query: "ch"))
-        XCTAssertEqual(actions(chrome, "ch").map(\.id), [.open, "trash"])
+        XCTAssertEqual(actions(chrome, "ch").map(\.id), [.open, .assignAbbreviation, "trash"])
         let rows = rig.pipeline.refresh()
         XCTAssertEqual(Array(rows.prefix(2)).map(\.item.title), ["Chess", "chapter one.txt"])
         let row = try XCTUnwrap(rows.first { $0.item.id == chrome.id })
@@ -170,7 +173,7 @@ final class LearningModuleTests: XCTestCase {
         XCTAssertEqual(reset.kind, .button(title: "Forget Everything…"))
         let question = try XCTUnwrap(reset.confirmation)
         XCTAssertEqual(question.message, "Forget everything Monocle has learned?")
-        XCTAssertEqual(question.detail, "Every learned pick, and how often each item was used, will be forgotten. You can’t undo this.")
+        XCTAssertEqual(question.detail, "Every learned pick, and how often each item was used, will be forgotten. Abbreviations you assigned are kept. You can’t undo this.")
         XCTAssertEqual(question.button, "Forget Everything")
         XCTAssertTrue(question.losesData, "what was learned cannot be got back: a critical alert")
         XCTAssertEqual(rig.fieldIDs(), ["enabled", pickRow, "reset"], "the question is not part of the page")

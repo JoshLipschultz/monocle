@@ -14,14 +14,19 @@ public struct PickEvent: Sendable, Equatable {
     public var topItemID: ItemID?
     public var actionID: ActionID
     public var date: Date
+    /// Picked from the recent items on the empty field (SPEC 24): nothing was typed to find it,
+    /// so the pick counts as use only and teaches no text, not even the empty one.
+    public var fromRecents: Bool
 
-    public init(query: String, item: Item, position: Int, topItemID: ItemID?, actionID: ActionID, date: Date) {
+    public init(query: String, item: Item, position: Int, topItemID: ItemID?, actionID: ActionID, date: Date,
+                fromRecents: Bool = false) {
         self.query = query
         self.item = item
         self.position = position
         self.topItemID = topItemID
         self.actionID = actionID
         self.date = date
+        self.fromRecents = fromRecents
     }
 }
 
@@ -80,11 +85,15 @@ public protocol Ranker: AnyObject {
     /// For lists that remember choices under a key of their own rather than typed text (Move
     /// to…'s recent destinations, 'monocle.dest'). Not for the keystroke: it may allocate.
     func recentPicks(forQuery query: String, limit: Int) -> [ItemID]
+    /// The items used most recently, newest first, at most `limit` (the recent items on the
+    /// empty field, SPEC 24). Asked at hide time, never on a keystroke. Default: none.
+    func recentItemIDs(limit: Int) -> [ItemID]
 }
 
 public extension Ranker {
     /// A ranker that learns nothing remembers nothing.
     func recentPicks(forQuery query: String, limit: Int) -> [ItemID] { [] }
+    func recentItemIDs(limit: Int) -> [ItemID] { [] }
 }
 
 /// What a learning ranker may keep of a pick, for the rows whose text is private to their

@@ -7,7 +7,10 @@ third-party dependencies, Swift 6 language mode.
 What it does:
 
 1. **Crawls** root folders with `getattrlistbulk` (chosen by measurement, below) into a compact
-   table: name, parent directory id, kind (file / folder / package), modification date, size.
+   table: name, parent directory id, kind (file / folder / package), modification date, size,
+   and a repository flag on folders that hold a `.git` folder or file (`IndexView.isRepository`),
+   seen while the folder is listed; nothing inside `.git` is read, and a `.git` created or removed
+   relists its folder.
    Full paths are never stored; they are rebuilt from the parent column.
 2. **Exclusion rules as data** (`ExclusionRules`, Codable): hidden entries, packages as leaves
    (extension list + Finder bundle bit), skipped directory names, glob patterns, per-root overrides.
@@ -179,13 +182,14 @@ on a case-insensitive volume `lstat` of the old name still succeeds after a case
   memory but does not trigger a snapshot write of its own; the id is written with the next
   real change or on `stop()`.
 
-### Snapshot format (version 1, little-endian)
+### Snapshot format (version 2, little-endian)
 
 64-byte header (magic `MNCLFIDX`, version, slot count, arena length, metadata length, checksum),
 then the columns back to back: mtimes (i64 ns), sizes (u64), name offsets (u32), parents (u32),
-name lengths (u16), kinds (u8), the name arena, and a small JSON block with per-root state
+name lengths (u16), kinds (u8), flags (u8), the name arena, and a small JSON block with per-root state
 (entry id, rules fingerprint, scan-complete flag, last scan, last event id, history UUID).
-27 bytes per entry plus the name. Decoding rejects, without trapping: short or truncated files,
+28 bytes per entry plus the name. Version 2 added the flags column; a version 1 file is rejected,
+so the roots are crawled once and every flag is right. Decoding rejects, without trapping: short or truncated files,
 wrong magic/version, size or checksum mismatch, bad metadata, out-of-range name ranges, bad
 kinds, parents that are missing / not folders / cyclic, orphans, duplicate names. A rejected
 snapshot is reported through `lastSnapshotError` and the roots are simply crawled.

@@ -41,6 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Press and hold the shortcut (SPEC 20). Nil only if its module is not registered.
     private var instantSend: InstantSendController?
     private var menu: StatusMenuController!
+    /// A newer build of this bundle on disk: the menu item that relaunches into it and the idle header's line (SPEC 24, E).
+    private var updates: UpdateCoordinator!
+    /// The What's New line, once per edit of WHATSNEW.md.
+    private var whatsNew: WhatsNewAnnouncer!
     private let textWindow = TextWindowController()
     private var settingsObservation: SettingsStore.Observation?
     private var colourObserver: NSObjectProtocol?
@@ -69,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registrar.provide(ThemeCatalog.self, themes)
         registrar.provide(HotkeyStatusSource.self, hotkey)
         registrar.register(modules: allModules)
+        registerUpdates(isFirstLaunch: isFirstLaunch)
 
         // Providers in registration order, the ranker and the kind ranks the modules set.
         pipeline = registrar.makePipeline()
@@ -80,12 +85,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                       actionHost: SystemActionHost(ranker: ranker), recorder: recorder, clock: clock)
         icons.prewarm([LauncherController.noResultsIcon])     // after the controller has set the icon size
         launcher.ask.handoff = registrar.service(AskHandoff.self)  // ASK HOOK: ask mode (MonocleUI/AskMode.swift)
+        launcher.keepInput = settings.settings.keepInput                // SPEC 24: kept input, recent items
+        launcher.showsRecentItems = settings.settings.showRecentItems
         panel = PanelController(launcher: launcher, theme: currentTheme, recorder: recorder)
         // The General tab's options (SPEC 18, 19); each re-applies the theme only if it differs from the default.
         panel.showsRowShortcuts = settings.settings.showRowShortcuts
         panel.panelMaterial = PanelMaterial(settings.settings.panelMaterial)
         panel.onShowSettings = { [weak self] in self?.showSettings() }
         panel.onShowIndexAndKeywords = { [weak self] in self?.showIndexAndKeywords() }
+        panel.willShow = { [weak self] in self?.panelWillShow() }
+        launcher.onAnnouncementShown = { [weak self] line in self?.announcementShown(line) }
 
         providerHost = AppProviderHost(storage: storage, store: settings, clock: clock)
         // An index change re-asks that one provider and keeps the selected row where it is;
@@ -95,6 +104,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         providerHost.onPrewarm = { icons.prewarm($0) }
         // Start handlers (stores of modules without a provider), then the providers.
         registrar.startAll(host: providerHost)
+        // The learning store has loaded: the recent items, first made from nothing, are made again.
+        launcher.refreshRecentItems()
 
         wireHotkey()
         registerHotkey(settings.settings.hotkey)
@@ -128,6 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             send.session.liveSubject = { [weak launcher] in launcher?.subject }
             panel.onDidHide = { [weak controller] in controller?.panelDidHide() }
             hotkey.onKeyStateLost = { [weak controller] in controller?.hotkeyKeyStateLost() }
+            panel.isHolding = { [weak controller] in controller?.detector.isHolding ?? false }
         }
         hotkey.onEvent = { [weak self] event in
             guard let self else { return }
@@ -175,6 +187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func registerHotkey(_ chord: HotkeyChord, isChange: Bool = false) {
         let reg = hotkey.register(chord)
         Log.line("hotkey: \(reg.summary)")
+        // Its Option, still held as the first letters are typed, is not applied to them.
+        panel.hotkeyModifiers = FirstKeyNormalizer.flags(carbon: (reg.active ?? chord).modifiers)
         if reg.active == nil {
             Log.line("hotkey: NOT registered; use the status item to show the launcher")
         } else if let active = reg.active, active != reg.requested {
@@ -201,7 +215,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if old.visibleRowCount != new.visibleRowCount { launcher.setVisibleRows(new.visibleRowCount) }
         if old.panelMaterial != new.panelMaterial { panel.panelMaterial = PanelMaterial(new.panelMaterial) }
         if old.showRowShortcuts != new.showRowShortcuts { panel.showsRowShortcuts = new.showRowShortcuts }
+        if old.keepInput != new.keepInput { launcher.keepInput = new.keepInput }
+        if old.showRecentItems != new.showRecentItems { launcher.showsRecentItems = new.showRecentItems }
         // `instantSendText` needs nothing here: Instant Send reads it at each hold.
+    }
+
+    // MARK: Updates and What's New (SPEC 24, E)
+
+    /// The running bundle's build, read once: `Bundle.main` keeps the Info.plist it launched
+    /// with, while the file on disk may already be a newer build's. Nil outside a stamped .app
+    /// (`swift run`), which then never offers an update.
+    private static var runningBuild: Int? {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return nil }
+        return BundleBuild.number(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
+    }
+
+    /// The update offer, and What's New, read from the bundle now, before a rebuild can replace it.
+    private func registerUpdates(isFirstLaunch: Bool) {
+        updates = UpdateCoordinator(bundleURL: Bundle.main.bundleURL, runningBuild: AppDelegate.runningBuild,
+                                    relauncher: DetachedRelauncher()) {
+            // After the menu has closed.
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
+        updates.onFailure = { message in
+            // Monocle is an agent app: it must come forward for its alert to be seen.
+            NSApp.activate()
+            let alert = NSAlert()
+            alert.messageText = message
+            alert.runModal()
+        }
+        let store = settings!
+        whatsNew = WhatsNewAnnouncer(whatsNew: WhatsNew.load(from: .main), lastSeen: store.settings.lastSeenWhatsNew,
+                                     isFirstLaunch: isFirstLaunch) { seen in
+            // Written after the hide, never inside it.
+            DispatchQueue.main.async { MainActor.assumeIsolated { _ = store.update { $0.lastSeenWhatsNew = seen } } }
+        }
+    }
+
+    /// Before each show: a few stats of the bundle on disk (its build is read only when Info.plist
+    /// changed), then the idle header's line: that a newer build is ready, else the What's New
+    /// line until it has been seen (it waits while the update line takes its place).
+    private func panelWillShow() {
+        updates.refresh()
+        launcher.announce(updates.headerHint ?? whatsNew.pendingLine)
+    }
+
+    /// The idle header drew `line` this show: if it was What's New, it has now been seen.
+    private func announcementShown(_ line: String) {
+        if line == whatsNew.pendingLine { whatsNew.markShown() }
     }
 
     // MARK: Status menu
@@ -210,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu = StatusMenuController { [unowned self] in
             // A hand edit of settings.json is picked up each time the menu opens.
             self.settings.reloadIfChangedOnDisk()
+            self.updates.refresh()
             let keyName = KeyNames.currentLayout
             // The name the pop-up of the settings window would show as selected: the saved one
             // ("System" stays "System"), or the theme in use when the saved one is not installed.
@@ -225,8 +287,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                    // The Index & Keywords window has the search engines and the
                                    // keywords as well as the folders, so it is offered whenever
                                    // there is a settings window to show it.
-                                   hasIndexManagement: self.registrar.settingsPresenter != nil)
+                                   hasIndexManagement: self.registrar.settingsPresenter != nil,
+                                   updateTitle: self.updates.menuTitle)
         }
+        menu.onRelaunchToUpdate = { [unowned self] in self.updates.relaunch() }
         menu.onManageIndex = { [unowned self] in self.showIndexAndKeywords() }
         menu.onShowLauncher = { [unowned self] in self.panel.show(fromHotkey: false) }
         menu.onPickTheme = { [unowned self] name in self.settings.update { $0.themeName = name } }

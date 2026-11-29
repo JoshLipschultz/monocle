@@ -243,7 +243,14 @@ final class ScopeModeTests: XCTestCase {
         XCTAssertEqual(titles(c), ["Search Google for “cats”"])
         XCTAssertEqual(c.content.list.shownRows.map(\.hint), [RowLayout.returnHintText], "in its own scope the submit row says Return (SPEC 16)")
         c.handle(.tab)
-        XCTAssertEqual(c.mode, .actions, "Tab inside the scope opens the actions")
+        XCTAssertNil(c.scope, "Tab again before anything is typed goes back out (Tab toggles, SPEC 23)")
+        XCTAssertEqual(c.content.text, "cats")
+        XCTAssertEqual(c.results[c.state.results.selected].item.title, "Search Google for “cats”", "on the row Tab was pressed on")
+        c.handle(.tab)
+        XCTAssertEqual(c.scope?.token.title, "Google")
+        c.type("cats!")
+        c.handle(.tab)
+        XCTAssertEqual(c.mode, .actions, "once something is typed in the scope, Tab opens the actions")
     }
 
     func testLeavingAScopeNeverEntersAnother() {

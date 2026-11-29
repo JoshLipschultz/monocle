@@ -13,10 +13,22 @@ struct AIOptions: Codable, Equatable, Sendable {
     var askFallback = true
     /// Offer routes HandoffKit marks unconfirmed ("New Claude chat"). Off by default.
     var showUnconfirmedRoutes = false
+    /// The prompt templates as edited in Settings > Assistants (design/WAVE6.md
+    /// "prompt-templates"); nil until edited, meaning the built-ins (`PromptTemplate.defaults`).
+    var prompts: [PromptTemplate]?
+    /// The language a template's `{lang}` means; empty for the Mac's own language.
+    var translateInto = ""
 
     init() {}
 
-    private enum CodingKeys: String, CodingKey { case defaultAssistant, askFallback, showUnconfirmedRoutes }
+    /// The templates in use.
+    var templates: [PromptTemplate] { prompts ?? PromptTemplate.defaults }
+    /// What `{lang}` is filled with.
+    var language: String { PromptTemplate.language(setting: translateInto) }
+
+    private enum CodingKeys: String, CodingKey {
+        case defaultAssistant, askFallback, showUnconfirmedRoutes, prompts, translateInto
+    }
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -25,6 +37,9 @@ struct AIOptions: Codable, Equatable, Sendable {
         }
         if let v = try? c.decode(Bool.self, forKey: .askFallback) { askFallback = v }
         if let v = try? c.decode(Bool.self, forKey: .showUnconfirmedRoutes) { showUnconfirmedRoutes = v }
+        // A list that does not read as templates falls back to the built-ins, never to none.
+        if let v = try? c.decode([PromptTemplate].self, forKey: .prompts) { prompts = v }
+        if let v = try? c.decode(String.self, forKey: .translateInto) { translateInto = v }
     }
 
     var defaultApp: HandoffApp { HandoffApp(rawValue: defaultAssistant) ?? .claude }

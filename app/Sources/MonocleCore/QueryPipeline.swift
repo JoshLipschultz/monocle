@@ -56,6 +56,13 @@ public final class QueryPipeline {
                                                            .webSearch: 6, .folder: 20, .file: 21]
     public static let standardDefaultKindRank = 10
 
+    /// Trailing texts made when a row is drawn, by kind (`ModuleRegistrar.add(rowDetail:for:)`).
+    public var rowDetails: [ItemKind: @MainActor (Item) -> String] = [:]
+
+    /// The trailing text a module gives this row, or nil when its kind has none registered (the
+    /// launcher then decides by itself). Called by the launcher for visible rows only.
+    public func rowDetail(for item: Item) -> String? { rowDetails[item.kind]?(item) }
+
     /// Instant Send with selected text held (SPEC 20): the rows that take the text as their query,
     /// from `ActionRegistry.queryTargets(for:)`. While it is set, those rows go to
     /// `PinLevel.subjectQuery` for a text of at most `subjectQueryMaxLength` characters, so "w"
@@ -68,6 +75,20 @@ public final class QueryPipeline {
     public var subjectQueryTargets: (@MainActor (Item) -> Bool)?
     /// The longest text, in characters, that `subjectQueryTargets` raises rows for: an abbreviation.
     public static let subjectQueryMaxLength = 3
+
+    /// Whether a text reads as maths (`MathsDetecting`, set by `ModuleRegistrar.makePipeline`):
+    /// text on its way to a sum or a conversion ("100 usd in") gets no no-match rows.
+    public var readsAsMaths: (@MainActor (String) -> Bool)?
+    /// The hand-assigned abbreviations (SPEC 24), set by `ModuleRegistrar.makePipeline`: text
+    /// that is exactly one puts its item first (`PinLevel.abbreviation`), matching or not.
+    public var abbreviations: AbbreviationStore?
+    /// The item the current text is the abbreviation of, found once per `setQuery`.
+    public private(set) var abbreviatedItem: ItemID?
+
+    /// `addNoMatchRows` was asked for the current text: index changes and late rows keep its
+    /// rows up to date (the reason row follows a crawl, and goes once a real row arrives).
+    /// `setQuery` clears it.
+    public private(set) var showsNoMatchRows = false
 
     /// The query as the ranker sees it: `raw` as typed; `keyword` set when an exclusive keyword is active.
     public private(set) var query = Query(raw: "")
@@ -245,6 +266,7 @@ public final class QueryPipeline {
         tasks.removeAll(keepingCapacity: true)
         pendingStreams = 0
         selectedIndex = 0
+        showsNoMatchRows = false
         streamed.removeAll(keepingCapacity: true)
         typedText = raw
         self.scope = scope
@@ -272,6 +294,14 @@ public final class QueryPipeline {
                       let row = byID[id.provider]?.candidate(for: id, query: route.query) else { continue }
                 scratch.append(row)
             }
+        }
+        // A hand-assigned abbreviation names its item whether or not the text matches its name
+        // ("ff" for Downloads), so the item is fetched as it is; `rerank` pins it. Not inside a
+        // scope or an exclusive keyword: only one provider answers there.
+        abbreviatedItem = scope == nil && query.keyword == nil ? abbreviations?.itemID(forQuery: raw) : nil
+        if let id = abbreviatedItem, !scratch.contains(where: { $0.item.id == id }), let p = byID[id.provider],
+           let item = p.item(for: id) ?? p.recentItem(for: id) {
+            scratch.append(Candidate(item: item, score: 0))
         }
         // One provider cannot collide with another's ids; its own duplicates are its own bug.
         if answered > 1 { dedupe(&scratch) }
@@ -315,6 +345,8 @@ public final class QueryPipeline {
     @discardableResult
     public func refresh(changed provider: ProviderID) -> [Candidate] {
         guard let p = byID[provider] else { return results }
+        // The no-match rows are worked out again at the end, for the rows as they then are.
+        if showsNoMatchRows { stripNoMatchRows() }
         let route = routes.first { $0.provider == provider }
         var fresh: [Candidate] = []
         if let route {
@@ -326,6 +358,11 @@ public final class QueryPipeline {
                 for id in learned where seen.insert(id).inserted {
                     if let row = p.candidate(for: id, query: route.query) { fresh.append(row) }
                 }
+            }
+            // The abbreviated item stays, though its name may not match the text.
+            if let id = abbreviatedItem, id.provider == provider, !fresh.contains(where: { $0.item.id == id }),
+               let item = p.item(for: id) ?? p.recentItem(for: id) {
+                fresh.append(Candidate(item: item, score: 0))
             }
             rerank(&fresh)
         }
@@ -367,6 +404,7 @@ public final class QueryPipeline {
         for row in fresh where !kept.contains(row.item.id) && belowIDs.insert(row.item.id).inserted { below.append(row) }
         let room = max(0, limit - out.count)
         if room > 0 { out.append(contentsOf: ranked(below).prefix(room)) }
+        appendNoMatchRows(&out)
         results = out
         selectedIndex = out.isEmpty ? 0 : min(newSelected, out.count - 1)
         return results
@@ -393,9 +431,12 @@ public final class QueryPipeline {
         dedupe(&fresh)
         guard !fresh.isEmpty else { return }
         rerank(&fresh)
-        let frozen = results.isEmpty ? 0 : min(selectedIndex, results.count - 1) + 1
-        let merged = MergePolicy.merge(existing: results, incoming: fresh, frozenCount: frozen, limit: limit,
+        // A real row arriving takes the no-match rows away; they come back only while nothing real is shown.
+        let existing = showsNoMatchRows ? results.filter { $0.pin != PinLevel.noMatch } : results
+        let frozen = existing.isEmpty ? 0 : min(selectedIndex, existing.count - 1) + 1
+        var merged = MergePolicy.merge(existing: existing, incoming: fresh, frozenCount: frozen, limit: limit,
                                        precedes: precedes)
+        appendNoMatchRows(&merged)
         guard merged != results else { return }
         for c in fresh { streamed.insert(c.item.id) }
         results = merged
@@ -406,6 +447,9 @@ public final class QueryPipeline {
     /// ranker itself, because it is also given single rows and streamed batches.
     private func rerank(_ rows: inout [Candidate]) {
         ranker.rerank(query: query, candidates: &rows)
+        if let id = abbreviatedItem {
+            for i in rows.indices where rows[i].item.id == id { rows[i].pin = PinLevel.abbreviation }
+        }
         guard let takesSubject = subjectQueryTargets, scope == nil, query.keyword == nil,
               !query.text.isEmpty, query.text.count <= QueryPipeline.subjectQueryMaxLength else { return }
         for i in rows.indices where rows[i].pin < PinLevel.subjectQuery && takesSubject(rows[i].item) {
@@ -413,9 +457,83 @@ public final class QueryPipeline {
         }
     }
 
-    /// Reports a committed choice to the ranker.
-    public func recordPick(item: Item, position: Int, actionID: ActionID, queryText: String, date: Date) {
+    // MARK: Text that finds nothing (SPEC 24)
+
+    /// No row of the current results stands above the fallback searches: nothing real was
+    /// found. The results are in ranking order, so the first row decides (no pass over them).
+    public var findsNothingReal: Bool { results.first.map { $0.pin <= PinLevel.fallback } ?? true }
+
+    /// The text has stood and found nothing real: each routed provider may add a row that helps
+    /// (Ask Claude) or says why (`Provider.noMatchRows`), under everything else, with at most one
+    /// reason. Not inside a scope or an exclusive keyword, and not under text that reads as
+    /// maths. The launcher calls it once the text has settled, never on a keystroke; it stays in
+    /// force for this text until the next `setQuery`.
+    @discardableResult
+    public func addNoMatchRows() -> [Candidate] {
+        showsNoMatchRows = true
+        appendNoMatchRows(&results)
+        return results
+    }
+
+    private func appendNoMatchRows(_ rows: inout [Candidate]) {
+        guard showsNoMatchRows, scope == nil, query.keyword == nil, !query.text.isEmpty,
+              rows.first.map({ $0.pin <= PinLevel.fallback }) ?? true,
+              !(readsAsMaths?(query.text) ?? false) else { return }
+        var extra: [Candidate] = []
+        for route in routes { byID[route.provider]?.noMatchRows(for: route.query, into: &extra) }
+        guard !extra.isEmpty else { return }
+        var seen = Set(rows.map(\.item.id))
+        var reason: Candidate?
+        for var row in extra where seen.insert(row.item.id).inserted {
+            row.pin = PinLevel.noMatch
+            if row.item.kind == .noMatchReason {
+                if reason == nil { reason = row }       // the first provider's: one honest reason is enough
+            } else if rows.count < limit {
+                rows.append(row)
+            }
+        }
+        if let reason, rows.count < limit { rows.append(reason) }
+    }
+
+    /// Takes the no-match rows out of `results`, keeping the selection on the row it was on
+    /// (or the last row left).
+    private func stripNoMatchRows() {
+        guard results.contains(where: { $0.pin == PinLevel.noMatch }) else { return }
+        results.removeAll { $0.pin == PinLevel.noMatch }
+        selectedIndex = results.isEmpty ? 0 : min(selectedIndex, results.count - 1)
+    }
+
+    /// Reports a committed choice to the ranker. `fromRecents`: picked from the recent items.
+    public func recordPick(item: Item, position: Int, actionID: ActionID, queryText: String, date: Date,
+                           fromRecents: Bool = false) {
         ranker.recordPick(PickEvent(query: queryText, item: item, position: position,
-                                    topItemID: results.first?.item.id, actionID: actionID, date: date))
+                                    topItemID: results.first?.item.id, actionID: actionID, date: date, fromRecents: fromRecents))
+    }
+
+    // MARK: Recent items (SPEC 24)
+
+    /// Kinds never listed among the recent items: passing content (clipboard entries,
+    /// answers), action rows, prompts, and the rows that explain rather than open something.
+    public static let recentExcludedKinds: Set<ItemKind> = [.clipboard, .calculation, .text, .action, ItemKind("ai.prompt"),
+                                                            .noMatchReason]
+
+    /// The most recently used distinct items, newest first, at most `limit`, as their providers
+    /// show them now (`Provider.recentItem`): an item that is gone, or a file or folder that no
+    /// longer exists, is left out. For the empty field; asked at hide time (a stat per file listed).
+    public func recentItems(limit: Int, fileExists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }) -> [Item] {
+        guard limit > 0 else { return [] }
+        var out: [Item] = []
+        var seen = Set<ItemID>()
+        // More ids than rows: some are gone, excluded or the same engine twice.
+        for id in ranker.recentItemIDs(limit: limit * 4) {
+            guard let item = byID[id.provider]?.recentItem(for: id), !QueryPipeline.recentExcludedKinds.contains(item.kind),
+                  seen.insert(item.id).inserted else { continue }
+            // A file or folder deleted since the index last heard of it (an application that
+            // went is gone from its provider already).
+            if item.kind == .file || item.kind == .folder, let url = item.payload.fileURL, url.isFileURL, !fileExists(url) { continue }
+            out.append(item)
+            if out.count == limit { break }
+        }
+        return out
     }
 }

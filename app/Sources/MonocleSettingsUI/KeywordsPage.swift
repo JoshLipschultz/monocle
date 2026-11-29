@@ -37,6 +37,15 @@ final class KeywordsPageModel {
     @ObservationIgnored private var observation: SettingsStore.Observation?
 
     private(set) var entries: [KeywordEntry] = []
+    /// The hand-assigned abbreviations (SPEC 24), by text.
+    private(set) var abbreviations: [Abbreviation] = []
+    /// An abbreviation's field as typed, by abbreviation id, while it differs from what is stored.
+    var abbreviationDrafts: [String: String] = [:]
+    /// Why an abbreviation's typed text was refused, by abbreviation id.
+    private(set) var abbreviationProblems: [String: String] = [:]
+    static let abbreviationsFooter = "Typing an abbreviation exactly puts its item first. To add one, press Tab on an item in Monocle and choose Assign Abbreviation\u{2026}"
+    static let noAbbreviations = "None yet."
+
     /// The keyword field of each row as typed, by entry id, while it differs from what is stored.
     var drafts: [String: String] = [:]
     /// Why a row's typed keyword, or its last change, was refused, by entry id.
@@ -53,14 +62,18 @@ final class KeywordsPageModel {
         if observation == nil {
             observation = services.catalog.settings.observe { [weak self] _, _ in self?.refresh() }
         }
+        // Assigned from the launcher while the page is open: listed at once.
+        services.catalog.abbreviations?.onChange = { [weak self] in self?.refresh() }
         refresh()
     }
 
     func deactivate() {
         // A keyword being typed when the window closes or the page changes is written if it is accepted.
         for id in drafts.keys.sorted() { commit(id) }
+        for id in abbreviationDrafts.keys.sorted() { commitAbbreviation(id) }
         observation?.cancel()
         observation = nil
+        services.catalog.abbreviations?.onChange = nil
     }
 
     func refresh() {
@@ -69,6 +82,55 @@ final class KeywordsPageModel {
         drafts = drafts.filter { ids.contains($0.key) }
         problems = problems.filter { ids.contains($0.key) }
         clashes = clashes.filter { ids.contains($0.key) && problems[$0.key] != nil }
+        abbreviations = services.catalog.abbreviations?.entries ?? []
+        let abbreviationIDs = Set(abbreviations.map(\.id))
+        abbreviationDrafts = abbreviationDrafts.filter { abbreviationIDs.contains($0.key) }
+        abbreviationProblems = abbreviationProblems.filter { abbreviationIDs.contains($0.key) }
+    }
+
+    // MARK: Abbreviations (SPEC 24)
+
+    func abbreviation(_ id: String) -> Abbreviation? { abbreviations.first { $0.id == id } }
+
+    func text(for abbreviation: Abbreviation) -> String { abbreviationDrafts[abbreviation.id] ?? abbreviation.text }
+
+    /// The field changed: checked at once against every keyword and abbreviation, written when
+    /// the field is left or Return is pressed.
+    func editAbbreviation(_ id: String, _ text: String) {
+        guard let a = abbreviation(id) else { return }
+        abbreviationDrafts[id] = text
+        abbreviationProblems[id] = AbbreviationStore.fold(text) == AbbreviationStore.fold(a.text)
+            ? nil : services.catalog.validateAbbreviation(text, for: a.itemID)?.message
+    }
+
+    /// Writes the typed abbreviation, or leaves it on screen with the reason it is refused.
+    func commitAbbreviation(_ id: String) {
+        guard let a = abbreviation(id), let draft = abbreviationDrafts[id] else { return }
+        if KeywordCatalog.normalized(draft) == a.text {
+            abbreviationDrafts[id] = nil
+            abbreviationProblems[id] = nil
+            return
+        }
+        if let problem = services.catalog.renameAbbreviation(of: a.itemID, to: draft) {
+            abbreviationProblems[id] = problem.message
+            return
+        }
+        abbreviationDrafts[id] = nil
+        abbreviationProblems[id] = nil
+        refresh()
+    }
+
+    func discardAbbreviationDraft(_ id: String) {
+        abbreviationDrafts[id] = nil
+        abbreviationProblems[id] = nil
+    }
+
+    func removeAbbreviation(_ id: String) {
+        guard let a = abbreviation(id) else { return }
+        abbreviationDrafts[id] = nil
+        abbreviationProblems[id] = nil
+        services.catalog.abbreviations?.remove(a.itemID)
+        refresh()
     }
 
     /// The row's title: the feature's name, and for a feature's second keyword ("clipboard"
@@ -181,11 +243,40 @@ struct KeywordsPageView: View {
                 section("Search engines", "Search Engine", model.engineEntries, footer: KeywordsPageModel.enginesFooter,
                         restoreAll: true)
             }
+            if model.services.catalog.abbreviations != nil { abbreviationsSection }
         }
         .formStyle(.grouped)
         .onChange(of: focus) { old, _ in
             // Leaving a field writes it, as Return does.
-            if let old { model.commit(old) }
+            if let old {
+                if old.hasPrefix(Self.abbreviationFocus) { model.commitAbbreviation(String(old.dropFirst(Self.abbreviationFocus.count))) }
+                else { model.commit(old) }
+            }
+        }
+    }
+
+    /// Abbreviation fields share the focus state with the keyword fields, under their own prefix.
+    static let abbreviationFocus = "abbreviation:"
+
+    private var abbreviationsSection: some View {
+        Section {
+            if model.abbreviations.isEmpty {
+                Text(KeywordsPageModel.noAbbreviations).foregroundStyle(.secondary)
+            } else {
+                ColumnTitles {
+                    Text("Item").padding(.leading, ListColumns.check + 8)
+                    Spacer()
+                    Text("Abbreviation").frame(width: ListColumns.keyword, alignment: .leading)
+                    Color.clear.frame(width: ListColumns.trailingButton, height: 1)
+                }
+                ForEach(model.abbreviations) { a in
+                    AbbreviationRowView(model: model, abbreviation: a, focus: $focus)
+                }
+            }
+        } header: {
+            Text("Abbreviations")
+        } footer: {
+            FooterText(KeywordsPageModel.abbreviationsFooter)
         }
     }
 
@@ -295,6 +386,74 @@ struct KeywordRowView: View {
             if let problem = model.problems[entry.id] {
                 ProblemText(message: problem).padding(.leading, ListColumns.check + 8)
             }
+        }
+    }
+}
+
+/// One hand-assigned abbreviation: the item's icon and title, its abbreviation edited in place
+/// (checked as typed, refused with the reason), and a minus button that removes it.
+struct AbbreviationRowView: View {
+    @Bindable var model: KeywordsPageModel
+    var abbreviation: Abbreviation
+    var focus: FocusState<String?>.Binding
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                AbbreviationIcon(icon: abbreviation.icon).frame(width: ListColumns.check, height: ListColumns.check)
+                Text(abbreviation.title).lineLimit(1)
+                Spacer(minLength: 8)
+                TextField("Abbreviation for \(abbreviation.title)",
+                          text: Binding(get: { model.text(for: abbreviation) }, set: { model.editAbbreviation(abbreviation.id, $0) }))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .overlay {
+                        if model.abbreviationProblems[abbreviation.id] != nil {
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(Color(nsColor: .systemRed), lineWidth: 1)
+                        }
+                    }
+                    .frame(width: ListColumns.keyword)
+                    .focused(focus, equals: KeywordsPageView.abbreviationFocus + abbreviation.id)
+                    .onSubmit { model.commitAbbreviation(abbreviation.id) }
+                    .onExitCommand { model.discardAbbreviationDraft(abbreviation.id) }
+                Button { model.removeAbbreviation(abbreviation.id) } label: {
+                    Image(systemName: "minus.circle")
+                }
+                .buttonStyle(.borderless)
+                .help("Remove Abbreviation")
+                .accessibilityLabel("Remove Abbreviation")
+                .frame(width: ListColumns.trailingButton)
+            }
+            if let problem = model.abbreviationProblems[abbreviation.id] {
+                ProblemText(message: problem).padding(.leading, ListColumns.check + 8)
+            }
+        }
+    }
+}
+
+/// An abbreviation's item icon as it was when assigned: its symbol, or the file's icon from
+/// Finder; anything else (a generated tile) shows the abbreviation symbol.
+struct AbbreviationIcon: View {
+    var icon: ItemIcon
+    /// Finder's icons by path, read once: the body runs again on every keystroke in a row's field.
+    @MainActor private static var fileIcons: [String: NSImage] = [:]
+
+    @MainActor static func fileIcon(_ path: String) -> NSImage {
+        if let cached = fileIcons[path] { return cached }
+        let image = NSWorkspace.shared.icon(forFile: path)
+        fileIcons[path] = image
+        return image
+    }
+
+    var body: some View {
+        switch icon {
+        case .symbol(let name):
+            Image(systemName: name).foregroundStyle(.secondary)
+        case .fileIcon(let path):
+            Image(nsImage: AbbreviationIcon.fileIcon(path)).resizable().aspectRatio(contentMode: .fit)
+        default:
+            Image(systemName: "textformat.abc").foregroundStyle(.secondary)
         }
     }
 }

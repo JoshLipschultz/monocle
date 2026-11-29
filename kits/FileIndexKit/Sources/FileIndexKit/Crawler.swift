@@ -33,6 +33,10 @@ public struct CrawlResult: Sendable {
     var sizes: [UInt64] = []
     /// Inode numbers (0 when the file system did not report one).
     var fileIDs: [UInt64] = []
+    /// Entry flags (`EntryFlags`): which folders hold a repository.
+    var flags: [UInt8] = []
+    /// The crawled folder itself holds a repository (it is not an entry, so it has no flags slot).
+    public internal(set) var topIsRepository = false
 
     /// True when macOS refused access to the root (privacy protection or permissions).
     public var accessDenied: Bool { rootError == EPERM || rootError == EACCES }
@@ -59,6 +63,8 @@ public struct CrawlResult: Sendable {
     public func kind(of index: Int) -> EntryKind { EntryKind(rawValue: kinds[index]) ?? .file }
     public func modificationDate(of index: Int) -> Date { date(fromNanoseconds: mtimes[index]) }
     public func size(of index: Int) -> UInt64 { sizes[index] }
+    /// The folder holds a ".git" folder or file: it is a repository's working tree.
+    public func isRepository(_ index: Int) -> Bool { flags[index] & EntryFlags.repository != 0 }
 
     /// Full path, rebuilt from the parent table.
     public func path(of index: Int) -> String {
@@ -89,6 +95,12 @@ public struct CrawlResult: Sendable {
         mtimes.append(mtime)
         sizes.append(size)
         fileIDs.append(fileID)
+        flags.append(0)
+    }
+
+    /// Records that the folder just listed holds a ".git" (`parent` < 0: the crawled folder).
+    mutating func markRepository(_ parent: Int32) {
+        if parent < 0 { topIsRepository = true } else { flags[Int(parent)] |= EntryFlags.repository }
     }
 }
 
@@ -182,6 +194,7 @@ public enum Crawler {
                 result.unreadableDirectoryCount += 1
             } else {
                 let parent = Int32(cursor)
+                if listing.holdsGitMarker { result.markRepository(parent) }
                 for i in 0..<listing.count {
                     listing.withName(i) { name in
                         result.append(name: name, parent: parent, kind: listing.kinds[i], mtime: listing.mtimes[i], size: listing.sizes[i], fileID: listing.fileIDs[i])
@@ -251,6 +264,10 @@ public enum Crawler {
             var relStart = min(directoryEnd, rootPathLength)
             if relStart < directoryEnd, fullPath[relStart] == UInt8(ascii: "/") { relStart += 1 }
             let directoryRelative = UnsafeBufferPointer(rebasing: fullPath[relStart..<directoryEnd])
+            // Before the rules, which skip it: a ".git" marks the folder it is in.
+            if isGitMarker(name) {
+                result.markRepository(level == 1 ? -1 : Int32(truncatingIfNeeded: ent.pointee.fts_parent.pointee.fts_number - 1))
+            }
 
             var bundleBit = false
             if isDirectory, rules.packagesAsLeaves, rules.honorBundleBit, !rules.hasPackageExtension(name) {

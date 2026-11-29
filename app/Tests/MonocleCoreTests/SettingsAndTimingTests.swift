@@ -123,6 +123,35 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(frosted.panelMaterial, .glass)
         XCTAssertEqual(frosted.problems.count, 1)
     }
+
+    /// Wave 6 (SPEC 24): keep what you typed, the recent items, Instant Send's remembered denial.
+    func testKeepInputRecentItemsAndTheFinderDenial() throws {
+        let fresh = Settings()
+        XCTAssertEqual(fresh.keepInput, .thirtySeconds)
+        XCTAssertTrue(fresh.showRecentItems)
+        XCTAssertNil(fresh.instantSend.lastFinderDenial)
+        let untouched = try JSONSerialization.jsonObject(with: JSONEncoder().encode(fresh)) as? [String: Any]
+        for key in ["keepInput", "showRecentItems", "instantSend"] { XCTAssertNil(untouched?[key], key) }
+        XCTAssertEqual(KeepInputSetting.allCases.map(\.window), [0, 30, 120, nil])
+
+        var set = fresh
+        set.keepInput = .always
+        XCTAssertNotEqual(set, fresh)
+        set.showRecentItems = false
+        set.instantSend.lastFinderDenial = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertNotEqual(set.instantSend, fresh.instantSend, "observers hear of the change")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(set)) as? [String: Any])
+        XCTAssertEqual(json["keepInput"] as? String, "always")
+        XCTAssertEqual(json["showRecentItems"] as? Bool, false)
+        XCTAssertNotNil(json["instantSend"])
+        let back = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(set))
+        XCTAssertEqual(back, set)
+        XCTAssertEqual(back.instantSend.lastFinderDenial, Date(timeIntervalSince1970: 1_800_000_000))
+
+        let odd = try JSONDecoder().decode(Settings.self, from: Data(#"{"keepInput": "forever"}"#.utf8))
+        XCTAssertEqual(odd.keepInput, .thirtySeconds)
+        XCTAssertEqual(odd.problems.count, 1)
+    }
 }
 
 @MainActor

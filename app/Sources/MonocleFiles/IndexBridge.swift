@@ -95,7 +95,8 @@ final class IndexBridge: FileIndexConsumer, @unchecked Sendable {
                 guard let record = view.record(of: id) else { continue }
                 ops.append(.add(entry: id.rawValue, parent: record.parent?.rawValue ?? FileCatalog.none,
                                 name: record.name, matchName: matchName(record.name, isRoot: record.parent == nil),
-                                kind: kind(record.kind), days: TieBreak.days(record.modificationDate)))
+                                kind: kind(record.kind), days: TieBreak.days(record.modificationDate),
+                                repository: view.isRepository(id)))
             case .removed(let id):
                 ops.append(.remove(entry: id.rawValue))
             case .renamed(let id, _, _):
@@ -106,6 +107,7 @@ final class IndexBridge: FileIndexConsumer, @unchecked Sendable {
             case .modified(let id):
                 guard let date = view.modificationDate(of: id) else { continue }
                 ops.append(.modify(entry: id.rawValue, days: TieBreak.days(date)))
+                if let flag = repositoryFlagOp(id, view: view) { ops.append(flag) }
             }
         }
         return ops
@@ -118,6 +120,14 @@ final class IndexBridge: FileIndexConsumer, @unchecked Sendable {
     static func moveOperation(entry: UInt32, newParent: UInt32?, name: String) -> FileOp {
         guard let newParent else { return .remove(entry: entry) }
         return .rename(entry: entry, parent: newParent, name: name, matchName: matchName(name, isRoot: false))
+    }
+
+    /// A folder's repository flag as it is now (dev-projects): sent with every change to a
+    /// folder, since a ".git" made or removed inside it is reported as the folder's modification.
+    /// The catalogue ignores it when nothing changed.
+    static func repositoryFlagOp(_ id: EntryID, view: IndexView) -> FileOp? {
+        guard view.kind(of: id) == .folder else { return nil }
+        return .setRepository(entry: id.rawValue, isRepository: view.isRepository(id))
     }
 
     static func kind(_ kind: EntryKind) -> UInt8 {

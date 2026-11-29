@@ -145,10 +145,23 @@ public final class LatencyRecorder {
         log?.append(sample)
     }
 
+    /// How often something rare happened this run, by name (`TimingReport.counterNames`): not a
+    /// duration, so it is kept apart from the samples and their percentiles. Each one is also
+    /// written to the log as a `TimingReport.countKind` line, so the report on disk can add them up.
+    public private(set) var counts: [String: Int] = [:]
+
+    public func count(_ name: String, by n: Int = 1) {
+        counts[name, default: 0] += n
+        log?.append(TimingSample(kind: TimingReport.countKind, at: clock.now().timeIntervalSince1970, ms: [name: Double(n)]))
+    }
+
     public var allSamples: [TimingSample] { samples.values.flatMap { $0 }.sorted { $0.at < $1.at } }
 
     /// The report for this run's samples.
-    public func summary() -> String { TimingReport.summarize(allSamples, source: "this run") }
+    public func summary() -> String {
+        let tally = counts.map { TimingSample(kind: TimingReport.countKind, at: 0, ms: [$0.key: Double($0.value)]) }
+        return TimingReport.summarize(allSamples + tally, source: "this run")
+    }
 }
 
 /// Turns samples into the text shown by "Show timing summary" and printed by `Monocle --timing-report`.
@@ -168,13 +181,31 @@ public enum TimingReport {
         ("select", "total", "arrow key -> selection committed", nil, nil),
     ]
 
+    /// The kind of a log line that counts an occurrence instead of timing one (`LatencyRecorder.count`).
+    public static let countKind = "count"
+    /// First-keystroke safety (SPEC 24, E): a letter typed with the hotkey's Option still held
+    /// was typed as the plain letter; keys typed before the field was ready were replayed.
+    public static let counterNames: [(name: String, meaning: String)] = [
+        ("firstKeyRewritten", "keys typed with the hotkey's Option still held, typed without it"),
+        ("typeAheadReplayed", "keys that arrived before the field was ready, replayed into it"),
+    ]
+
+    /// Occurrences by name, summed over the count lines.
+    public static func counts(_ samples: [TimingSample]) -> [String: Int] {
+        var out: [String: Int] = [:]
+        for s in samples where s.kind == countKind { for (k, v) in s.ms { out[k, default: 0] += Int(v) } }
+        return out
+    }
+
     public static func stats(_ samples: [TimingSample]) -> [String: IntervalStats] {
         var values: [String: [Double]] = [:]
-        for s in samples { for (k, v) in s.ms { values["\(s.kind).\(k)", default: []].append(v) } }
+        for s in samples where s.kind != countKind { for (k, v) in s.ms { values["\(s.kind).\(k)", default: []].append(v) } }
         return values.compactMapValues { IntervalStats($0) }
     }
 
-    public static func summarize(_ samples: [TimingSample], source: String) -> String {
+    public static func summarize(_ all: [TimingSample], source: String) -> String {
+        let tally = counts(all)
+        let samples = all.filter { $0.kind != countKind }
         let st = stats(samples)
         var lines = ["Monocle timing summary (\(source)): \(samples.count) samples from real key presses, milliseconds"]
         if samples.isEmpty {
@@ -205,6 +236,15 @@ public enum TimingReport {
         lines.append("")
         for i in intervals where st["\(i.kind).\(i.name)"] != nil {
             lines.append("  \(i.kind).\(i.name): \(i.meaning)")
+        }
+        if !tally.isEmpty {
+            lines.append("")
+            let known = counterNames.map(\.name)
+            for name in known + tally.keys.filter({ !known.contains($0) }).sorted() {
+                guard let n = tally[name] else { continue }
+                let meaning = counterNames.first { $0.name == name }?.meaning
+                lines.append("count.\(name): \(n)" + (meaning.map { "  (\($0))" } ?? ""))
+            }
         }
         lines.append("")
         lines.append("Timings end when the process hands its layer tree to the render server. Compositing and")

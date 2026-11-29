@@ -361,10 +361,14 @@ final class InstantSendTargetsTests: XCTestCase {
     func testSelectedTextCanBeCopiedAskedAboutOrSearched() throws {
         let subject = pickUp(text: "monocle history")
         let actions = list(subject.item)
-        XCTAssertEqual(actions.map(\.title), ["Copy", "Ask Claude", "Wikipedia"])
+        // Copy first, Ask Claude after it and the engines last; wave 6's held-text rows (the
+        // transforms, Large Type, …) sit in between (InstantSendTextTargetsTests).
+        XCTAssertEqual(Array(actions.map(\.title).prefix(2)), ["Copy", "Ask Claude"])
+        XCTAssertEqual(actions.last?.title, "Wikipedia")
         XCTAssertTrue(actions[0].isDefault)
-        XCTAssertEqual(actions[2].subtitle, "Search Wikipedia for \u{201C}monocle history\u{201D}")
-        XCTAssertEqual(run(actions[2], on: subject.item), .dismiss)
+        let wikipedia = try XCTUnwrap(actions.last)
+        XCTAssertEqual(wikipedia.subtitle, "Search Wikipedia for \u{201C}monocle history\u{201D}")
+        XCTAssertEqual(run(wikipedia, on: subject.item), .dismiss)
         XCTAssertEqual(host.effects, [.openURL(URL(string: "https://en.wikipedia.org/w/index.php?search=monocle%20history")!)])
     }
 
@@ -378,7 +382,9 @@ final class InstantSendTargetsTests: XCTestCase {
         let made = InstantSendSubjects.make(item: .text("hi"), displayTitle: "hi", symbolName: "text.quote", files: [], hold: 1)!
         send.session.begin(made.subject, made.contents)
         send.session.liveSubject = { made.subject }
-        XCTAssertEqual(registrar.actions.actions(for: made.subject.item, query: "", host: host).map(\.title), ["Copy"])
+        let titles = registrar.actions.actions(for: made.subject.item, query: "", host: host).map(\.title)
+        XCTAssertFalse(titles.contains { $0.contains("Claude") }, "\(titles)")
+        XCTAssertEqual(titles.first, "Copy")
     }
 
     func testAStaleSubjectItemGetsNothing() {

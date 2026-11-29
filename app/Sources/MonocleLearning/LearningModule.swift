@@ -55,6 +55,7 @@ public enum LearningModule: MonocleModule {
 
         registrar.setRanker(ranker)
         registrar.actions.registerForAllKinds(ForgetActionProvider())
+        registrar.actions.registerForAllKinds(AbbreviationActionProvider(catalog: registrar.keywordCatalog))
         let page = LearningSettingsPage(ranker: ranker, settings: registrar.settings, clock: registrar.clock) { [weak registrar] id, typed in
             guard let provider = registrar?.providers.first(where: { $0.id == id.provider }) else { return nil }
             // A row whose title carries the typed text answers `item(for:)` with the rows of the

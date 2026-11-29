@@ -69,6 +69,22 @@ import Testing
         #expect(s.ranked("sa", [cand("b", 10.5), cand("/Applications/Safari.app", 0)]).first == "/Applications/Safari.app")
     }
 
+    @Test func forgetUsageKeepsThePicks() {
+        let env = taught()
+        let s = env.store
+        s.forgetUsage(itemID: chrome)
+        #expect(s.usage().first { $0.itemID == chrome }?.score == 0, "never used, as far as usage goes")
+        #expect(s.learnedPicks().contains { $0.itemID == chrome && $0.query == "ch" })
+        #expect(s.learnedItems(for: "ch").overrideID == chrome)
+        // An item nothing but its usage kept is gone altogether.
+        s.forgetUsage(itemID: "/Applications/Safari.app")
+        s.forget(query: "sa", itemID: "/Applications/Safari.app")
+        #expect(!s.usage().contains { $0.itemID == "/Applications/Safari.app" })
+        // Used again: counted again.
+        s.recordPick(query: "", itemID: chrome)
+        #expect((s.usage().first { $0.itemID == chrome }?.score ?? 0) > 0)
+    }
+
     @Test func forgetItemsWherePredicate() {
         let env = taught()
         env.store.forgetItems { $0.hasPrefix("/System") }

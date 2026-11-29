@@ -230,6 +230,17 @@ public final class LauncherContentView: NSView {
         }
     }
 
+    /// Selects everything in the field, so the next key replaces it (kept input on show, a
+    /// recalled text). Without a field editor yet, the field selects all of it when it becomes
+    /// first responder, as an NSTextField does.
+    public func selectAllText() {
+        if let editor = field.currentEditor() {
+            editor.selectedRange = NSRange(location: 0, length: (field.stringValue as NSString).length)
+        } else {
+            field.selectText(nil)
+        }
+    }
+
     public var placeholderText: String {
         get { placeholderLabel.stringValue }
         set { placeholderLabel.stringValue = newValue }

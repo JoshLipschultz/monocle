@@ -20,7 +20,11 @@ public enum InstantSendSystem {
             folders: IndexedFolderDestinations(registrar: registrar),
             claudeApplication: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: HandoffApp.claude.bundleIdentifier) },
             engines: { registrar.service(SearchEngineSettingsSource.self)?.engines ?? [] },
-            permissions: SystemPermissions())
+            permissions: SystemPermissions(),
+            // Looked up when used: MonocleCalc, MonocleAI and MonocleShortcuts register after Instant Send.
+            inputTarget: { [weak registrar] in registrar?.service(SubjectInputTarget.self) },
+            calculate: { [weak registrar] text in registrar?.service(CalcService.self)?.answer(forHeldText: text) },
+            templateActions: { [weak registrar] held in registrar?.service(PromptTemplateSource.self)?.templateActions(for: held) ?? [] })
     }
 
     /// The controller over the real readers. The coordinator and the detector both use the
@@ -33,7 +37,7 @@ public enum InstantSendSystem {
                                   // A folder as Finder shows it: a directory that is not a package.
                                   let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
                                   return v?.isDirectory == true && v?.isPackage != true
-                              })
+                              }, finderDenial: send.finderDenial)
     }
 }
 

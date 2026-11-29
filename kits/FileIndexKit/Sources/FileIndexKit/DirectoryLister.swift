@@ -10,10 +10,14 @@ struct DirectoryListing {
     var mtimes: [Int64] = []
     var sizes: [UInt64] = []
     var fileIDs: [UInt64] = []
+    /// The directory holds an entry named ".git" (a repository's folder, or the file a worktree or
+    /// submodule has in its place). Seen before the rules run, since they skip ".git" itself.
+    var holdsGitMarker = false
 
     var count: Int { kinds.count }
 
     mutating func removeAll() {
+        holdsGitMarker = false
         names.removeAll(keepingCapacity: true)
         nameOffsets.removeAll(keepingCapacity: true)
         nameLengths.removeAll(keepingCapacity: true)
@@ -157,6 +161,7 @@ final class DirectoryLister {
                 }
 
                 let name = UnsafeBufferPointer(start: namePointer, count: nameLength)
+                if isGitMarker(name) { listing.holdsGitMarker = true }
                 let isDirectory = objectType == vnodeDirectory
                 let verdict = absolutePath.withUnsafeBufferPointer { path -> Classification in
                     let relative = UnsafeBufferPointer(rebasing: path[relativeStart...])
@@ -179,6 +184,14 @@ final class DirectoryLister {
         }
         return 0
     }
+}
+
+/// Whether a name is exactly ".git": what marks the folder it is in as a repository. One length
+/// test for nearly every name.
+@inline(__always)
+func isGitMarker(_ name: UnsafeBufferPointer<UInt8>) -> Bool {
+    name.count == 4 && name[0] == UInt8(ascii: ".") && name[1] == UInt8(ascii: "g")
+        && name[2] == UInt8(ascii: "i") && name[3] == UInt8(ascii: "t")
 }
 
 /// Index in `path` where the root-relative part starts (skipping the joining "/").

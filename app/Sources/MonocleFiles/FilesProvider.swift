@@ -14,7 +14,7 @@ import MonocleCore
 /// short time-boxed slices with a pause between them, so a key press never waits behind more
 /// than one slice.
 @MainActor
-public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSource, FolderIndex {
+public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSource, FolderIndex, RepositoryFolderSource {
     public static let providerID: ProviderID = "files"
     public let id = FilesProvider.providerID
 
@@ -92,6 +92,20 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
     private(set) var applyStats = ApplyStats()
 
     public var onChange: (@MainActor () -> Void)?
+
+    // MARK: Repositories (dev-projects)
+
+    public var onRepositoriesChange: (@MainActor () -> Void)?
+    /// Set by MonocleProjects once it shows these folders as project rows.
+    public var hidesRepositoryFolderRows = false
+
+    /// Rebuilt from the catalogue when asked: a path walk per repository, a few hundred at most.
+    public var repositoryFolders: [String] { catalog.repositories.compactMap { catalog.path(of: $0) }.sorted() }
+
+    /// A folder row the projects module shows as a project instead (one Set lookup per folder hit).
+    private func isHiddenRepository(_ entry: UInt32) -> Bool {
+        hidesRepositoryFolderRows && catalog.isRepository(entry)
+    }
 
     init(settings: SettingsStore, storage: StorageRoot, clock: any MonocleClock, environment: FilesEnvironment) {
         self.settings = settings
@@ -241,7 +255,9 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
         pendingBatch = 0
         pendingOp = 0
         let discarded = Discarded(catalog)
+        let hadRepositories = !catalog.repositories.isEmpty
         catalog = FileCatalog()
+        if hadRepositories { onRepositoriesChange?() }
         rootStatuses = []
         plan = ExclusionPlan()
         hiddenCounts = [:]
@@ -282,6 +298,7 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
     /// back and continues after a pause. The host hears of each of the kit's batches once.
     private func drain() {
         drainScheduled = false
+        let repositoriesBefore = catalog.repositoriesVersion
         let start = DispatchTime.now().uptimeNanoseconds
         let budget = environment.sliceBudgetNanoseconds
         var applied = 0
@@ -325,6 +342,7 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
             }
         }
         if notify { host?.indexDidChange(id) }
+        if catalog.repositoriesVersion != repositoriesBefore { onRepositoriesChange?() }
     }
 
     private func continueDraining() {
@@ -541,9 +559,38 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
         guard !query.text.isEmpty else { return }
         _ = catalog.search(query.text, into: &hits)
         for hit in hits {
-            guard let entry = catalog.entry(ofSlot: hit.id), let item = makeItem(entry) else { continue }
+            guard let entry = catalog.entry(ofSlot: hit.id), !isHiddenRepository(entry), let item = makeItem(entry) else { continue }
             results.append(Candidate(item: item, score: hit.score, tieBreak: tieBreak(entry)))
         }
+    }
+
+    // MARK: Text that found nothing (SPEC 24)
+
+    /// The one honest reason why nothing was found, from state already in memory: file search is
+    /// off; a chosen folder is not readable (macOS refused it); or the index is still being built.
+    /// Asked once the text has stood without a real result, never on a keystroke.
+    public func noMatchRows(for query: Query, into results: inout [Candidate]) {
+        guard let reason = noMatchReason() else { return }
+        results.append(Candidate(item: reason, score: 0))
+    }
+
+    func noMatchReason() -> Item? {
+        func row(_ key: String, _ title: String, _ subtitle: String, _ symbol: String) -> Item {
+            Item(id: ItemID(provider: id, key: key), kind: .noMatchReason, title: title, subtitle: subtitle, icon: .symbol(symbol))
+        }
+        guard isEnabled else {
+            return row(FilesNoMatch.offKey, FilesNoMatch.offTitle, FilesNoMatch.offStep, "doc.text.magnifyingglass")
+        }
+        guard isActive else { return nil }
+        if let denied = folderStates.first(where: { $0.status.accessDenied }) {
+            return row(FilesNoMatch.deniedKey, FilesNoMatch.deniedTitle(FilesText.parentName(denied.status.path)),
+                       FilesNoMatch.deniedStep, "lock")
+        }
+        if status.isIndexing {
+            return row(FilesNoMatch.indexingKey, FilesNoMatch.indexingTitle,
+                       FilesNoMatch.indexingStep(catalog.count, locale: environment.locale), "hourglass")
+        }
+        return nil
     }
 
     public func item(for id: ItemID) -> Item? {
@@ -559,7 +606,7 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
             self.query(query, into: &rows)
             return rows.first { $0.item.id == id }
         }
-        guard !query.text.isEmpty, let entry = catalog.entry(forPath: id.key),
+        guard !query.text.isEmpty, let entry = catalog.entry(forPath: id.key), !isHiddenRepository(entry),
               let score = catalog.score(query.text, entry: entry), let item = makeItem(entry) else { return nil }
         return Candidate(item: item, score: score, tieBreak: tieBreak(entry))
     }

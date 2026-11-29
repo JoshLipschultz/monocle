@@ -77,6 +77,42 @@ public enum KeywordProblem: Equatable, Sendable, CustomStringConvertible {
     public var description: String { message }
 }
 
+/// Why a proposed abbreviation is refused (`KeywordCatalog.validateAbbreviation`), with the
+/// sentence the action list's notice and the Keywords page show.
+public enum AbbreviationProblem: Equatable, Sendable, CustomStringConvertible {
+    case empty
+    case containsWhitespace
+    case tooLong(limit: Int)
+    case reserved(prefix: String, use: String)
+    /// It is a keyword that is on ("w", Wikipedia's).
+    case keyword(prefix: String, owner: String)
+    /// A keyword that needs no space starts it ("=x" and "=").
+    case startsWithKeyword(text: String, prefix: String, owner: String)
+    /// Another item has it.
+    case taken(text: String, title: String)
+    /// The calculator reads it as a sum ("1+1", "2e3"): its inline answer would have to give way.
+    case calculation(text: String)
+    /// No abbreviation store (a catalog of keywords only).
+    case unavailable
+
+    public var message: String {
+        switch self {
+        case .empty: return "Type an abbreviation"
+        case .containsWhitespace: return "An abbreviation can\u{2019}t contain spaces"
+        case .tooLong(let limit): return "An abbreviation can be at most \(limit) characters long"
+        case .reserved(let prefix, let use): return "\u{201C}\(prefix)\u{201D} is reserved for \(use)"
+        case .keyword(let prefix, let owner): return "\u{201C}\(prefix)\u{201D} is \(owner)\u{2019}s keyword"
+        case .startsWithKeyword(let text, let prefix, let owner):
+            return "\u{201C}\(text)\u{201D} starts with \u{201C}\(prefix)\u{201D}, \(owner)\u{2019}s keyword"
+        case .taken(let text, let title): return "\u{201C}\(text)\u{201D} already opens \(title)"
+        case .calculation(let text): return "\u{201C}\(text)\u{201D} is a calculation"
+        case .unavailable: return "Abbreviations can\u{2019}t be changed here"
+        }
+    }
+
+    public var description: String { message }
+}
+
 /// A provider that keeps some of its keywords in its own store (MonocleWebSearch: an engine's
 /// keyword is a column of the engine table) instead of letting `Settings.keywordOverrides`
 /// rename them. `KeywordCatalog` hands such a keyword's changes to the provider, which stores
@@ -111,13 +147,21 @@ public final class KeywordCatalog {
 
     public let settings: SettingsStore
     public let reserved: [String: String]
+    /// The hand-assigned abbreviations (SPEC 24), checked against the keywords both ways; nil
+    /// for a catalog of keywords only.
+    public let abbreviations: AbbreviationStore?
+    /// The calculator's word for "this is maths" (`MathsDetecting`), asked only when an
+    /// abbreviation is assigned. An abbreviation pins above a learned pick, which already ranks
+    /// above an inline answer; so text that is a sum is refused, and answers keep winning.
+    public var readsAsMaths: (@MainActor (String) -> Bool)?
     private let providers: () -> [any Provider]
 
     public init(providers: @escaping () -> [any Provider], settings: SettingsStore,
-                reserved: [String: String] = KeywordCatalog.standardReserved) {
+                reserved: [String: String] = KeywordCatalog.standardReserved, abbreviations: AbbreviationStore? = nil) {
         self.providers = providers
         self.settings = settings
         self.reserved = reserved
+        self.abbreviations = abbreviations
     }
 
     /// Every declared keyword with a prefix, by provider in registration order, then as each
@@ -181,6 +225,64 @@ public final class KeywordCatalog {
                   let relation = KeywordCatalog.relation(p, entry.requiresSpace, theirs, other.requiresSpace) else { continue }
             return .clash(prefix: p, other: theirs, title: other.title, relation: relation)
         }
+        return abbreviationClash(p, for: entry)
+    }
+
+    /// An abbreviation is the whole text, as a keyword with nothing after it would be typed: a
+    /// keyword the same as one, or one that takes no space and starts one, is refused.
+    private func abbreviationClash(_ prefix: String, for entry: KeywordEntry) -> KeywordProblem? {
+        for a in abbreviations?.entries ?? [] {
+            if let relation = KeywordCatalog.relation(AbbreviationStore.fold(prefix), entry.requiresSpace, AbbreviationStore.fold(a.text), true) {
+                return .clash(prefix: prefix, other: a.text, title: a.title, relation: relation)
+            }
+        }
+        return nil
+    }
+
+    // MARK: Abbreviations (SPEC 24)
+
+    /// Why `text` cannot be the abbreviation of `itemID`, or nil when it can: 1 to 12
+    /// characters with no spaces, not a keyword that is on, nor started by one that takes no
+    /// space ("=x"), nor one of the launcher's reserved prefixes, nor another item's abbreviation.
+    /// Compared folded, as the matcher compares.
+    public func validateAbbreviation(_ text: String, for itemID: ItemID) -> AbbreviationProblem? {
+        let shown = KeywordCatalog.normalized(text)
+        let folded = AbbreviationStore.fold(shown)
+        guard !folded.isEmpty else { return .empty }
+        guard !shown.contains(where: { $0.isWhitespace }) else { return .containsWhitespace }
+        guard shown.count <= AbbreviationStore.maximumLength else { return .tooLong(limit: AbbreviationStore.maximumLength) }
+        for (r, use) in reserved.sorted(by: { $0.key < $1.key }) where folded.hasPrefix(r.lowercased()) {
+            return .reserved(prefix: r, use: use)
+        }
+        for entry in entries {
+            guard let theirs = entry.currentPrefix else { continue }
+            let key = AbbreviationStore.fold(theirs)
+            let owner = entry.declared.scope?.title ?? entry.title
+            if key == folded { return .keyword(prefix: theirs, owner: owner) }
+            if !entry.requiresSpace, folded.hasPrefix(key) { return .startsWithKeyword(text: shown, prefix: theirs, owner: owner) }
+        }
+        if let taken = abbreviations?.abbreviation(text: folded), taken.itemID != itemID {
+            return .taken(text: taken.text, title: taken.title)
+        }
+        if readsAsMaths?(shown) ?? false { return .calculation(text: shown) }
+        return nil
+    }
+
+    /// Gives `item` the abbreviation `text`, or says why not and changes nothing.
+    @discardableResult
+    public func assignAbbreviation(_ text: String, to item: Item) -> AbbreviationProblem? {
+        guard let abbreviations else { return .unavailable }
+        if let problem = validateAbbreviation(text, for: item.id) { return problem }
+        abbreviations.set(KeywordCatalog.normalized(text), for: item)
+        return nil
+    }
+
+    /// Changes an existing abbreviation's text (the Keywords page), or says why not.
+    @discardableResult
+    public func renameAbbreviation(of itemID: ItemID, to text: String) -> AbbreviationProblem? {
+        guard let abbreviations, abbreviations.abbreviation(for: itemID) != nil else { return .unavailable }
+        if let problem = validateAbbreviation(text, for: itemID) { return problem }
+        abbreviations.rename(itemID, to: KeywordCatalog.normalized(text))
         return nil
     }
 

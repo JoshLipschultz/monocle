@@ -214,6 +214,7 @@ final class IndexCore {
             }
             return err
         }
+        setRepository(dir, listing.holdsGitMarker, &changes)
         let hadChildren = table.firstChild[Int(dir)] != noEntry
         var seenIDs = Set<UInt32>()
         for i in 0..<listing.count {
@@ -258,6 +259,17 @@ final class IndexCore {
             }
         }
         return 0
+    }
+
+    /// Records whether a folder holds a ".git", from the listing just made of it. A change is
+    /// reported as a modification of the folder (the consumer reads the flag from the view).
+    private func setRepository(_ dir: UInt32, _ isRepository: Bool, _ changes: inout ChangeSet) {
+        let i = Int(dir)
+        let old = table.flags[i]
+        let new = isRepository ? old | EntryFlags.repository : old & ~EntryFlags.repository
+        guard new != old else { return }
+        table.flags[i] = new
+        changes.modified.append(dir)
     }
 
     private func applyRemoves(_ removes: [UInt32], _ changes: inout ChangeSet) {
@@ -306,6 +318,8 @@ final class IndexCore {
             cancellation: cancellation, progress: progress.map { report in { report(base + $0) } })
         if result.rootError == EACCES || result.rootError == EPERM { root.unreadableDirectoryCount += 1 }
         root.unreadableDirectoryCount += result.unreadableDirectoryCount
+        // The folder was just added, so nobody has read its flags yet: no change to report.
+        if result.topIsRepository { table.flags[Int(id)] |= EntryFlags.repository }
         let n = result.count
         if n > 0 {
             table.reserve(additional: n, nameBytes: result.names.count)
@@ -329,7 +343,8 @@ final class IndexCore {
                     // of them gets an identity on record (see `forgetIdentity`).
                     let new = table.insert(
                         name: name, parent: parent, kind: result.kinds[i], mtime: result.mtimes[i], size: result.sizes[i],
-                        fileID: result.wasCancelled && result.kinds[i] == EntryKind.folder.rawValue ? 0 : fileID)
+                        fileID: result.wasCancelled && result.kinds[i] == EntryKind.folder.rawValue ? 0 : fileID,
+                        flags: result.flags[i])
                     ids[i] = new
                     changes.added.append(new)
                 }
@@ -491,7 +506,15 @@ final class IndexCore {
                        rules.isExcludedAbsolutePath(UnsafeBufferPointer(rebasing: all[0..<range.upperBound])) { return true }
                     return false
                 }
-                if excluded { continue eventLoop }
+                if excluded {
+                    // A ".git" made, removed or renamed: the folder it is in is listed again, so
+                    // its repository flag follows. Anything inside ".git" stays dropped.
+                    if isLast, !flags.isDisjoint(with: nameChanging),
+                       bytes.withUnsafeBufferPointer({ isGitMarker(UnsafeBufferPointer(rebasing: $0[range])) }) {
+                        markDirty(current)
+                    }
+                    continue eventLoop
+                }
                 let existing = bytes.withUnsafeBufferPointer { all in
                     table.lookup(parent: current, name: UnsafeBufferPointer(rebasing: all[range]))
                 }

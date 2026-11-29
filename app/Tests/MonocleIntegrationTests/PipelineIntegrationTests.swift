@@ -1,4 +1,6 @@
 import XCTest
+@testable import MonocleProjects
+@testable import MonocleShortcuts
 import MonocleCore
 import MonocleTestSupport
 import SystemCommandsKit
@@ -63,7 +65,8 @@ final class PipelineIntegrationTests: XCTestCase {
             InstantSendModule.self,
             AppsModule.self, RunningAppsModule.self, FilesModule.self, CalcModule.self, CurrencyModule.self,
             WebSearchModule.self, ClipboardModule.self, EmojiModule.self, SystemCommandsModule.self,
-            SettingsPanesModule.self, ActionsModule.self, AIModule.self, InstantSendTargetsModule.self,
+            SettingsPanesModule.self, ProjectsModule.self, ShortcutsModule.self, ActionsModule.self, AIModule.self,
+            InstantSendTargetsModule.self,
             LearningModule.self, SettingsUIModule.self,
         ]
         registrar.register(modules: modules)
@@ -83,8 +86,8 @@ final class PipelineIntegrationTests: XCTestCase {
 
     func testProvidersKeywordsAndPagesDoNotClash() {
         XCTAssertEqual(h.registrar.providers.map(\.id.rawValue),
-                       ["instantSend", "apps", "runningApps", "files", "calc", "websearch", "clipboard", "emoji", "system",
-                        "settingsPanes", "ai"])
+                       ["instantSend", "instantSend.answer", "apps", "runningApps", "files", "calc", "websearch", "clipboard", "emoji", "system",
+                        "settingsPanes", "projects", "shortcuts", "ai"])
         XCTAssertEqual(h.pipeline.keywordConflicts, [], "two providers claim the same exclusive keyword")
         // No keyword at all is claimed twice, exclusive or not.
         var owners: [String: [String]] = [:]
@@ -95,16 +98,16 @@ final class PipelineIntegrationTests: XCTestCase {
         // "~/" and "/" are file search's (Browse Into), declared only while it is switched on;
         // the one- to four-letter words are the web searches' (none of them exclusive).
         // (SearchKit ships bing, etsy, hn and mdn as well since SPEC 16.)
-        XCTAssertEqual(owners.keys.sorted(), ["/", ":", "=", "a ", "ali ", "ask ", "bing ", "claude ", "clip ", "clipboard ", "ddg ",
+        XCTAssertEqual(owners.keys.sorted(), ["/", ":", "=", "a ", "ali ", "ask ", "bing ", "cc ", "claude ", "clip ", "clipboard ", "ddg ",
                                               "ebay ", "emoji ", "etsy ", "g ", "gemini ", "gh ", "hn ", "imdb ", "img ", "maps ",
-                                              "mdn ", "quit ", "r ", "running ", "so ", "switch ", "tr ", "w ", "wa ", "yt ", "~/"])
+                                              "mdn ", "quit ", "r ", "running ", "sc ", "so ", "switch ", "tr ", "w ", "wa ", "yt ", "~/"])
         XCTAssertEqual(Set(h.registrar.providers.first { $0.id == "websearch" }!.keywords.map(\.exclusive)), [false],
                        "a one-letter web keyword never takes the field from the applications")
 
         // One page of settings per module, each with its own title.
         let panes = h.registrar.settingsPanes
         XCTAssertEqual(panes.map(\.id), ["RunningApps", "Calc", "Currency", "WebSearch", "Clipboard", "Emoji", "SystemCommands",
-                                         "SettingsPanes", "Actions", "AI", "Learning"])
+                                         "SettingsPanes", "Projects", "Actions", "AI", "Learning"])
         XCTAssertEqual(Set(panes.map(\.title)).count, panes.count)
         XCTAssertEqual(h.registrar.menuCommands.map(\.title), ["Update Exchange Rates", "Clipboard History"])
         XCTAssertTrue(h.registrar.ranker is LearnedRanker, "the pipeline ranks through MonocleLearning")
@@ -293,7 +296,7 @@ final class PipelineIntegrationTests: XCTestCase {
         XCTAssertEqual(h.rows("quit sl").first?.item.title, "Slack")
         let slack = try XCTUnwrap(h.rows("quit sl").first).item
         let actions = h.actions(for: slack, query: "quit sl")
-        XCTAssertEqual(actions.map(\.title), ["Quit", "Switch To", "Hide", "Show in Finder", "Force Quit"])
+        XCTAssertEqual(actions.map(\.title), ["Quit", "Switch To", "Hide", "Show in Finder", "Assign Abbreviation\u{2026}", "Force Quit"])
         XCTAssertEqual(actions[0].perform(ActionContext(item: slack, query: "quit sl", host: h.actionHost)), .dismiss)
         XCTAssertEqual(h.appControl.calls, ["terminate Slack"], "recorded by the fake control: nothing was quit")
         XCTAssertEqual(h.rows("running ").first?.item.kind, RunningAppsProvider.appKind)
@@ -474,9 +477,19 @@ final class PipelineIntegrationTests: XCTestCase {
                                              "files": ["budget", "garden", "~/Projects/"],
                                              "websearch": ["w cats", "example.com", "w", "zzzzqq"],
                                              "clipboard": ["clip ", "clip meeting", "clear clip"],
-                                             "instantSend": [""]]
+                                             "instantSend": [""], "instantSend.answer": [""], "shortcuts": ["resize"],
+                                             // The harness's tree holds no repository: Wave6SourcesTests looks one up.
+                                             "projects": []]
+        h.shortcuts?.install([ShortcutEntry(name: "Resize Images", identifier: "6F9C1A2B-3D4E-4F50-8A61-7B8C9D0E1F23")])
         // Instant Send's only row is the explainer after a hold that needed a permission.
         h.instantSend?.notices.show(PermissionNotice(permission: .finderAutomation, status: .denied))
+        // The held answer's row shows for held text that is a calculation, on the empty field.
+        if let send = h.instantSend {
+            send.session.calculate = { _ in CalcAnswer(display: "4", plain: "4", expression: "2+2") }
+            let made = InstantSendSubjects.make(item: .text("2+2"), displayTitle: "2+2", symbolName: "text.quote", files: [], hold: 9)!
+            let held = send.session.begin(made.subject, made.contents)
+            send.session.liveSubject = { held }
+        }
         for p in h.registrar.providers {
             _ = p.status
             for text in texts[p.id] ?? ["s"] {

@@ -26,9 +26,14 @@ public struct RowModel: Equatable {
     /// A one-line notice ("“Report.pdf” could not be moved to the Trash"), not something to run:
     /// never drawn as the selection, with its warning glyph in the theme's warning colour.
     public var isNotice: Bool
+    /// One of the recent items on the empty field (SPEC 24): drawn dimmed, its title in the
+    /// secondary colour and its icon at 85 %, so the empty panel stays calm. Selected, it is drawn
+    /// as any row.
+    public var isDimmed: Bool
 
     public init(key: String, title: String, subtitle: String, hint: String, icon: CGImage?, iconIsTemplate: Bool = false,
-                iconIsTile: Bool = false, browsable: Bool = false, isNotice: Bool = false) {
+                iconIsTile: Bool = false, browsable: Bool = false, isNotice: Bool = false, isDimmed: Bool = false) {
+        self.isDimmed = isDimmed
         self.key = key
         self.title = title
         self.subtitle = subtitle
@@ -40,6 +45,9 @@ public struct RowModel: Equatable {
         self.isNotice = isNotice
     }
 
+    /// The opacity of a dimmed row's icon.
+    static let dimmedIconAlpha: CGFloat = 0.85
+
     /// Hints drawn whatever the theme says: they tell how to enter or run a search scope, or
     /// that Command-Z undoes what was just done.
     static func isScopeHint(_ hint: String) -> Bool {
@@ -49,7 +57,7 @@ public struct RowModel: Equatable {
     public static func == (a: RowModel, b: RowModel) -> Bool {
         a.key == b.key && a.icon === b.icon && a.hint == b.hint && a.title == b.title && a.subtitle == b.subtitle
             && a.iconIsTemplate == b.iconIsTemplate && a.iconIsTile == b.iconIsTile && a.browsable == b.browsable
-            && a.isNotice == b.isNotice
+            && a.isNotice == b.isNotice && a.isDimmed == b.isDimmed
     }
 }
 
@@ -193,8 +201,12 @@ final class RowLayer: CALayer {
         drawCount += 1
         guard let model, let style = rowStyle, let layout = rowLayout else { return }
         let sel = isSelectedRow && !model.isNotice
+        let dimmed = model.isDimmed && !sel
         let iconRect = up(layout.icon)
         if let icon = model.icon {
+            ctx.saveGState()
+            defer { ctx.restoreGState() }
+            if dimmed { ctx.setAlpha(RowModel.dimmedIconAlpha) }
             ctx.interpolationQuality = .high
             if model.iconIsTemplate {
                 // A symbol: its alpha is the shape; secondary strength, so a line glyph does not
@@ -230,7 +242,8 @@ final class RowLayer: CALayer {
             hint.draw(x: right - hint.width, baseline: y - layout.hintBaseline, in: ctx)
             right -= hint.width + RowLayout.textToHintGap
         }
-        var title = TextLine(model.title, font: style.title.font, color: sel ? style.title.selectedColor : style.title.color)
+        var title = TextLine(model.title, font: style.title.font,
+                             color: sel ? style.title.selectedColor : dimmed ? style.subtitle.color : style.title.color)
         let titleX = layout.title.minX
         var titleMax = right - titleX
         if !model.subtitle.isEmpty {
@@ -317,6 +330,8 @@ public final class ResultListView: NSView {
     public var shownRows: [(title: String, hint: String)] { rows.map { ($0.title, $0.hint) } }
     /// The rows as drawn, whole, for tests.
     var shownModels: [RowModel] { rows }
+    /// The slot drawn as selected, nil for none (the recent items before a row is picked), for tests.
+    var shownSelectedSlot: Int? { selectedSlot }
     public var rowHeight: CGFloat { layout?.height ?? 0 }
     /// Total row redraws so far, for tests.
     public var drawCount: Int { slots.reduce(0) { $0 + $1.drawCount } }

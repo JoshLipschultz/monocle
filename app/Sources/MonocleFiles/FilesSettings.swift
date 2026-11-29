@@ -97,3 +97,54 @@ enum FilesText {
 
     static func folders(_ n: Int) -> String { "\(n) folder\(n == 1 ? "" : "s")" }
 }
+
+/// The reason row file search gives for text that found nothing (SPEC 24), and what each one's
+/// Return does: open the Folders page, or the Files and Folders pane of Privacy & Security.
+enum FilesNoMatch {
+    static let offKey = "reason:off"
+    static let deniedKey = "reason:denied"
+    static let indexingKey = "reason:indexing"
+    static let offTitle = "Files aren\u{2019}t searched"
+    static let offStep = "Turn on in Settings\u{2026}"
+    static func deniedTitle(_ folder: String) -> String { "\(folder) isn\u{2019}t readable" }
+    static let deniedStep = "Open Privacy Settings\u{2026}"
+    static let indexingTitle = "Still indexing"
+    static func indexingStep(_ n: Int, locale: Locale) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = locale
+        return (f.string(from: NSNumber(value: n)) ?? "\(n)") + (n == 1 ? " file so far" : " files so far")
+    }
+    /// Privacy & Security > Files and Folders, where a folder macOS refused is allowed again.
+    static let filesAndFoldersURL = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders")!
+}
+
+/// The reason rows' Return. "Still indexing" has none: there is nothing to do but wait.
+@MainActor
+final class NoMatchReasonActions: ActionProvider {
+    /// Opens the Index & Keywords window on its Folders page (where file search is switched on).
+    private let showFolders: @MainActor () -> Void
+
+    init(showFolders: @escaping @MainActor () -> Void) { self.showFolders = showFolders }
+
+    func actions(for context: ActionContext) -> [Action] {
+        guard context.item.id.provider == FilesProvider.providerID else { return [] }
+        switch context.item.id.key {
+        case FilesNoMatch.offKey:
+            let show = showFolders
+            return [Action(id: "files.turnOn", title: "Turn On File Search\u{2026}", subtitle: FilesNoMatch.offStep,
+                           icon: .symbol("gearshape"), isDefault: true, countsAsPick: false) { _ in
+                show()
+                return .dismiss
+            }]
+        case FilesNoMatch.deniedKey:
+            return [Action(id: "files.openPrivacy", title: "Open Privacy & Security\u{2026}", subtitle: FilesNoMatch.deniedStep,
+                           icon: .symbol("gearshape"), isDefault: true, countsAsPick: false) { ctx in
+                ctx.host.openURL(FilesNoMatch.filesAndFoldersURL)
+                return .dismiss
+            }]
+        default:
+            return []
+        }
+    }
+}

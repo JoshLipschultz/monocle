@@ -29,13 +29,16 @@ final class AskSessionTests: XCTestCase {
         XCTAssertNil(AskAssistant.of(askRow: row("handoff.claude.ask", provider: "other")))
     }
 
-    func testAttachmentsComeFromFileAndFolderRowsOnly() {
+    func testAttachmentsComeFromFileFolderAndProjectRowsOnly() {
         let file = Item(id: ItemID(provider: "files", key: "1"), kind: .file, title: "Report.pdf", payload: .file(report.url))
         let folder = Item(id: ItemID(provider: "files", key: "2"), kind: .folder, title: "Notes", payload: .file(notes.url))
         let app = Item(id: ItemID(provider: "apps", key: "3"), kind: .app, title: "X", payload: .file(URL(fileURLWithPath: "/tmp/X.app")))
         XCTAssertEqual(AskAttachment(item: file), report)
         XCTAssertEqual(AskAttachment(item: folder), notes)
         XCTAssertNil(AskAttachment(item: app))
+        let project = Item(id: ItemID(provider: "projects", key: notes.url.path), kind: .project, title: "Notes",
+                           payload: .file(notes.url))
+        XCTAssertEqual(AskAttachment(item: project), notes, "a project is attached as the folder it is")
         XCTAssertEqual(report.name, "Report.pdf")
     }
 

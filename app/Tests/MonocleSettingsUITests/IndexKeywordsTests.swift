@@ -443,3 +443,48 @@ final class KeywordsPageTests: XCTestCase {
         XCTAssertTrue(model.isMarked(holder.id), "the row holding the default is marked")
     }
 }
+
+/// The Keywords page's Abbreviations section (SPEC 24): listed, edited in place with the same
+/// clash check, and removed with the minus button.
+@MainActor
+final class AbbreviationsPageTests: XCTestCase {
+    func testAnInlineEditToAClashingValueIsRefusedWithTheClashMessage() throws {
+        let (storage, store) = makeStore()
+        defer { TemporaryStorage.remove(storage) }
+        let providers = keywordProviders()
+        let abbreviations = AbbreviationStore(file: nil)
+        let catalog = KeywordCatalog(providers: { providers }, settings: store, abbreviations: abbreviations)
+        let downloads = Item(id: ItemID(provider: "files", key: "/fixture/Downloads"), kind: .folder, title: "Downloads",
+                             icon: .symbol("folder"))
+        let budget = Item(id: ItemID(provider: "files", key: "/fixture/Budget.xlsx"), kind: .file, title: "Budget.xlsx")
+        XCTAssertNil(catalog.assignAbbreviation("ff", to: downloads))
+        XCTAssertNil(catalog.assignAbbreviation("tax", to: budget))
+        let model = KeywordsPageModel(services: KeywordsPageServices(catalog: catalog, confirmer: FakeConfirmer()))
+        model.activate()
+        XCTAssertEqual(model.abbreviations.map(\.text), ["ff", "tax"])
+        XCTAssertEqual(model.abbreviations.first?.title, "Downloads", "with the item's title")
+        XCTAssertEqual(model.abbreviations.first?.icon, .symbol("folder"), "and its icon")
+        let ff = try XCTUnwrap(model.abbreviations.first).id
+
+        model.editAbbreviation(ff, "ebay")
+        XCTAssertEqual(model.abbreviationProblems[ff], "\u{201C}ebay\u{201D} is eBay\u{2019}s keyword", "checked as typed")
+        model.commitAbbreviation(ff)
+        XCTAssertEqual(abbreviations.abbreviation(for: downloads.id)?.text, "ff", "refused: nothing written")
+        model.editAbbreviation(ff, "tax")
+        XCTAssertEqual(model.abbreviationProblems[ff], "\u{201C}tax\u{201D} already opens Budget.xlsx")
+
+        model.editAbbreviation(ff, "dl")
+        XCTAssertNil(model.abbreviationProblems[ff])
+        model.commitAbbreviation(ff)
+        XCTAssertEqual(abbreviations.abbreviation(for: downloads.id)?.text, "dl")
+        XCTAssertEqual(model.text(for: try XCTUnwrap(model.abbreviation(ff))), "dl")
+
+        model.removeAbbreviation(ff)
+        XCTAssertEqual(model.abbreviations.map(\.text), ["tax"])
+
+        // Assigned from the launcher while the page is open: listed at once.
+        abbreviations.set("ff", for: downloads)
+        XCTAssertEqual(model.abbreviations.map(\.text), ["ff", "tax"])
+        model.deactivate()
+    }
+}

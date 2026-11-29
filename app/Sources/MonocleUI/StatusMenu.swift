@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import UniformTypeIdentifiers
 import MonocleCore
 
 /// What the status-bar menu shows. Plain values, so the menu is built and tested without a status bar.
@@ -19,10 +21,14 @@ public struct StatusMenuModel {
     /// There is a window for the index and the keywords: "Index & Keywords…" (Option-Command-I)
     /// is offered.
     public var hasIndexManagement: Bool
+    /// "Relaunch to Update (build 214)" while the bundle on disk is newer than the running app
+    /// (`UpdateCoordinator.menuTitle`); nil hides the item.
+    public var updateTitle: String?
 
     public init(launcherShortcut: (key: String, modifiers: NSEvent.ModifierFlags)? = nil, themeNames: [String],
                 currentTheme: String, moduleCommands: [String] = [], moduleCommandStates: [Bool?] = [],
-                problems: [String] = [], hasIndexManagement: Bool = false) {
+                problems: [String] = [], hasIndexManagement: Bool = false, updateTitle: String? = nil) {
+        self.updateTitle = updateTitle
         self.launcherShortcut = launcherShortcut
         self.themeNames = themeNames
         self.currentTheme = currentTheme
@@ -38,7 +44,8 @@ public struct StatusMenuModel {
 /// Top to bottom: Show Launcher (with the shortcut), any problem lines, then Theme, Settings…
 /// (Command-comma), Index & Keywords… (Option-Command-I, when a settings window can show it),
 /// Rescan Apps and Files, the modules' commands,
-/// About Monocle and Quit Monocle. Holding Option turns the rescan into Show Timing Summary, which is for
+/// About Monocle (with Relaunch to Update under it while a newer build is on disk) and Quit
+/// Monocle. Holding Option turns the rescan into Show Timing Summary, which is for
 /// measuring, not for every day (`Monocle --timing-report` prints the same).
 @MainActor
 public final class StatusMenuController: NSObject, NSMenuDelegate {
@@ -60,6 +67,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
     public var onShowTimingSummary: () -> Void = {}
     public var onModuleCommand: (Int) -> Void = { _ in }
     public var onAbout: () -> Void = {}
+    public var onRelaunchToUpdate: () -> Void = {}
     public var onQuit: () -> Void = {}
     private var statusItem: NSStatusItem?
 
@@ -143,6 +151,8 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
         // P12: the order of Apple's status menus. About first; Show Launcher (and any problem under
         // it); the modules' switches; Theme, Settings…, Index & Keywords… and Rescan together; Quit last.
         _ = command("About Monocle", #selector(about))
+        // Where a Mac app's "Check for Updates…" goes: under About.
+        if let update = m.updateTitle { _ = command(update, #selector(relaunchToUpdate)) }
         menu.addItem(.separator())
         let show = command("Show Launcher", #selector(showLauncher))
         if let shortcut = m.launcherShortcut {
@@ -195,6 +205,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
         if let name = sender.representedObject as? String { onPickTheme(name) }
     }
     @objc private func settings() { onSettings() }
+    @objc private func relaunchToUpdate() { onRelaunchToUpdate() }
     @objc private func manageIndex() { onManageIndex() }
     @objc private func reindex() { onReindex() }
     @objc private func timing() { onShowTimingSummary() }
@@ -376,11 +387,107 @@ public final class SystemActionHost: ActionHost {
         return result
     }
 
+    // MARK: Held text (design/WAVE6.md "text-actions")
+
+    private let largeType = LargeTypeController()
+    private var speech: SpeechPlayer?
+
+    /// On the screen the launcher is on (the key window's while the action runs), shown once
+    /// the launcher's hide has run, so the hide cannot take the keyboard back from it.
+    public func showLargeType(_ text: String) {
+        let screen = NSScreen.main
+        DispatchQueue.main.async { [largeType] in largeType.show(text, on: screen) }
+    }
+
+    /// The voice and rate chosen in System Settings > Accessibility > Spoken Content read the
+    /// text. It stops when any of Monocle's windows becomes key (the launcher shown again) or
+    /// another Speak starts; the player is let go once it ends, either way.
+    public func speak(_ text: String) {
+        speech?.stop()
+        speech = nil
+        let player = SpeechPlayer(text: text)
+        player.onFinish = { [weak self, weak player] in
+            if let self, self.speech === player { self.speech = nil }
+        }
+        speech = player
+    }
+
+    /// The system Save panel, starting on the Desktop with the suggested name; the file is
+    /// written as UTF-8 only once a place is chosen. Monocle comes forward for the panel, as any
+    /// app does for its own Save dialog, and afterwards (saved, cancelled or failed) the app the
+    /// user was working in comes back to the front: Monocle has no window to leave them in. A
+    /// failed write is shown as an alert, so the user knows the file is not there.
+    public func saveText(_ text: String, suggestedName: String) {
+        // The launcher's panel does not activate Monocle, so the front app now is the user's.
+        let previous = NSWorkspace.shared.frontmostApplication
+        DispatchQueue.main.async {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = suggestedName
+            panel.allowedContentTypes = [.plainText]
+            panel.directoryURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+            NSApp.activate()
+            defer {
+                if let previous, previous.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous.activate() }
+            }
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            do { try Data(text.utf8).write(to: url, options: .atomic) } catch {
+                Log.line("save text failed: \(SystemActionHost.describe(error))")
+                NSAlert(error: error).runModal()
+            }
+        }
+    }
+
     /// An error for the log: its domain and code only. Foundation's descriptions of file errors
     /// name the item, and the log never holds names from the user's folders (`Log.line`).
     nonisolated static func describe(_ error: any Error) -> String {
         let e = error as NSError
         return "\(e.domain) \(e.code)"
+    }
+}
+
+/// One reading by the user's Spoken Content voice, stopped when any of Monocle's windows becomes
+/// key. When it finishes it removes its observer and tells its owner, so nothing outlives it.
+@MainActor
+final class SpeechPlayer: NSObject, AVSpeechSynthesizerDelegate {
+    private let synthesizer = AVSpeechSynthesizer()
+    private var observer: (any NSObjectProtocol)?
+    /// Called once the reading ends, finished or stopped.
+    var onFinish: (@MainActor () -> Void)?
+
+    init(text: String) {
+        super.init()
+        synthesizer.delegate = self
+        let utterance = AVSpeechUtterance(string: text)
+        // The voice and rate from System Settings > Accessibility > Spoken Content.
+        utterance.prefersAssistiveTechnologySettings = true
+        synthesizer.speak(utterance)
+        observer = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil,
+                                                          queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stop() }
+        }
+    }
+
+    func stop() {
+        synthesizer.stopSpeaking(at: .immediate)
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        // AVSpeechSynthesizer calls its delegate on the main thread.
+        MainActor.assumeIsolated { ended() }
+    }
+
+    /// Stopped (the launcher shown again) is reported as a cancel, not a finish: the owner lets
+    /// go of the player, and the held text in its utterance, either way.
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        MainActor.assumeIsolated { ended() }
+    }
+
+    private func ended() {
+        stop()
+        onFinish?()
+        onFinish = nil
     }
 }
 

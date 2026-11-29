@@ -75,14 +75,14 @@ final class ActionIntegrationTests: XCTestCase {
         let url = app.payload.fileURL!
         // Not running: the owner's two rows, then the extras.
         var list = h.actions(for: app)
-        XCTAssertEqual(ids(list), ["open", "showInFinder", "getInfo", "copyBundleIdentifier", "copyPath"])
+        XCTAssertEqual(ids(list), ["open", "showInFinder", "getInfo", "copyBundleIdentifier", "copyPath", "assignAbbreviation"])
         assertWellFormed(list, "app")
         XCTAssertEqual(list[0].subtitle, app.title, "Open is MonocleApps' row, not the duplicate")
 
         // Running: Hide joins the middle, Quit and Force Quit close the list.
         h.actionHost.runningApplications = [url]
         list = h.actions(for: app)
-        XCTAssertEqual(ids(list), ["open", "showInFinder", "hide", "getInfo", "copyBundleIdentifier", "copyPath", "quit", "forceQuit"])
+        XCTAssertEqual(ids(list), ["open", "showInFinder", "hide", "getInfo", "copyBundleIdentifier", "copyPath", "assignAbbreviation", "quit", "forceQuit"])
         assertWellFormed(list, "running app")
         XCTAssertEqual(list.filter(\.needsConfirmation).map(\.id), ["forceQuit"])
 

@@ -194,29 +194,43 @@ final class InstantSendLauncherTests: XCTestCase {
 
     func testTheExplainerRowInEveryTheme() async throws {
         for theme in themes() where ["System Light", "System Dark", "Claude Dark"].contains(theme.name) {
-            for status in [PermissionStatus.notDetermined, .denied] {
-                try build(theme: theme, finder: .permissionNeeded(status))
-                await rig.hold()
-                await warm()
-                XCTAssertNil(launcher.subject)
-                XCTAssertEqual(launcher.results.first?.item.kind, InstantSendIDs.noticeKind, "the row is there on the empty field")
-                let slug = theme.name.lowercased().replacingOccurrences(of: " ", with: "-")
-                try snapshot("instant-send-permission-\(status == .denied ? "denied" : "ask")-\(slug).png")
-                if status == .denied {
-                    launcher.handle(.returnKey)
-                    XCTAssertEqual(host.effects.last,
-                                   .openURL(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!))
-                }
-                // Typing moves on; closing the panel takes the row away for the next show.
-                launcher.type("sam")
-                XCTAssertNotEqual(launcher.results.first?.item.kind, InstantSendIDs.noticeKind)
-                launcher.type("")
-                XCTAssertEqual(launcher.results.first?.item.kind, InstantSendIDs.noticeKind)
-                rig.panel.hide()
-                XCTAssertTrue(launcher.results.isEmpty)
-                TemporaryStorage.remove(storage)
-                storage = nil
-            }
+            try build(theme: theme, finder: .permissionNeeded(.notDetermined))
+            await rig.hold()
+            await warm()
+            XCTAssertNil(launcher.subject)
+            XCTAssertEqual(launcher.results.first?.item.kind, InstantSendIDs.noticeKind, "the row is there on the empty field")
+            let slug = theme.name.lowercased().replacingOccurrences(of: " ", with: "-")
+            try snapshot("instant-send-permission-ask-\(slug).png")
+            // Typing moves on; closing the panel takes the row away for the next show.
+            launcher.type("sam")
+            XCTAssertNotEqual(launcher.results.first?.item.kind, InstantSendIDs.noticeKind)
+            launcher.type("")
+            XCTAssertEqual(launcher.results.first?.item.kind, InstantSendIDs.noticeKind)
+            rig.panel.hide()
+            XCTAssertTrue(launcher.results.isEmpty)
+            TemporaryStorage.remove(storage)
+            storage = nil
+        }
+    }
+
+    /// Automation refused (-1743): the hold presents a failure notice with its fix (SPEC 24),
+    /// not an empty launcher; Return opens Automation settings through the action host.
+    func testARefusedFinderReadIsAFailureNoticeInEveryTheme() async throws {
+        for theme in themes() where ["System Light", "System Dark", "Claude Dark"].contains(theme.name) {
+            try build(theme: theme, finder: .permissionNeeded(.denied))
+            await rig.hold()
+            await warm()
+            XCTAssertNil(launcher.subject)
+            XCTAssertEqual(launcher.mode, .actions)
+            XCTAssertEqual(launcher.shownActions.map(\.title), ["Allow in Privacy & Security\u{2026}"])
+            XCTAssertEqual(launcher.notice?.message, "Monocle can\u{2019}t read Finder\u{2019}s selection")
+            let slug = theme.name.lowercased().replacingOccurrences(of: " ", with: "-")
+            try snapshot("instant-send-permission-denied-\(slug).png")
+            launcher.handle(.returnKey)
+            XCTAssertEqual(host.effects.last,
+                           .openURL(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!))
+            TemporaryStorage.remove(storage)
+            storage = nil
         }
     }
 }

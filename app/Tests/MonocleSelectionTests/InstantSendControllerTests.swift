@@ -175,17 +175,17 @@ final class InstantSendControllerTests: XCTestCase {
     // MARK: Permissions
 
     func testAMissingPermissionShowsTheExplainerRow() async throws {
-        let rig = HoldRig(finder: FakeSource(.permissionNeeded(.denied)))
+        let rig = HoldRig(finder: FakeSource(.permissionNeeded(.notDetermined)))
         await rig.hold()
         XCTAssertTrue(rig.panel.presented.isEmpty)
-        XCTAssertEqual(rig.send.notices.notice, PermissionNotice(permission: .finderAutomation, status: .denied))
+        XCTAssertEqual(rig.send.notices.notice, PermissionNotice(permission: .finderAutomation, status: .notDetermined))
         XCTAssertEqual(rig.log.entries.last, "noticesChanged")
 
         var rows: [Candidate] = []
         rig.send.notices.query(Query(raw: "", text: ""), into: &rows)
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows[0].pin, PinLevel.answer)
-        XCTAssertEqual(rows[0].item.title, "Allow Monocle to Control Finder in Automation Settings\u{2026}")
+        XCTAssertEqual(rows[0].item.title, "Allow Monocle to See Your Finder Selection\u{2026}")
         var typed: [Candidate] = []
         rig.send.notices.query(Query(raw: "x", text: "x"), into: &typed)
         XCTAssertTrue(typed.isEmpty, "typing moves on: the row is for the empty field only")
@@ -198,8 +198,9 @@ final class InstantSendControllerTests: XCTestCase {
 
     func testTheExplainerOpensTheRightPaneThroughTheActionHost() async throws {
         let permissions = FakePermissions()
-        let rig = HoldRig(finder: FakeSource(.permissionNeeded(.denied)), environment: makeEnvironment(permissions: permissions))
-        await rig.hold()
+        let rig = HoldRig(environment: makeEnvironment(permissions: permissions))
+        // A refused permission the explainer still covers (only Finder's has a notice of its own).
+        rig.send.notices.show(PermissionNotice(permission: .finderAutomation, status: .denied))
         let registry = ActionRegistry()
         registry.register(NoticeActions(notices: rig.send.notices, permissions: permissions), for: [InstantSendIDs.noticeKind])
         let host = RecordingActionHost()
@@ -226,6 +227,61 @@ final class InstantSendControllerTests: XCTestCase {
         for _ in 0..<200 where permissions.requests.isEmpty { try await Task.sleep(nanoseconds: 1_000_000) }
         XCTAssertEqual(permissions.requests, [.finderAutomation])
         XCTAssertTrue(host.effects.isEmpty)
+    }
+
+    // MARK: Finder refused (SPEC 24, remembered denials)
+
+    func testARefusedFinderReadPresentsAFailureNoticeInsteadOfAnEmptyLauncher() async throws {
+        let rig = HoldRig(finder: FakeSource(.permissionNeeded(.denied)))
+        await rig.hold()
+        XCTAssertTrue(rig.panel.presented.isEmpty, "no subject")
+        XCTAssertNil(rig.send.notices.notice, "not the explainer row")
+        let notice = try XCTUnwrap(rig.panel.notices.last)
+        XCTAssertEqual(notice.style, .failure)
+        XCTAssertEqual(notice.message, "Monocle can\u{2019}t read Finder\u{2019}s selection")
+        let fix = try XCTUnwrap(notice.fix)
+        XCTAssertEqual(fix.title, "Allow in Privacy & Security\u{2026}")
+        let host = RecordingActionHost()
+        XCTAssertEqual(fix.perform(ActionContext(item: Item(id: ItemID(provider: "x", key: "y"), kind: .text, title: ""),
+                                                 query: "", host: host)), .dismiss)
+        XCTAssertEqual(host.effects,
+                       [.openURL(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!)])
+        XCTAssertTrue(rig.controller.finderDenial.isRemembered)
+    }
+
+    func testTheDenialIsKeptInSettingsAndClearedByAReadThatWorks() async throws {
+        let storage = TemporaryStorage.make("monocle-finder-denial")
+        defer { TemporaryStorage.remove(storage) }
+        let store = SettingsStore(storage: storage)
+        let memory = FinderDenialMemory(settings: store, clock: FixedClock(date: Date(timeIntervalSince1970: 1_800_000_000)))
+        let refused = HoldRig(finder: FakeSource(.permissionNeeded(.denied)), finderDenial: memory)
+        await refused.hold()
+        XCTAssertEqual(store.settings.instantSend.lastFinderDenial, Date(timeIntervalSince1970: 1_800_000_000))
+        XCTAssertEqual(SettingsStore(storage: storage).settings.instantSend.lastFinderDenial,
+                       Date(timeIntervalSince1970: 1_800_000_000), "written to settings.json")
+        XCTAssertTrue(FinderDenialMemory(settings: SettingsStore(storage: storage)).isRemembered, "read back at launch")
+
+        let allowed = HoldRig(finder: FakeSource(.files([Fixture.report])), finderDenial: memory)
+        await allowed.hold()
+        XCTAssertFalse(memory.isRemembered)
+        XCTAssertNil(store.settings.instantSend.lastFinderDenial)
+    }
+
+    func testAHoldWithNoAnswerAfterADenialSaysWhy() async throws {
+        let memory = FinderDenialMemory()
+        let refused = HoldRig(finder: FakeSource(.permissionNeeded(.denied)), finderDenial: memory)
+        await refused.hold()
+        let finder = HangingSource(result: .files([Fixture.report]))
+        let rig = HoldRig(finder: finder, deadline: 0.02, finderDenial: memory)
+        await rig.hold()
+        finder.release()
+        XCTAssertEqual(rig.controller.lastStatus, .timedOut)
+        XCTAssertEqual(rig.panel.notices.map(\.message), ["Monocle can\u{2019}t read Finder\u{2019}s selection"])
+
+        // Without a denial on record a timeout stays quiet, as before.
+        let quiet = HoldRig(finder: HangingSource(result: .files([Fixture.report])), deadline: 0.02)
+        await quiet.hold()
+        XCTAssertTrue(quiet.panel.notices.isEmpty)
     }
 
     func testAccessibilityMissingPointsAtItsPane() {

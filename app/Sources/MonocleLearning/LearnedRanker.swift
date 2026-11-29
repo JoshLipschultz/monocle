@@ -72,7 +72,8 @@ final class LearnedRanker: Ranker {
     /// every name-start match ties at the same score, so any neighbour boost decided row 0, and
     /// "s" and Return slept the Mac after Sleep had been picked under "sl". Those rows still get
     /// their usage in `tieBreak`, and everything learned for exactly the text typed.
-    static let neighbourBoostedKinds: Set<MonocleCore.ItemKind> = [.app, .file, .folder]
+    /// A developer project is a folder too (and learns from its folder row's picks).
+    static let neighbourBoostedKinds: Set<MonocleCore.ItemKind> = [.app, .file, .folder, .project]
 
     /// How many remembered items the pipeline is asked to bring back per keystroke: each costs a
     /// call to its provider. The override comes first, then the strongest boosts.
@@ -172,6 +173,26 @@ final class LearnedRanker: Ranker {
         onChange?()
     }
 
+    // MARK: Projects learn from their folder
+
+    /// A developer project's row ("projects:<path>", MonocleProjects) is the same folder file
+    /// search listed as "files:<path>" before the project row took its place: what was learned
+    /// for the folder row counts for the project row until the project has memory of its own
+    /// (its first pick is recorded under its own id, so recent items show the project). Asked
+    /// only on a miss, so a row the store does know, or any other provider's, pays one string
+    /// comparison at most.
+    static let projectsProvider = "projects"
+    static let filesProvider = "files"
+
+    @inline(__always)
+    private func storedID(provider: String, key: String) -> String? {
+        if let stored = known[ItemRef(provider: provider, key: key)] { return stored }
+        guard provider == LearnedRanker.projectsProvider else { return nil }
+        return known[ItemRef(provider: LearnedRanker.filesProvider, key: key)]
+    }
+
+    private func storedID(_ id: ItemID) -> String? { storedID(provider: id.provider.rawValue, key: id.key) }
+
     // MARK: Keywords
 
     /// Whether memory from neighbouring texts could come from outside the active exclusive
@@ -250,7 +271,7 @@ final class LearnedRanker: Ranker {
 
         scratch.removeAll(keepingCapacity: true)
         for i in candidates.indices {
-            guard let stored = known[ItemRef(provider: candidates[i].item.id.provider.rawValue, key: candidates[i].item.id.key)]
+            guard let stored = storedID(provider: candidates[i].item.id.provider.rawValue, key: candidates[i].item.id.key)
             else { continue }
             // The kit sorts what it is given; the row's place in `candidates` travels in the text
             // score (descending, so the kit finds the run already in order).
@@ -301,7 +322,7 @@ final class LearnedRanker: Ranker {
         guard stored.utf8.count <= tuning.maxItemIDBytes else { return }
         let kept = retention(event.item)
         guard kept != .nothing else { return }
-        let usageOnly = kept == .usageOnly || isBareKeyword(event.query) || LearnedRanker.learnsUsageOnly(event.item)
+        let usageOnly = kept == .usageOnly || event.fromRecents || isBareKeyword(event.query) || LearnedRanker.learnsUsageOnly(event.item)
         store.recordPick(query: usageOnly ? "" : event.query, itemID: stored)
         // A title made of private text is not kept either (it would name the row on the Learning page).
         if kept == .textAndItem { titles[stored] = event.item.title }
@@ -313,7 +334,7 @@ final class LearnedRanker: Ranker {
     /// back where its text score puts it and `hasMemory` is false afterwards. nil: the item is
     /// forgotten everywhere, with its usage.
     func forget(itemID: ItemID, query: String?) {
-        guard let store, let stored = known[ItemRef(itemID)] else { return }
+        guard let store, let stored = storedID(itemID) else { return }
         guard let query else {
             store.forget(itemID: stored)
             changed()
@@ -331,18 +352,26 @@ final class LearnedRanker: Ranker {
         if removed { changed() }
     }
 
+    /// Forgets only that `itemID` was used ("Remove from Recents"): it leaves the recent items,
+    /// and the picks made for what was typed stay, so "saf" still finds Safari.
+    func forgetUse(of itemID: ItemID) {
+        guard let store, let stored = storedID(itemID) else { return }
+        store.forgetUsage(itemID: stored)
+        changed()
+    }
+
     /// `hasMemory` for a row whose kind is known: a kind that takes no boost from neighbouring
     /// texts (`neighbourBoostedKinds`) has memory only of what was picked for exactly this text,
     /// so Forget is not offered on a row that nothing lifts.
     func hasMemory(of item: Item, query: String) -> Bool {
         guard hasMemory(of: item.id, query: query) else { return false }
         if LearnedRanker.neighbourBoostedKinds.contains(item.kind) { return true }
-        guard let stored = known[ItemRef(item.id)] else { return false }
+        guard let stored = storedID(item.id) else { return false }
         return exact[QueryNormalizer.normalize(query)]?[stored] != nil
     }
 
     func hasMemory(of itemID: ItemID, query: String) -> Bool {
-        guard isEnabled, let store, !exact.isEmpty, let stored = known[ItemRef(itemID)] else { return false }
+        guard isEnabled, let store, !exact.isEmpty, let stored = storedID(itemID) else { return false }
         let key = QueryNormalizer.normalize(query)
         guard !key.isEmpty, !isBareKeyword(query) else { return false }
         if exact[key]?[stored] != nil { return true }
@@ -355,6 +384,30 @@ final class LearnedRanker: Ranker {
         let x = a.unicodeScalars, y = b.unicodeScalars
         let (short, long) = x.count <= y.count ? (x, y) : (y, x)
         return long.count - short.count <= distance && long.starts(with: short)
+    }
+
+    /// The items used most recently, newest first (the recent items on the empty field, SPEC
+    /// 24), from the use the store already keeps. Nothing while learning is switched off: what
+    /// was learned is then not applied anywhere. At hide time only.
+    /// How many recent ids "Remove from Recents" looks through: more than the panel lists, as
+    /// some are skipped there (gone, or the same engine twice).
+    static let recentIDsChecked = 24
+
+    func recentItemIDs(limit: Int) -> [ItemID] {
+        guard isEnabled, let store, limit > 0 else { return [] }
+        let used = store.usage().sorted {
+            if $0.lastUsed != $1.lastUsed { return $0.lastUsed > $1.lastUsed }
+            return $0.itemID < $1.itemID
+        }
+        var out: [ItemID] = []
+        out.reserveCapacity(min(limit, used.count))
+        for u in used {
+            // Usage forgotten (`forgetUse`) while a pick keeps the item: not used, not recent.
+            guard u.score > 0, let id = itemIDs[u.itemID] else { continue }
+            out.append(id)
+            if out.count == limit { break }
+        }
+        return out
     }
 
     // MARK: For the settings page

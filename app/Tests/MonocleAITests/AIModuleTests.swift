@@ -372,8 +372,11 @@ final class AIModuleTests: XCTestCase {
         setUpModule(Self.claudeOnly)
         let fields = try XCTUnwrap(registrar.settingsPanes.first).fields()
         // No switch for the unconfirmed "New Claude Chat" link: the key stays in settings.json only.
-        XCTAssertEqual(fields.map(\.id), ["installed", "defaultAssistant", "askFallback", "recentPrompts"])  // ASK HOOK: + Clear Recent Prompts…
-        XCTAssertEqual(fields.map(\.label), ["Apps", "Default assistant", "Offer Ask Claude and Ask Gemini", "Recent prompts"])
+        // ASK HOOK: + Clear Recent Prompts…; wave 6: + the Prompts table, its language and Restore.
+        XCTAssertEqual(fields.map(\.id), ["installed", "defaultAssistant", "askFallback", "recentPrompts",
+                                          "prompts", "translateInto", "restorePrompts"])
+        XCTAssertEqual(fields.map(\.label), ["Apps", "Default assistant", "Offer Ask Claude and Ask Gemini", "Recent prompts",
+                                             "Prompts", "Translate into", "Built-in prompts"])
         XCTAssertEqual(fields[0].get(), .string("Claude"))
         XCTAssertEqual(fields[1].kind, .choice(["Claude", "Gemini"]))
         XCTAssertEqual(fields[1].get(), .string("Claude"))

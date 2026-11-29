@@ -732,8 +732,10 @@ needed, not inside `register`**. Frozen service protocols:
   else), Command-1 to 9 for the visible rows. It also holds the active search
   scope (`scope`, section 15). The key set is closed (see section 12).
 - `ResultListView`: one `CALayer` per **visible** row, drawn with Core Text,
-  plus a slim position indicator that shows only when there are more results
-  than rows. The indicator sits in the window's padding to the right of the
+  plus a slim position indicator for when there are more results than rows.
+  Like an overlay scroller it is drawn only while the list scrolls
+  (`revealIndicator`, called by the controller on the wheel and when a key moves
+  the window) and fades 0.8 s later; a list at rest shows none. The indicator sits in the window's padding to the right of the
   rows, not on them. Only rows whose content or selection changed are redrawn,
   so the cost of a keystroke is bounded by the visible row count.
 - Text: each line sits on the baseline an AppKit label of the same font would

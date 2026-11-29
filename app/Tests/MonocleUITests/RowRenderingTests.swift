@@ -170,12 +170,12 @@ final class RowRenderingTests: XCTestCase {
         let rig = Rig(theme: .fallback)
         let c = rig.controller
         let list = c.content.list
-        XCTAssertFalse(list.isIndicatorVisible)
+        XCTAssertFalse(list.hasIndicator)
         c.type("slack")
         XCTAssertEqual(c.results.count, 1)
-        XCTAssertFalse(list.isIndicatorVisible, "everything fits: no indicator")
+        XCTAssertFalse(list.hasIndicator, "everything fits: no indicator")
         c.type("s")
-        XCTAssertTrue(list.isIndicatorVisible)
+        XCTAssertTrue(list.hasIndicator)
         let top = list.indicatorFrame
         XCTAssertLessThanOrEqual(top.width, 4, "slim")
         XCTAssertLessThan(top.height, list.bounds.height * 0.6)
@@ -185,6 +185,6 @@ final class RowRenderingTests: XCTestCase {
         XCTAssertEqual(bottom.minY, 4, accuracy: 0.5, "ends at the bottom of the track")
         XCTAssertEqual(bottom.height, top.height)
         c.type("zzzz")
-        XCTAssertFalse(list.isIndicatorVisible)
+        XCTAssertFalse(list.hasIndicator)
     }
 }

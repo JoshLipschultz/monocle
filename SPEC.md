@@ -241,7 +241,7 @@ Provisional prototype findings (in-process timings, one partial run): ⌥Space r
 
 Defaults chosen for the real app (change any of them):
 - **Panel:** non-activating, pre-created, custom-drawn rows.
-- **More results without more height:** the window keeps a fixed number of visible rows; the engine returns up to 50 and the list scrolls as the selection moves, with a small position indicator.
+- **More results without more height:** the window keeps a fixed number of visible rows; the engine returns up to 50 and the list scrolls as the selection moves, with a small position indicator. Like a macOS overlay scroller, the indicator shows only while the list scrolls (the wheel, or the selection carrying the window off the first page) and fades about 0.8 s after the last scroll; at rest, or with new results, there is none.
 - **Learning (implicit, from picks):** if you type "ch", arrow down and pick Google Chrome, that pick is remembered for "ch". After the same pick twice running it becomes the top result for that query; before that it gets a growing boost. Weaker boosts carry to neighbouring queries ("c", "chr"). Recent and frequent use breaks ties and fades with a 30-day half-life. A "Forget" action undoes a learned pick.
 - **Apps and files** share the matcher but have separate tuning; apps rank ahead of files on equal scores.
 - **Files:** match on the name; modified date orders files with no history.
@@ -255,6 +255,8 @@ Every feature is reviewed against this list before it counts as done.
 - **Standard behaviours work where a Mac user expects them:** ⌘, opens Settings, ⌘Q quits, ⌘W closes windows, Escape backs out one level, standard text editing keys work in the search field (⌥←, ⌘A, ⌘Z, emoji picker, dictation, input methods).
 - **A real Settings window** in the system style (toolbar tabs, native controls, changes apply immediately, no Save button), with a recorder control for the hotkey.
 - **Looks native at rest and in motion:** system materials and concentric corner radii, light and dark appearance, accent colour respected, animations short and interruptible, never blocking input.
+  - Showing is instant; hiding (Escape, an action that dismisses, a click elsewhere) fades the panel out over 0.12 s (audit P7). A show during the fade ends it at once, and with Reduce Motion the panel simply goes.
+  - The search field's caret is the accent: the system accent colour in the System themes, a brand theme's own accent (a theme file with no caret colour takes its accent too).
 - **Accessibility: out of scope** (your call, 28 Nov): no VoiceOver work. Keyboard-only operation stays, since that is the product.
 - **Trustworthy:** asks for a permission only at the moment it is needed and explains why; works with a folder denied; destructive actions confirm; nothing leaves the Mac without it being obvious; clipboard history is off until enabled and skips password managers.
 - **Quiet:** no Dock icon, small memory and energy footprint when idle, launches at login only if asked, never steals focus.
@@ -359,7 +361,7 @@ The owner prefers LaunchBar's clean list to Alfred's two-line rows: "I do not wa
   - a file's parent folder name (not its path), shown only when two results share a name or when the item is a file;
   - an answer's expression;
   - an engine's "Search …".
-- **A chevron (›) on rows that can be browsed into** (folders, items with sub-items).
+- **A chevron (›) on rows that can be browsed into** (folders, items with sub-items), and on action rows that open a further list (Open With…, Search With…, Choose Skin Tone…), as on a menu item with a submenu.
 - **Thin inset separators between rows,** a full-width rounded selection in the accent colour, and a larger icon (about 32 pt) for a calm, airy list.
 - **No ⌘-digit hints drawn on every row.** ⌘1–9 still work; showing the hints becomes an option.
 - **Header: LaunchBar style (owner chose it, 28 Nov).** The top of the panel shows the selected item's large icon and name, with what you typed right-aligned in small capitals ("CH").

@@ -92,7 +92,8 @@ public final class InstantSendController {
         // First and unchanged: today's tap. Nothing runs before it.
         panel.toggle(handlerEntry: handlerEntry, eventAgeMs: eventAgeMs)
         if wasVisible || !panel.isVisible {
-            // This press closed the panel (and `panelDidHide` has cleaned up). The detector sees
+            // This press closed the panel (`panelDidHide` cleans up once its fade is over, or
+            // straight away if the next press shows it first). The detector sees
             // the press and forgets it at once, so holding on does not open anything.
             detector.pressed(at: eventTime)
             detector.reset()

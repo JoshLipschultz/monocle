@@ -324,13 +324,17 @@ public final class LauncherContentView: NSView {
     }
 
     /// Caret and selection colours live on the field editor, which exists only while the field
-    /// is being edited. In a search scope the caret takes the engine's colour.
+    /// is being edited. The window's field editor is shared, so this runs whenever the field
+    /// takes the keyboard again (show, leaving ask mode, a scope coming or going).
     public func styleFieldEditor() {
         guard let editor = field.currentEditor() as? NSTextView else { return }
-        editor.insertionPointColor = scopeCaret ?? style.caret
+        editor.insertionPointColor = caretColor
         editor.selectedTextAttributes = [.backgroundColor: style.selection]
     }
 
+    /// The caret's colour: the accent. That is the theme's caret (the system accent in the System
+    /// themes, a brand theme's own accent), or in a search scope the engine's colour.
+    public var caretColor: NSColor { scopeCaret ?? style.caret }
     /// The caret's colour while a scope is active: the scope's accent in this theme.
     public var scopeCaret: NSColor? { scopeAccent?.nsColor }
     /// The scope's accent in this theme (`ScopeTokenLayout.accent`), or nil outside a scope.

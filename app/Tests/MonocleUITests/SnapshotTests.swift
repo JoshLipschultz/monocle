@@ -31,7 +31,7 @@ final class SnapshotTests: XCTestCase {
             let results = try XCTUnwrap(c.content.renderImage())
             try writeSnapshot(results, "\(theme.slug)-2-results.png")
             XCTAssertEqual(c.content.list.shownRowCount, 9)
-            XCTAssertTrue(c.content.list.isIndicatorVisible, "more results than rows: the indicator shows")
+            XCTAssertTrue(c.content.list.hasIndicator, "more results than rows: there is a thumb to show while scrolling")
             XCTAssertEqual(CGFloat(results.height), c.content.preferredHeight(rows: 9) * scale)
 
             // 3. Scrolled: selection moved well past the first window.

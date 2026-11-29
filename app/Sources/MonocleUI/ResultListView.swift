@@ -267,6 +267,23 @@ public final class ResultListView: NSView {
     private var hoverArea: NSTrackingArea?
     /// Where the pointer last was, in window coordinates: only a real move selects a row.
     private var lastPointer: NSPoint?
+    /// The thumb is showing: it was revealed by a scroll and has not faded yet.
+    private var indicatorRevealed = false
+    private var cancelIndicatorFade: (@MainActor () -> Void)?
+
+    /// How long the thumb stays after the list last scrolled, as an overlay scroller's does.
+    public static let indicatorLinger: TimeInterval = 0.8
+    /// How long it takes to fade out.
+    public static let indicatorFadeDuration: TimeInterval = 0.25
+    /// Runs `work` on the main actor after a delay and returns a way to call it off. The app's is
+    /// a main-queue timer; a test passes its own and fires it by hand.
+    public var scheduleIndicatorFade: (TimeInterval, @escaping @MainActor () -> Void) -> (@MainActor () -> Void) = { delay, work in
+        let item = DispatchWorkItem { MainActor.assumeIsolated { work() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        return { item.cancel() }
+    }
+    /// System Settings > Accessibility > Display > Reduce motion: the thumb then goes without a fade.
+    public var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     /// Mouse-up over the row that took the mouse-down. The argument is the visible slot.
     public var onClick: ((Int) -> Void)?
@@ -281,8 +298,10 @@ public final class ResultListView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
-        indicatorLayer.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "backgroundColor": NSNull()]
+        indicatorLayer.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "backgroundColor": NSNull(),
+                                  "opacity": NSNull()]
         indicatorLayer.isHidden = true
+        indicatorLayer.opacity = 0
         indicatorLayer.zPosition = 1
         layer?.addSublayer(indicatorLayer)
         setVisibleRows(visibleRows)
@@ -297,7 +316,10 @@ public final class ResultListView: NSView {
     public var rowHeight: CGFloat { layout?.height ?? 0 }
     /// Total row redraws so far, for tests.
     public var drawCount: Int { slots.reduce(0) { $0 + $1.drawCount } }
-    public var isIndicatorVisible: Bool { !indicatorLayer.isHidden }
+    /// There are more results than rows, so there is a thumb to show (while scrolling).
+    public var hasIndicator: Bool { !indicatorLayer.isHidden }
+    /// The thumb is on screen now: only while scrolling and for a moment after, never at rest.
+    public var isIndicatorVisible: Bool { hasIndicator && indicatorRevealed }
     public var indicatorFrame: CGRect { indicatorLayer.frame }
     /// The separators drawn, as the slot each one is under, for tests.
     public var shownSeparators: [Int] { separators.indices.filter { !separators[$0].isHidden } }
@@ -381,6 +403,7 @@ public final class ResultListView: NSView {
     private func placeIndicator() {
         guard let style, let layout, let indicator, !rows.isEmpty else {
             indicatorLayer.isHidden = true
+            if indicatorRevealed { concealIndicator() }
             return
         }
         let track = CGFloat(rows.count) * layout.height - 8
@@ -393,6 +416,44 @@ public final class ResultListView: NSView {
         let x = gutter >= width + 3 ? bounds.width + ((gutter - width) / 2).rounded(.down) : bounds.width - width - 2
         indicatorLayer.frame = CGRect(x: x, y: bounds.height - 4 - offset - length, width: width, height: length)
         indicatorLayer.isHidden = false
+    }
+
+    /// The list scrolled (the wheel, or the selection carried the window off the first page): the
+    /// thumb shows, and fades `indicatorLinger` after the last scroll, like a macOS overlay
+    /// scroller. A list at rest, or one just replaced by new results, shows none. Nothing happens
+    /// when everything fits.
+    public func revealIndicator() {
+        guard hasIndicator else { return }
+        cancelIndicatorFade?()
+        indicatorLayer.removeAnimation(forKey: "fade")
+        if !indicatorRevealed {
+            indicatorRevealed = true
+            indicatorLayer.opacity = 1
+        }
+        cancelIndicatorFade = scheduleIndicatorFade(Self.indicatorLinger) { [weak self] in self?.fadeIndicator() }
+    }
+
+    /// The thumb goes at once, with no fade (the panel was hidden; the list has nothing to scroll).
+    public func concealIndicator() {
+        cancelIndicatorFade?()
+        cancelIndicatorFade = nil
+        indicatorLayer.removeAnimation(forKey: "fade")
+        indicatorRevealed = false
+        indicatorLayer.opacity = 0
+    }
+
+    private func fadeIndicator() {
+        cancelIndicatorFade = nil
+        guard indicatorRevealed else { return }
+        indicatorRevealed = false
+        indicatorLayer.opacity = 0
+        guard !reduceMotion() else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = Self.indicatorFadeDuration
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        indicatorLayer.add(fade, forKey: "fade")
     }
 
     /// Shows these rows (the visible window of the results). Only slots whose

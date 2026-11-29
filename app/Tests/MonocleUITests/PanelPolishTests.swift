@@ -265,3 +265,20 @@ final class PanelPolishTests: XCTestCase {
                        "a caret the file names is kept")
     }
 }
+
+/// The hide fade runs in a window that cannot take the keyboard, so keys typed while it fades
+/// reach the app behind.
+@MainActor
+final class FadeGhostTests: XCTestCase {
+    func testTheFadeWindowNeverTakesTheKeyboard() {
+        let ghost = FadeGhostPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        XCTAssertFalse(ghost.canBecomeKey)
+        XCTAssertFalse(ghost.canBecomeMain)
+    }
+
+    func testBeforeAnyHideTheFadeTargetsThePanel() {
+        let rig = Rig(theme: .fallback)
+        let panel = PanelController(launcher: rig.controller, theme: .fallback, recorder: nil)
+        XCTAssertTrue(panel.fadingWindow === panel.panel)
+    }
+}

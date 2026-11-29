@@ -1,6 +1,13 @@
 import AppKit
 import MonocleCore
 
+/// The window the launcher's content fades out in after the panel has given the keyboard back.
+/// It never becomes key and takes no clicks.
+final class FadeGhostPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
 /// Borderless panels cannot become key unless they say so.
 final class LauncherPanel: NSPanel {
     /// The panel's chords (`PanelChord`). Asked first from `sendEvent` for every key-down with
@@ -12,8 +19,9 @@ final class LauncherPanel: NSPanel {
     /// so the keystroke interval starts at the event instead of the text change.
     var keyDownWillDispatch: ((NSEvent) -> Void)?
     var keyDownDidDispatch: (() -> Void)?
-    /// The panel is fading out (`PanelHideFade`): keys are dropped, not typed into a launcher
-    /// that is going away.
+    /// Set from the start of a hide until the launcher has reset. The panel is already ordered
+    /// out then (the fade runs in another window), so this only guards a key that was already
+    /// queued for it: dropped, not typed into a launcher that is going away.
     var isClosing = false
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -189,7 +197,7 @@ public final class PanelController: NSObject, NSWindowDelegate {
     public func show(handlerEntry t0: Double = CACurrentMediaTime(), eventAgeMs: Double? = nil, fromHotkey: Bool = true) {
         let interval = Signposts.signposter.beginInterval("HotkeyToShown")
         // Back mid-fade: the fade ends here (with its reset) instead of holding the show up.
-        hideFade.finishNow(panel)
+        hideFade.finishNow(fadingWindow)
         positionPanel()
         panel.orderFrontRegardless()
         panel.makeKey()
@@ -213,17 +221,63 @@ public final class PanelController: NSObject, NSWindowDelegate {
     /// Fades the panel out (P7) and then resets the launcher, so the next show has nothing to
     /// compute and looks like the first. The reset waits for the fade: done at once, it would
     /// change the rows and the panel's height while they are still fading.
+    ///
+    /// The keyboard goes back to the app behind at once, not after the fade: the panel's content
+    /// moves into `ghost`, a window that can never be key, which fades in its place while the
+    /// panel itself is ordered out (that is what hands key focus back). Keys typed during the
+    /// fade reach the app behind. When the fade ends, or a show cuts it short, the content
+    /// moves back into the panel before the launcher resets.
     public func hide() {
         guard isVisible else { return }
+        guard panel.isVisible, !hideFade.reduceMotion() else {
+            panel.orderOut(nil)
+            didHide()
+            return
+        }
+        let content = launcher.content
+        let ghost = fadeGhost()
+        ghost.appearance = panel.appearance
+        ghost.setFrame(panel.frame, display: false)
+        panel.contentView = NSView(frame: content.frame)
+        ghost.contentView = content
+        ghost.alphaValue = 1
+        ghost.orderFrontRegardless()
         panel.isClosing = true
-        panel.ignoresMouseEvents = true
-        hideFade.begin(panel) { [weak self] in self?.didHide() }
+        panel.orderOut(nil)
+        hideFade.begin(ghost) { [weak self, weak ghost] in
+            guard let self else { return }
+            ghost?.orderOut(nil)
+            ghost?.contentView = NSView()
+            self.panel.contentView = content
+            self.didHide()
+        }
     }
+
+    /// The window the hide fade runs in (see `hide`). Made the first time it is needed.
+    private var ghost: FadeGhostPanel?
+    private func fadeGhost() -> FadeGhostPanel {
+        if let ghost { return ghost }
+        let g = FadeGhostPanel(contentRect: panel.frame, styleMask: [.borderless, .nonactivatingPanel],
+                               backing: .buffered, defer: true)
+        g.level = panel.level
+        g.collectionBehavior = panel.collectionBehavior
+        g.isOpaque = false
+        g.backgroundColor = .clear
+        g.hasShadow = true
+        g.ignoresMouseEvents = true
+        g.hidesOnDeactivate = false
+        g.isReleasedWhenClosed = false
+        g.animationBehavior = .none
+        ghost = g
+        return g
+    }
+
+    /// The window the fade is running in, for `show` to cut it short. Internal for tests.
+    var fadingWindow: FadingWindow { ghost ?? panel }
 
     /// The panel is gone (ordered out, or about to show again): back to the empty state.
     private func didHide() {
         panel.isClosing = false
-        panel.ignoresMouseEvents = false
         launcher.reset()
         onDidHide?()
     }

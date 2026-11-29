@@ -745,9 +745,67 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             handle(.deleteBackwardInEmptyField)
             return true
         }
+        // Right and Left arrows browse (LaunchBar's way): Right on a folder row goes into it, Left in a
+        // folder listing goes up a level. Only with the caret at the end of the text and nothing
+        // selected in it, so the arrows still move the caret while editing.
+        if commandSelector == #selector(NSResponder.moveRight(_:)) || commandSelector == #selector(NSResponder.moveLeft(_:)),
+           !textView.hasMarkedText(), textView.selectedRange().length == 0,
+           textView.selectedRange().location == (textView.string as NSString).length {
+            let into = commandSelector == #selector(NSResponder.moveRight(_:))
+            if into ? browseIntoSelection() : browseUp() { return true }
+        }
         guard let key = LauncherController.key(for: commandSelector) else { return false }
         handle(key)
         return true
+    }
+
+    /// The text the field shows now, in the results.
+    private var browsableText: String? {
+        guard state.mode == .results, state.scope == nil, !ask.isActive else { return nil }
+        return content.text
+    }
+
+    /// Right arrow: the selected folder's contents, as Browse Into lists them ("~/Desktop/").
+    /// False when the selection is not a folder, so the key moves the caret as usual.
+    @discardableResult
+    public func browseIntoSelection() -> Bool {
+        guard browsableText != nil, results.indices.contains(state.results.selected) else { return false }
+        let item = results[state.results.selected].item
+        guard item.kind == .folder, let url = item.payload.fileURL, url.isFileURL else { return false }
+        replaceText(BrowseQuery.text(forFolder: url.path))
+        return true
+    }
+
+    /// Left arrow in a folder listing ("~/Desktop/Plans/", typed filter or not): the folder above,
+    /// with the one just left selected. False outside a listing, or at "/".
+    @discardableResult
+    public func browseUp() -> Bool {
+        guard let text = browsableText, let up = LauncherController.browseUp(from: text) else { return false }
+        replaceText(up.text)
+        if let i = results.firstIndex(where: { $0.item.title == up.left }) {
+            state.results.select(i)
+            redraw()
+        }
+        return true
+    }
+
+    /// One level up from a browse text: "~/Desktop/Plans/" and "~/Desktop/Plans/bud" give
+    /// ("~/Desktop/", "Plans"); "~/" gives ("/Users/", the home folder's name); "/" gives nil.
+    nonisolated static func browseUp(from text: String, home: String = NSHomeDirectory()) -> (text: String, left: String)? {
+        guard text.hasPrefix("/") || text.hasPrefix("~/"), let slash = text.lastIndex(of: "/") else { return nil }
+        var folder = String(text[..<slash])                  // "~/Desktop/Plans", "" for "/"
+        if folder == "~" || folder.hasPrefix("~/") { folder = home + folder.dropFirst(1) }
+        guard !folder.isEmpty, let cut = folder.lastIndex(of: "/") else { return nil }
+        let left = String(folder[folder.index(after: cut)...])
+        let parent = cut == folder.startIndex ? "/" : String(folder[..<cut])
+        return (BrowseQuery.text(forFolder: parent, home: home), left)
+    }
+
+    /// Puts `text` in the field and runs it, as an action's `.setQuery` does (not a keystroke).
+    private func replaceText(_ text: String) {
+        content.text = text
+        textChanged(text, timed: false)
+        content.field.currentEditor()?.selectedRange = NSRange(location: (text as NSString).length, length: 0)
     }
 
     /// Key-binding selectors the launcher takes over from the field editor. Tab

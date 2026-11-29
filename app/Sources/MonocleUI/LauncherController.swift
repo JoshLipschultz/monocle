@@ -910,6 +910,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         case .openActions(let row): openActions(row: row)
         case .runAction(let index): runAction(index: index)
         case .closeActions: closeActions()
+        case .backToResults:
+            leaveActions()
+            redraw()
         case .hide: requestHide()
         case .leaveScope(let byBackspace): leaveScope(byBackspace: byBackspace)
         }

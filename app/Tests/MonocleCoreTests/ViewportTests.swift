@@ -185,7 +185,7 @@ final class LauncherStateTests: XCTestCase {
         s.enterActions(count: 4)
         XCTAssertEqual(s.mode, .actions)
         XCTAssertEqual(s.active.count, 4)
-        XCTAssertEqual(s.handle(.tab), .none)
+        XCTAssertEqual(s.handle(.tab), .backToResults, "Tab toggles back (SPEC 23)")
         XCTAssertEqual(s.handle(.down), .redraw)
         XCTAssertEqual(s.handle(.returnKey), .runAction(index: 1))
         XCTAssertEqual(s.handle(.commandDigit(4)), .runAction(index: 3))

@@ -89,3 +89,29 @@ final class QuickLookKeyTests: XCTestCase {
         XCTAssertTrue(r.host.effects.isEmpty)
     }
 }
+
+/// Tab toggles the action list: a second Tab goes back to the results as they were.
+@MainActor
+final class TabToggleTests: XCTestCase {
+    func testTabTwiceIsBackToTheSameResults() throws {
+        let theme = try XCTUnwrap(ThemeStore(shippedDirectory: shippedThemes, userDirectory: nil).find("System Light"))
+        let r = Rig(theme: theme)
+        r.controller.type("sa")
+        r.controller.handle(.down)
+        let selected = r.controller.state.results.selected
+        r.controller.handle(.tab)
+        XCTAssertEqual(r.controller.state.mode, .actions)
+        r.controller.handle(.tab)
+        XCTAssertEqual(r.controller.state.mode, .results)
+        XCTAssertEqual(r.controller.state.results.selected, selected)
+        XCTAssertEqual(r.controller.content.text, "sa")
+    }
+
+    func testTheReducerSaysSo() {
+        var s = LauncherState(visibleRows: 9)
+        s.results.reset(count: 3)
+        XCTAssertEqual(s.handle(.tab), .openActions(row: 0))
+        s.enterActions(count: 2)
+        XCTAssertEqual(s.handle(.tab), .backToResults)
+    }
+}

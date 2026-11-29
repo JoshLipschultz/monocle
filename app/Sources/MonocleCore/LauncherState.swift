@@ -24,6 +24,8 @@ public enum LauncherEffect: Equatable, Sendable {
     case runAction(index: Int)
     /// Leave the action list, back to the results (Shift-Tab, Escape).
     case closeActions
+    /// Leave every action list at once, back to the results as they were (Tab, which toggles).
+    case backToResults
     /// Hide the panel (Escape on the results).
     case hide
     /// Leave the search scope, back to ordinary text (Escape in a scope; `byBackspace`: Backspace
@@ -111,6 +113,8 @@ public struct LauncherState: Equatable, Sendable {
             active.selectVisible(index)
             return mode == .results ? .runDefault(row: index) : .runAction(index: index)
         case .tab:
+            // Tab toggles: on a result it opens the actions, in the actions it goes back (SPEC 23).
+            if mode == .actions { return .backToResults }
             guard mode == .results, !results.isEmpty else { return .none }
             return .openActions(row: results.selected)
         case .backTab:

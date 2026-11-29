@@ -19,6 +19,11 @@ public protocol RepositoryFolderSource: AnyObject {
     /// shows each as a project row, and the same folder is not listed twice. Folder listings
     /// (Browse Into) still show them.
     var hidesRepositoryFolderRows: Bool { get set }
+    /// The project row that stands for the repository folder at this path, set by MonocleProjects
+    /// with `hidesRepositoryFolderRows`. The recent items ask it for a folder that was used as a
+    /// folder row ("files:<path>") and is now listed as a project, so one repository is one recent
+    /// row. Asked at hide time only.
+    var repositoryRow: (@MainActor (String) -> Item?)? { get set }
 }
 
 /// What Instant Send holds when Return goes to a row that takes input (SPEC 20).

@@ -3,6 +3,11 @@ import MonocleCore
 
 /// How a run that ended in the background tells the user (design/WAVE6.md, shortcuts-items).
 ///
+/// Since the Wave 6 merge review a run started from the launcher reports its failure through
+/// the action's `ActionContext.updateNotice` instead (`ShortcutRuns.start`): the launcher shows
+/// it on the next show over whatever that show opens on, kept input included. The failure rows
+/// below are for a run with no launcher to report to; text results are always rows.
+///
 /// The panel hides as soon as Return starts a run, so the launcher's own notice line, which
 /// belongs to an action's outcome while the panel is open, cannot carry it. These are rows on the
 /// empty field instead, as Instant Send's permission explainer is:

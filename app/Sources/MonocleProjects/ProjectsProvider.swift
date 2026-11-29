@@ -79,6 +79,10 @@ public final class ProjectsProvider: Provider {
         if let source = repositorySource() {
             source.hidesRepositoryFolderRows = true
             source.onRepositoriesChange = { [weak self] in self?.scheduleRebuild() }
+            source.repositoryRow = { [weak self] path in
+                guard let self, let slot = self.slotByPath[path] else { return nil }
+                return self.items[slot]
+            }
             indexed = source.repositoryFolders
         }
         observation = settings.observe { [weak self] _, new in
@@ -96,6 +100,7 @@ public final class ProjectsProvider: Provider {
         scanTask = nil
         if let source = repositorySource() {
             source.onRepositoriesChange = nil
+            source.repositoryRow = nil
             source.hidesRepositoryFolderRows = false
         }
     }

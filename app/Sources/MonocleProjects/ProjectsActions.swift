@@ -86,7 +86,7 @@ final class ProjectActions: ActionProvider {
                 return .dismiss
             })
         }
-        list.append(Action(id: .showInFinder, title: "Show in Finder", icon: .symbol("magnifyingglass")) { ctx in
+        list.append(Action(id: .showInFinder, title: "Show in Finder", icon: .symbol("folder")) { ctx in
             ctx.host.reveal(folder)
             return .dismiss
         })

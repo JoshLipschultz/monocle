@@ -10,7 +10,9 @@ import MonocleCore
 /// as they come up, is read as the plain key: `charactersIgnoringModifiers`, which keeps Shift
 /// (and Caps Lock is applied to it). Any modifier the hotkey does not have passes the key
 /// untouched, so with ⌥Space ⌥⌘I and ⌘, still work, and with ⌥⌘Space a held ⌥⌘ plus "i" types
-/// "i" rather than opening Index & Keywords. After the window a held Option types its
+/// "i" rather than opening Index & Keywords. Return and Enter lose the hotkey's Option the same
+/// way (Option-Return copies into a held folder, or sends a template to the other assistant).
+/// After the window a held Option types its
 /// characters again, so a deliberate "ß" stays possible. Only a hotkey with Option arms it:
 /// Command or Control alone turn no letter into another, and ⌘Space then ⌘V must still paste.
 ///
@@ -68,8 +70,8 @@ public struct FirstKeyNormalizer: Equatable {
             self.armedAt = nil
             return .pass
         }
-        guard mods.isSubset(of: hotkeyModifiers),
-              var plain = charactersIgnoringModifiers, FirstKeyNormalizer.isPrintable(plain) else { return .pass }
+        guard mods.isSubset(of: hotkeyModifiers), var plain = charactersIgnoringModifiers,
+              FirstKeyNormalizer.isPrintable(plain) || FirstKeyNormalizer.isReturn(plain) else { return .pass }
         // charactersIgnoringModifiers keeps Shift but not Caps Lock (which on a Mac capitalises
         // with Shift down as well).
         if modifierFlags.contains(.capsLock) { plain = plain.uppercased() }
@@ -79,8 +81,13 @@ public struct FirstKeyNormalizer: Equatable {
         return .rewrite(characters: plain, modifierFlags: flags)
     }
 
-    /// Text a key types, as opposed to arrows, Return, Tab, Delete and the function keys
-    /// (control characters and AppKit's private-use function-key range), which keep their Option.
+    /// Return and Enter. Option-Return means something of its own (copy into a held folder row,
+    /// a prompt template to the other assistant), so a Return that comes with the hotkey's Option
+    /// still down is the plain Return the user meant, as a letter is.
+    static func isReturn(_ s: String) -> Bool { s == "\r" || s == "\u{3}" }
+
+    /// Text a key types, as opposed to arrows, Tab, Delete and the function keys (control
+    /// characters and AppKit's private-use function-key range), which keep their Option.
     static func isPrintable(_ s: String) -> Bool {
         guard !s.isEmpty else { return false }
         return s.unicodeScalars.allSatisfy { u in

@@ -1686,6 +1686,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// notice's line under it, and a failure's fix is the one row, as after any action. Escape,
     /// Tab or typing go to the empty results.
     public func present(notice: ActionNotice, title: String = LauncherController.explainerHeaderTitle) {
+        // As for a subject: the idle header this show drew for a moment at most has not been
+        // seen, and its line comes again next time.
+        announcementWasDrawn = false
         resetToEmpty()
         let symbol = ItemIcon.symbol(notice.symbol ?? notice.defaultSymbol)
         let item = Item(id: ItemID(provider: "monocle", key: "notice"), kind: LauncherController.noticeItemKind,

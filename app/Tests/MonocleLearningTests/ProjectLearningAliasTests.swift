@@ -65,6 +65,21 @@ final class ProjectLearningAliasTests: XCTestCase {
         XCTAssertNotEqual(reranked(r, "api", [project])[0].pin, PinLevel.learned,
                           "once the project row has a history of its own the folder's is not merged in")
         XCTAssertEqual(r.recentItemIDs(limit: 1), [project.id], "its own pick, so recent items show the project")
+        // The folder's use is still there below it: the recent items show it as the project
+        // (FilesProvider.recentItem), and the pipeline keeps the newer of the two.
+        XCTAssertEqual(r.recentItemIDs(limit: 8), [project.id, folder.id])
+    }
+
+    func testTheFoldersUseMakesTheProjectRecentAndRemoveFromRecentsForgetsBoth() {
+        let (r, clock) = ranker()
+        pick(folder, "api", r, clock)
+        XCTAssertTrue(r.isRecent(project.id), "the recent items show the folder's use as the project")
+        XCTAssertFalse(r.isRecent(other.id))
+        pick(project, "zz", r, clock)
+        r.forgetUse(of: project.id)
+        XCTAssertEqual(r.recentItemIDs(limit: 8), [], "neither row's use is left")
+        XCTAssertFalse(r.isRecent(project.id))
+        XCTAssertTrue(r.hasMemory(of: folder, query: "api"), "what was typed to find it stays")
     }
 
     func testOnlyProjectRowsLookAtTheFolder() {

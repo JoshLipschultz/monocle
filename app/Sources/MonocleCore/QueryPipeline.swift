@@ -530,7 +530,7 @@ public final class QueryPipeline {
                   seen.insert(item.id).inserted else { continue }
             // A file or folder deleted since the index last heard of it (an application that
             // went is gone from its provider already).
-            if item.kind == .file || item.kind == .folder, let url = item.payload.fileURL, url.isFileURL, !fileExists(url) { continue }
+            if item.kind == .file || item.kind == .folder || item.kind == .project, let url = item.payload.fileURL, url.isFileURL, !fileExists(url) { continue }
             out.append(item)
             if out.count == limit { break }
         }

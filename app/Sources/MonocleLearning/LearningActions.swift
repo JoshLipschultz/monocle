@@ -14,7 +14,7 @@ final class ForgetActionProvider: ActionProvider {
         // forget is its use, which is what lists it there. Only in the Tab list: Return's
         // default-action lookup never runs it, so it does not pay for the usage sort.
         if context.listing, context.query.isEmpty, let learned = ranker as? LearnedRanker,
-           learned.recentItemIDs(limit: LearnedRanker.recentIDsChecked).contains(context.item.id) {
+           learned.isRecent(context.item.id) {
             return [Action(id: .forget, title: "Remove from Recents", subtitle: "Forgets that you used it",
                            icon: .symbol(ForgetActionProvider.symbol), countsAsPick: false) { context in
                 (context.host.ranker as? LearnedRanker)?.forgetUse(of: context.item.id)

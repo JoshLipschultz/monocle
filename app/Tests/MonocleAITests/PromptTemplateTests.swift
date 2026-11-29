@@ -292,7 +292,7 @@ final class PromptTemplateTests: XCTestCase {
         held.holding = .text("the sky is blue", app: nil)
         let p = QueryPipeline(providers: r.providers)
         let row = try XCTUnwrap(p.setQuery("sum").map(\.item).first { $0.kind == .aiTemplate })
-        XCTAssertEqual(try sendWithOption(row, in: r), .failed("Gemini isn\u{2019}t installed"))
+        XCTAssertEqual(try sendWithOption(row, in: r), .failed("Gemini is not installed"))
         XCTAssertTrue(host.effects.isEmpty)
     }
 }

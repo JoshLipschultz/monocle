@@ -36,9 +36,12 @@ public final class FileFiling {
 
     // MARK: The rows on a file or folder
 
-    /// 'Move to…', 'Copy to…', 'Make Alias in…', each opening the destination list.
+    /// 'Move to…', 'Copy to…', 'Make Alias in…', each opening the destination list. On a file,
+    /// a folder, or a project (a repository folder).
     public func rowActions(for item: Item) -> [Action] {
-        guard item.kind == .file || item.kind == .folder, let url = item.payload.fileURL, url.isFileURL else { return [] }
+        // A project row is its repository's folder (MonocleProjects).
+        guard item.kind == .file || item.kind == .folder || item.kind == .project,
+              let url = item.payload.fileURL, url.isFileURL else { return [] }
         let rows: [(ActionID, FilingOperation, String, String)] = [
             // The design's "folder.badge.arrow" is not a system symbol; this is the nearest that is.
             (FileFiling.moveToID, .move, "Move to\u{2026}", "arrow.forward.folder"),
@@ -46,7 +49,7 @@ public final class FileFiling {
             (FileFiling.aliasInID, .alias, "Make Alias in\u{2026}", "arrowshape.turn.up.right"),
         ]
         let name = url.lastPathComponent
-        let isFolder = item.kind == .folder
+        let isFolder = item.kind != .file
         return rows.map { id, operation, title, symbol in
             Action(id: id, title: title, icon: .symbol(symbol), countsAsPick: false, opensList: true) { [self] context in
                 // Without the index there is nothing to list; with it, every folder may be left out.
@@ -78,9 +81,9 @@ public final class FileFiling {
                              within: URL? = nil) -> [Action] {
         guard let index = index() else { return [] }
         // The index spells paths with links resolved (/private/var, not /var): so does this.
-        let sourcePath = source.resolvingSymlinksInPath().standardizedFileURL.path
-        let parentPath = source.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
-        let inside = sourcePath.hasSuffix("/") ? sourcePath : sourcePath + "/"
+        let sourcePaths = FileFiling.pathSpellings(source)
+        let parentPaths = FileFiling.pathSpellings(source.deletingLastPathComponent())
+        let insides = sourcePaths.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
         let withinPath = within.map { FileFiling.canonicalPath($0) }
         var folders: [Item] = []
         var byID: [ItemID: Int] = [:]
@@ -89,8 +92,8 @@ public final class FileFiling {
         var paths: [String] = []
         for folder in index.folderItems() {
             let item = folder.item, path = folder.path
-            if path == parentPath { continue }
-            if isFolder, path == sourcePath || path.hasPrefix(inside) { continue }
+            if parentPaths.contains(path) { continue }
+            if isFolder, sourcePaths.contains(path) || insides.contains(where: { path.hasPrefix($0) }) { continue }
             if let withinPath, (path as NSString).deletingLastPathComponent != withinPath { continue }
             byID[item.id] = folders.count
             folders.append(item)
@@ -371,6 +374,21 @@ public final class FileFiling {
     /// A path with links resolved, for telling whether two folders are the same one.
     static func canonicalPath(_ url: URL) -> String {
         url.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    /// The spellings an index may know a path by: `canonicalPath`, and the same with a leading
+    /// "/private" that Foundation's `resolvingSymlinksInPath` drops again ("/var/…" against the
+    /// file index's "/private/var/…"). Without the second, a folder under /private (a temporary
+    /// folder) was offered itself, its parent and its contents as destinations.
+    static func pathSpellings(_ url: URL) -> [String] {
+        let path = canonicalPath(url)
+        var out = [path]
+        if let resolved = realpath(url.standardizedFileURL.path, nil) {
+            let real = String(cString: resolved)
+            free(resolved)
+            if real != path { out.append(real) }
+        }
+        return out
     }
 
     // MARK: Wording and names

@@ -36,7 +36,7 @@ final class ShortcutsActions: ActionProvider {
             return shortcutActions(shortcut)
         case .shortcutFailure:
             guard let shortcut = provider.shortcut(forNotice: context.item) else { return [] }
-            return [openInShortcuts(shortcut, isDefault: true)]
+            return [ShortcutsActions.openInShortcuts(shortcut, notices: provider.notices, isDefault: true)]
         case .shortcutResult:
             guard let output = context.item.payload.text else { return [] }
             let notices = provider.notices
@@ -54,24 +54,25 @@ final class ShortcutsActions: ActionProvider {
 
     private func shortcutActions(_ shortcut: ShortcutEntry) -> [Action] {
         let runs = self.runs, clipboardText = self.clipboardText
+        let fix = ShortcutsActions.openInShortcuts(shortcut, notices: provider.notices, isDefault: true)
         return [
             Action(id: "shortcuts.run", title: "Run", subtitle: "Runs \u{201C}\(shortcut.name)\u{201D}",
                    icon: .symbol("play"), isDefault: true) { ctx in
-                runs.start(shortcut, input: .none, copyResult: false, host: ctx.host)
+                runs.start(shortcut, input: .none, copyResult: false, host: ctx.host, report: ctx.updateNotice, fix: fix)
                 return .dismiss
             },
             Action(id: "shortcuts.runAndCopy", title: "Run and Copy Result",
                    subtitle: "Copies what the shortcut returns", icon: .symbol("doc.on.clipboard")) { ctx in
-                runs.start(shortcut, input: .none, copyResult: true, host: ctx.host)
+                runs.start(shortcut, input: .none, copyResult: true, host: ctx.host, report: ctx.updateNotice, fix: fix)
                 return .dismiss
             },
             Action(id: "shortcuts.runWithClipboard", title: "Run with Clipboard as Input",
                    subtitle: "Gives the shortcut the text on the clipboard", icon: .symbol("list.clipboard")) { ctx in
                 guard let text = clipboardText(), !text.isEmpty else { return .failed("The clipboard holds no text") }
-                runs.start(shortcut, input: .text(text), copyResult: false, host: ctx.host)
+                runs.start(shortcut, input: .text(text), copyResult: false, host: ctx.host, report: ctx.updateNotice, fix: fix)
                 return .dismiss
             },
-            openInShortcuts(shortcut, isDefault: false),
+            ShortcutsActions.openInShortcuts(shortcut, notices: provider.notices, isDefault: false),
             Action(id: "shortcuts.copyName", title: "Copy Name", icon: .symbol("doc.on.doc"), countsAsPick: false) { ctx in
                 ctx.host.copyToPasteboard(shortcut.name)
                 return .dismiss
@@ -79,9 +80,9 @@ final class ShortcutsActions: ActionProvider {
         ]
     }
 
-    private func openInShortcuts(_ shortcut: ShortcutEntry, isDefault: Bool) -> Action {
-        let notices = provider.notices
-        return Action(id: "shortcuts.edit", title: isDefault ? "Open in Shortcuts" : "Edit in Shortcuts",
+    /// Open in Shortcuts (a failure's fix, `isDefault`) or Edit in Shortcuts (in the Tab list).
+    static func openInShortcuts(_ shortcut: ShortcutEntry, notices: ShortcutNotices, isDefault: Bool) -> Action {
+        Action(id: "shortcuts.edit", title: isDefault ? "Open in Shortcuts" : "Edit in Shortcuts",
                       icon: .symbol("square.and.pencil"), isDefault: isDefault, countsAsPick: !isDefault) { ctx in
             guard let url = ShortcutsLinks.edit(shortcut) else { return .failed("This shortcut can\u{2019}t be opened") }
             ctx.host.openURL(url)
@@ -118,9 +119,10 @@ final class ShortcutsSendTarget: SubjectInputTarget {
             what = "the text"
         }
         let runs = self.runs
+        let fix = ShortcutsActions.openInShortcuts(shortcut, notices: provider.notices, isDefault: true)
         return Action(id: "shortcuts.sendTo", title: "Run \u{201C}\(shortcut.name)\u{201D} with \(what)",
                       icon: row.icon, isDefault: true) { ctx in
-            runs.start(shortcut, input: runInput, copyResult: false, host: ctx.host)
+            runs.start(shortcut, input: runInput, copyResult: false, host: ctx.host, report: ctx.updateNotice, fix: fix)
             return .dismiss
         }
     }

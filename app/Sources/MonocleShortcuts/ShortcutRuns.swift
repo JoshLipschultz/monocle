@@ -107,7 +107,14 @@ final class ShortcutRuns {
 
     /// - Parameter copyResult: the result goes on the clipboard when the run ends, whether the
     ///   panel is open or not (the user asked for it by name).
-    func start(_ shortcut: ShortcutEntry, input: ShortcutRunInput, copyResult: Bool, host: any ActionHost) {
+    /// - Parameter report: the launcher's notice for the action that started the run
+    ///   (`ActionContext.updateNotice`). A failure goes there: the panel has hidden, so the
+    ///   launcher shows it on the next show over whatever that show opens on (the recent items,
+    ///   kept input), and Escape goes back to it (SPEC 24). Without one (no launcher) the failure
+    ///   is a row on the empty field (`ShortcutNotices`).
+    /// - Parameter fix: the failure's one row ("Open in Shortcuts").
+    func start(_ shortcut: ShortcutEntry, input: ShortcutRunInput, copyResult: Bool, host: any ActionHost,
+               report: NoticeUpdate? = nil, fix: Action? = nil) {
         let runner = self.runner, directory = temporaryDirectory
         let started = notices.showCount
         lastRun = Task { [notices] in
@@ -117,12 +124,22 @@ final class ShortcutRuns {
             }.value
             switch result {
             case .failure(let reason):
-                notices.postFailure(shortcut, reason: reason, runStartedAtShow: started)
+                if let report {
+                    report(.failure(ShortcutRuns.failureMessage(shortcut, reason: reason), fix: fix))
+                } else {
+                    notices.postFailure(shortcut, reason: reason, runStartedAtShow: started)
+                }
             case .success:
                 guard let output else { return }
                 if copyResult { host.copyToPasteboard(output) }
                 else { notices.postResult(shortcut, output: output, runStartedAtShow: started) }
             }
         }
+    }
+
+    /// A failed run's notice line. The reason is one of the runner's few fixed phrases ("Timed
+    /// out after 60 seconds"), never the tool's own output, which may name the user's files.
+    static func failureMessage(_ shortcut: ShortcutEntry, reason: String) -> String {
+        "\u{201C}\(shortcut.name)\u{201D} failed: \(reason)"
     }
 }

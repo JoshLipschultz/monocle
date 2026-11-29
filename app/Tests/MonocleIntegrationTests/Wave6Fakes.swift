@@ -17,6 +17,12 @@ final class RecordingShortcutsRunner: ShortcutsRunning, @unchecked Sendable {
     var requests: [ShortcutRunRequest] { lock.withLock { _requests } }
     /// The text of each input file while its run was under way.
     var inputs: [[String?]] { lock.withLock { _inputs } }
+    private var _result: ShortcutRunResult = .success
+    /// How every run ends (a success unless a test says otherwise).
+    var result: ShortcutRunResult {
+        get { lock.withLock { _result } }
+        set { lock.withLock { _result = newValue } }
+    }
 
     func run(_ request: ShortcutRunRequest) async -> ShortcutRunResult {
         let texts = request.inputPaths.map { try? String(contentsOf: $0, encoding: .utf8) }
@@ -24,7 +30,7 @@ final class RecordingShortcutsRunner: ShortcutsRunning, @unchecked Sendable {
             _requests.append(request)
             _inputs.append(texts)
         }
-        return .success
+        return result
     }
 }
 

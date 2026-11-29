@@ -39,6 +39,7 @@ final class FakeRepositorySource: RepositoryFolderSource {
     var repositoryFolders: [String] = []
     var onRepositoriesChange: (@MainActor () -> Void)?
     var hidesRepositoryFolderRows = false
+    var repositoryRow: (@MainActor (String) -> Item?)?
 }
 
 @MainActor

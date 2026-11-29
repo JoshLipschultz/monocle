@@ -98,6 +98,7 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
     public var onRepositoriesChange: (@MainActor () -> Void)?
     /// Set by MonocleProjects once it shows these folders as project rows.
     public var hidesRepositoryFolderRows = false
+    public var repositoryRow: (@MainActor (String) -> Item?)?
 
     /// Rebuilt from the catalogue when asked: a path walk per repository, a few hundred at most.
     public var repositoryFolders: [String] { catalog.repositories.compactMap { catalog.path(of: $0) }.sorted() }
@@ -598,6 +599,15 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
         return makeItem(entry)
     }
 
+    /// A recent folder that search now lists as a project (`hidesRepositoryFolderRows`) is that
+    /// project's row, so the recent items never show the hidden folder row, nor the repository
+    /// twice (QueryPipeline.recentItems keeps the first of equal ids, the newer use).
+    public func recentItem(for id: ItemID) -> Item? {
+        guard isActive, id.provider == self.id, let entry = catalog.entry(forPath: id.key) else { return nil }
+        if isHiddenRepository(entry) { return repositoryRow?(id.key) }
+        return makeItem(entry)
+    }
+
     public func candidate(for id: ItemID, query: Query) -> Candidate? {
         guard isActive, id.provider == self.id else { return nil }
         if query.keyword != nil {
@@ -636,6 +646,11 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
     /// so a query on the next keystroke finds it at `destination`.
     public func applyMove(from source: URL, to destination: URL) {
         guard isActive, let entry = indexedEntry(source.path), !catalog.isRoot(entry) else { return }
+        // A repository moved, or one inside a moved folder, or one replaced: the project rows
+        // follow now too (`onRepositoriesChange`, as after a drained batch), not when the
+        // file-system report comes.
+        let repositoriesBefore = catalog.repositoriesVersion
+        defer { if catalog.repositoriesVersion != repositoriesBefore { onRepositoriesChange?() } }
         // A Replace sent the item that was at the destination to the Trash: its entry goes now,
         // so the path is never listed twice while the file-system events are on their way.
         if let replaced = indexedEntry(destination.path), replaced != entry, !catalog.isRoot(replaced) {

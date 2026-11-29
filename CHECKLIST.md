@@ -9,7 +9,22 @@ Ctrl-C in the terminal, then run `~/dev/monocle/dist/Monocle.app/Contents/MacOS/
 
 Already confirmed: ⌥Space, ⌘, Settings, emoji, currency (`100 usd in eur`), Mute, Quick Look from Tab, glass speed.
 
-## 1. New in this build
+## 0. Wave 6 (newest; about 10 minutes)
+Use scratch files only, e.g. make a folder `~/Desktop/mtest` with a couple of text files in it.
+- [ ] Empty field after ⌥Space: recent items listed, nothing selected; Return does nothing.
+- [ ] Reopen within 30 s: your last query is still there, selected, so typing replaces it.
+- [ ] Type nonsense (`zzqqx`): No Results explains why and offers Ask Claude.
+- [ ] A file in `mtest` → Tab → **Move to…** → type a folder → Return: it moves; the header says so; **⌘Z** puts it back.
+- [ ] Move it again into a folder holding a file with the same name: you are asked Replace / Keep Both / Stop.
+- [ ] Select `1,299 * 0.8` in any app, hold ⌥Space: the answer shows in the header; Return copies it.
+- [ ] Select a paragraph, hold ⌥Space, Tab: UPPERCASE, Sort Lines, Word Count, **Large Type** and the Claude prompt rows. Return copies a transform's result.
+- [ ] Type the name of a git repository: a project row with its branch; Tab lists Claude Code, Xcode/editor, Terminal, and Move to….
+- [ ] Type the name of one of your Shortcuts: it's listed (don't run one that changes things).
+- [ ] Settings → Keywords: give an app an abbreviation of your own; typing it puts that app first.
+- [ ] Press ⌥Space and type fast straight away: no ß or other Option characters, nothing lost.
+- [ ] Rebuild later and check macOS doesn't ask for Automation permission again (signing that sticks).
+
+## 1. Previous build
 - [ ] `claude why is the sky blue`: the accent box sits around the prompt, with the hint line below it (it used to overlap).
 - [ ] Same with `gemini hello`, in a light and a dark theme.
 - [ ] Type part of a file name, press ↓ to a file, press **Space**: Quick Look opens. Space again (or Escape) closes it.

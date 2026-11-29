@@ -78,11 +78,22 @@ final class FirstKeySafetyTests: XCTestCase {
 
     func testNonPrintingKeysKeepTheirOption() {
         var n = armed()
-        for key in ["\u{F702}", "\u{F703}", "\r", "\t", "\u{7F}", "\u{1B}", ""] {
+        for key in ["\u{F702}", "\u{F703}", "\t", "\u{7F}", "\u{1B}", ""] {
             XCTAssertEqual(n.decide(modifierFlags: [.option], charactersIgnoringModifiers: key, at: t0 + 0.05), .pass,
                            "⌥← and ⌥⌫ still move and delete by word")
         }
         XCTAssertEqual(n.decide(modifierFlags: [.option], charactersIgnoringModifiers: nil, at: t0 + 0.05), .pass)
+    }
+
+    func testReturnWithTheHotkeysOptionStillDownIsAPlainReturn() {
+        var n = armed()
+        XCTAssertEqual(n.decide(modifierFlags: [.option], charactersIgnoringModifiers: "\r", at: t0 + 0.05),
+                       .rewrite(characters: "\r", modifierFlags: []),
+                       "Option-Return would copy into a held folder or switch a template's assistant")
+        XCTAssertEqual(n.decide(modifierFlags: [.option], charactersIgnoringModifiers: "\u{3}", at: t0 + 0.06),
+                       .rewrite(characters: "\u{3}", modifierFlags: []), "Enter too")
+        XCTAssertEqual(n.decide(modifierFlags: [.option], charactersIgnoringModifiers: "\r", at: t0 + FirstKeyNormalizer.window + 0.01),
+                       .pass, "after the window Option-Return is the user's own")
     }
 
     func testOnceOptionIsReleasedOptionCharactersTypeAgain() {

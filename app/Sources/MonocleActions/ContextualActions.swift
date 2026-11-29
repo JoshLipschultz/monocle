@@ -82,7 +82,9 @@ public final class ContextualActions: ActionProvider {
         }
         // Filing, right after Show in Finder (the place the item is in, then where it can go).
         // The rows only open the destination list: nothing is asked of the index until then.
-        if ownsKind, state.exists, let filing {
+        // A project is a repository folder (MonocleProjects): it is moved, copied and aliased
+        // as one, though its default and Open rows are the projects module's.
+        if ownsKind || context.item.kind == .project, state.exists, let filing {
             let at = list.firstIndex { $0.id == .showInFinder }.map { $0 + 1 } ?? list.count
             list.insert(contentsOf: filing.rowActions(for: context.item), at: at)
         }

@@ -3,6 +3,8 @@ import MonocleCore
 import MonocleTestSupport
 @testable import MonocleFiles
 @testable import MonocleLearning
+@testable import MonocleProjects
+@testable import MonocleShortcuts
 
 typealias MonocleLearningRanker = LearnedRanker
 
@@ -110,6 +112,32 @@ final class KeystrokeBenchmarkTests: XCTestCase {
 
     /// `folders` folders of `filesPerFolder` empty files under `root`, with names made of everyday
     /// words in the four shapes file names come in. Returns how many entries were made.
+    /// Repositories (a folder with a ".git" in it) under `relative`, named like the generated
+    /// folders, so the projects provider has rows to match.
+    /// None is called "report…": the bench checks that "report" finds a file or a folder.
+    static func makeRepositories(_ count: Int, under relative: String, in home: FixtureHome) {
+        let w = words.filter { $0 != "report" }
+        for i in 0..<count { home.file("\(relative)/\(w[(i * 5) % w.count])-repo-\(i)/.git/HEAD") }
+    }
+
+    /// A Shortcuts library of `count` entries, as a big one is (the bench's rows must not be an
+    /// empty provider's). None is called "Report…".
+    static func shortcutsLibrary(_ count: Int) -> [ShortcutEntry] {
+        let w = words.filter { $0 != "report" }     // as for the repositories
+        return (0..<count).map { i in
+            ShortcutEntry(name: "\(w[i % w.count].capitalized) \(w[(i * 7 + 3) % w.count]) \(i)",
+                          identifier: String(format: "00000000-0000-4000-8000-%012d", i))
+        }
+    }
+
+    /// Fills the projects and shortcuts providers and checks they have rows.
+    private func fillWave6Providers(_ h: AppHarness, repositories: Int, file: StaticString = #filePath, line: UInt = #line) async {
+        h.shortcuts?.install(Self.shortcutsLibrary(200))
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }    // the projects' rebuild
+        XCTAssertGreaterThanOrEqual(h.projects?.items.count ?? 0, repositories, "projects with rows", file: file, line: line)
+        XCTAssertEqual(h.shortcuts?.shortcuts.count, 200, "shortcuts with rows", file: file, line: line)
+    }
+
     nonisolated static func generate(root: String, folders: Int, filesPerFolder: Int, seed: Int) -> Int {
         var made = 0
         let w = words, x = extensions
@@ -155,11 +183,13 @@ final class KeystrokeBenchmarkTests: XCTestCase {
             home.folder("Downloads")
             made += Self.generate(root: home.canonical + "/Documents", folders: 2_000, filesPerFolder: 20, seed: 0)
             made += Self.generate(root: home.canonical + "/Downloads", folders: 1_000, filesPerFolder: 18, seed: 5)
+            Self.makeRepositories(300, under: "Documents/Code", in: home)
             return ["~/Documents", "~/Downloads"]
         })
         defer { h.remove() }
         let files = try XCTUnwrap(h.files)
         XCTAssertEqual(h.registrar.providers.count, 14)
+        await fillWave6Providers(h, repositories: 300)
         XCTAssertGreaterThan(files.entryCount, 59_000)
         XCTAssertTrue(h.pipeline.ranker is MonocleLearningRanker)
 
@@ -192,8 +222,10 @@ final class KeystrokeBenchmarkTests: XCTestCase {
         let medians = byKey.mapValues { median($0) }
         let slowest = medians.max { $0.value < $1.value }!
         let slowestSamples = byKey[slowest.key]!.sorted()
-        print("FULL BENCH (\(build) build): 10 providers and the learning ranker, \(fixtureAppNames.count) applications, " +
-              "\(files.entryCount) file entries (\(made) generated), \(keys.count) keystrokes x \(runs) runs = \(all.count) samples")
+        print("FULL BENCH (\(build) build): \(h.registrar.providers.count) providers and the learning ranker, " +
+              "\(fixtureAppNames.count) applications, \(files.entryCount) file entries (\(made) generated), " +
+              "\(h.projects?.items.count ?? 0) projects, \(h.shortcuts?.shortcuts.count ?? 0) shortcuts, " +
+              "\(keys.count) keystrokes x \(runs) runs = \(all.count) samples")
         print(String(format: "FULL BENCH  whole pipeline per keystroke: median %.3f ms, p99 %.3f ms, worst %.3f ms",
                      median(all), percentile(all, 0.99), all.last ?? 0))
         print(String(format: "FULL BENCH  of which inside the providers: median %.3f ms, p99 %.3f ms",
@@ -234,8 +266,13 @@ final class KeystrokeBenchmarkTests: XCTestCase {
     /// Where the added time goes: each provider's own `query(_:into:)` for plain texts, asked
     /// directly (no routing, no sort). Printed; only a loose ceiling is asserted.
     func testCostOfEachProviderOnAPlainKeystroke() async {
-        let h = await AppHarness()
+        let h = await AppHarness(makeTree: { home in
+            home.makeStandardTree(now: AppHarness.now)
+            Self.makeRepositories(200, under: "Projects/Code", in: home)
+            return FixtureHome.standardFolders
+        })
         defer { h.remove() }
+        await fillWave6Providers(h, repositories: 200)
         #if DEBUG
         let runs = 60, limit = 50_000.0
         #else

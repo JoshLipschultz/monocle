@@ -106,6 +106,10 @@ final class LearnedRanker: Ranker {
     /// Every item the store knows, by the item's id. Only these are handed to the kit.
     private var known: [ItemRef: String] = [:]
     private var itemIDs: [String: ItemID] = [:]
+    /// The used items, most recent first (`recentItemIDs`), sorted once per change of the store
+    /// (`resync`) rather than per ask: the launcher remakes the recent items on every index
+    /// change, which can land on a show.
+    private var recentOrder: [ItemID] = []
     /// The picks made under exactly one text: normalised text -> stored id. A mirror of the store,
     /// rebuilt after every change (never on a keystroke). Used where memory from neighbouring
     /// texts must not apply, and to answer "is anything learned at all" without asking the kit.
@@ -157,12 +161,19 @@ final class LearnedRanker: Ranker {
         exact.removeAll(keepingCapacity: true)
         known.removeAll(keepingCapacity: true)
         itemIDs.removeAll(keepingCapacity: true)
+        recentOrder.removeAll(keepingCapacity: true)
         guard let store else { return }
-        for u in store.usage() {
+        let usage = store.usage()
+        for u in usage {
             guard let id = StoredID.decode(u.itemID) else { continue }
             known[ItemRef(id)] = u.itemID
             itemIDs[u.itemID] = id
         }
+        // Usage forgotten (`forgetUse`) while a pick keeps the item: not used, not recent.
+        recentOrder = usage.filter { $0.score > 0 }.sorted {
+            if $0.lastUsed != $1.lastUsed { return $0.lastUsed > $1.lastUsed }
+            return $0.itemID < $1.itemID
+        }.compactMap { itemIDs[$0.itemID] }
         for p in store.learnedPicks() {
             exact[p.query, default: [:]][p.itemID] = ExactPick(count: Int32(clamping: p.count), isOverride: p.isOverride)
         }
@@ -192,6 +203,22 @@ final class LearnedRanker: Ranker {
     }
 
     private func storedID(_ id: ItemID) -> String? { storedID(provider: id.provider.rawValue, key: id.key) }
+
+    /// Every stored id that lists `id` among the recent items: its own, and for a project row
+    /// also its folder row's, which the recent items show as the project (FilesProvider's
+    /// `recentItem(for:)`). "Remove from Recents" forgets the use of each.
+    private func usageIDs(_ id: ItemID) -> [String] {
+        var out: [String] = []
+        if let own = known[ItemRef(provider: id.provider.rawValue, key: id.key)] { out.append(own) }
+        if id.provider.rawValue == LearnedRanker.projectsProvider,
+           let folder = known[ItemRef(provider: LearnedRanker.filesProvider, key: id.key)] { out.append(folder) }
+        return out
+    }
+
+    /// The folder row an id's project row stands for in the recent items, if `id` is a project's.
+    private static func folderID(of id: ItemID) -> ItemID? {
+        id.provider.rawValue == projectsProvider ? ItemID(provider: ProviderID(filesProvider), key: id.key) : nil
+    }
 
     // MARK: Keywords
 
@@ -355,9 +382,20 @@ final class LearnedRanker: Ranker {
     /// Forgets only that `itemID` was used ("Remove from Recents"): it leaves the recent items,
     /// and the picks made for what was typed stay, so "saf" still finds Safari.
     func forgetUse(of itemID: ItemID) {
-        guard let store, let stored = storedID(itemID) else { return }
-        store.forgetUsage(itemID: stored)
+        guard let store else { return }
+        let stored = usageIDs(itemID)
+        guard !stored.isEmpty else { return }
+        for id in stored { store.forgetUsage(itemID: id) }
         changed()
+    }
+
+    /// Whether `itemID` is among the `limit` most recently used: itself, or for a project row
+    /// the folder row the recent items show as it. For "Remove from Recents" in the Tab list.
+    func isRecent(_ itemID: ItemID, limit: Int = LearnedRanker.recentIDsChecked) -> Bool {
+        let ids = recentItemIDs(limit: limit)
+        if ids.contains(itemID) { return true }
+        guard let folder = LearnedRanker.folderID(of: itemID) else { return false }
+        return ids.contains(folder)
     }
 
     /// `hasMemory` for a row whose kind is known: a kind that takes no boost from neighbouring
@@ -388,26 +426,15 @@ final class LearnedRanker: Ranker {
 
     /// The items used most recently, newest first (the recent items on the empty field, SPEC
     /// 24), from the use the store already keeps. Nothing while learning is switched off: what
-    /// was learned is then not applied anywhere. At hide time only.
+    /// was learned is then not applied anywhere. From the order kept since the store last
+    /// changed: no sort on the ask.
     /// How many recent ids "Remove from Recents" looks through: more than the panel lists, as
     /// some are skipped there (gone, or the same engine twice).
     static let recentIDsChecked = 24
 
     func recentItemIDs(limit: Int) -> [ItemID] {
-        guard isEnabled, let store, limit > 0 else { return [] }
-        let used = store.usage().sorted {
-            if $0.lastUsed != $1.lastUsed { return $0.lastUsed > $1.lastUsed }
-            return $0.itemID < $1.itemID
-        }
-        var out: [ItemID] = []
-        out.reserveCapacity(min(limit, used.count))
-        for u in used {
-            // Usage forgotten (`forgetUse`) while a pick keeps the item: not used, not recent.
-            guard u.score > 0, let id = itemIDs[u.itemID] else { continue }
-            out.append(id)
-            if out.count == limit { break }
-        }
-        return out
+        guard isEnabled, store != nil, limit > 0 else { return [] }
+        return Array(recentOrder.prefix(limit))
     }
 
     // MARK: For the settings page

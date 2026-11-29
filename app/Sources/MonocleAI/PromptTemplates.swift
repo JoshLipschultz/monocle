@@ -162,7 +162,7 @@ final class PromptTemplateRows: SubjectTargetProvider, PromptTemplateSource {
             return .failure(SwitchRefusal(message: "Only Claude takes files"))
         }
         guard environment.availability.isAvailable(other) else {
-            return .failure(SwitchRefusal(message: "\(other.displayName) isn\u{2019}t installed"))
+            return .failure(SwitchRefusal(message: "\(other.displayName) is not installed"))
         }
         return .success(other)
     }

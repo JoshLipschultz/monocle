@@ -65,6 +65,47 @@ final class Wave6MergeIntegrationTests: XCTestCase {
                        "one Claude Code row: \(projectList.map(\.title))")
         XCTAssertEqual(projectList.filter { $0.title.hasPrefix("Quick Look") }.count, 1)
         XCTAssertLessThanOrEqual(projectList.filter { $0.title.hasPrefix("Open With") }.count, 1)
+        // A's filing rows on a project too (a repository is a folder), together and in A's order.
+        let titles = projectList.map(\.title)
+        let move = try XCTUnwrap(titles.firstIndex(of: "Move to\u{2026}"), "\(titles)")
+        XCTAssertEqual(Array(titles[move...].prefix(3)), ["Move to\u{2026}", "Copy to\u{2026}", "Make Alias in\u{2026}"],
+                       "\(titles)")
+        XCTAssertEqual(projectList.first { $0.title == "Show in Finder" }?.icon, .symbol("folder"),
+                       "the same icon as on a folder row")
+    }
+
+    func testMoveToOnAProjectFilesItsFolderNeverIntoItself() throws {
+        let project = try XCTUnwrap(h.rows("api").first { $0.item.kind == .project }?.item)
+        let source = try XCTUnwrap(project.payload.fileURL)
+        let move = try XCTUnwrap(list(for: project, query: "api").first { $0.title == "Move to\u{2026}" })
+        guard case .showActions(_, let destinations) = move.perform(ActionContext(item: project, query: "api", host: h.actionHost)) else {
+            return XCTFail("Move to… opens the destination list")
+        }
+        let titles = destinations.map(\.title)
+        XCTAssertTrue(titles.contains("Invoices"), "\(titles)")
+        XCTAssertFalse(titles.contains("api") || titles.contains(".git"), "never the project or a folder inside it: \(titles)")
+        let invoices = try XCTUnwrap(destinations.first { $0.title == "Invoices" })
+        h.actionHost.effects.removeAll()
+        _ = invoices.perform(ActionContext(item: project, query: "api", host: h.actionHost))
+        guard case .file(let operation, let items, let folder)? = h.actionHost.effects.first else {
+            return XCTFail("a filing: \(h.actionHost.effects)")
+        }
+        XCTAssertEqual(operation, .move)
+        XCTAssertEqual(items.map(\.source.path), [source.path])
+        XCTAssertEqual(folder.lastPathComponent, "Invoices")
+    }
+
+    func testMovingTheProjectWithinMonocleMovesItsRowAtOnce() async throws {
+        let files = try XCTUnwrap(h.files)
+        let project = try XCTUnwrap(h.rows("api").first { $0.item.kind == .project }?.item)
+        let source = try XCTUnwrap(project.payload.fileURL)
+        let destination = source.deletingLastPathComponent().appendingPathComponent("Invoices/api", isDirectory: true)
+        // The catalogue only (as Move to… does it, before the file-system report arrives).
+        files.applyMove(from: source, to: destination)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        let moved = h.rows("api").filter { $0.item.kind == .project }.map(\.item.id.key)
+        XCTAssertEqual(moved, [destination.path], "the project row is at its new place, not the old")
+        XCTAssertFalse(h.rows("api").contains { $0.item.kind == .folder }, "and its folder row stays hidden")
     }
 
     private func launcher() -> LauncherController {
@@ -148,5 +189,102 @@ final class Wave6MergeIntegrationTests: XCTestCase {
         c.indexChanged(ShortcutsProvider.providerID)
         XCTAssertFalse(c.showsRecents)
         XCTAssertEqual(c.results.first?.item.kind, .shortcutResult, "\(c.results.map(\.item.title))")
+    }
+
+    // MARK: A repository in the recent items (C x D)
+
+    private func apiRows() throws -> (project: Item, folderID: ItemID) {
+        let project = try XCTUnwrap(h.rows("api").first { $0.item.kind == .project }?.item)
+        XCTAssertFalse(h.rows("api").contains { $0.item.kind == .folder }, "search lists the repository as a project only")
+        return (project, ItemID(provider: "files", key: project.id.key))
+    }
+
+    private func recentTitles(_ ranker: LastUsedRanker) -> [String] {
+        let pipeline = QueryPipeline(providers: h.registrar.providers, ranker: ranker)
+        return pipeline.recentItems(limit: 8).map { "\($0.id.provider.rawValue) \($0.kind.rawValue) \($0.title)" }
+    }
+
+    func testARepositoryUsedAsAFolderIsItsProjectRowInTheRecentItems() throws {
+        let (_, folderID) = try apiRows()
+        let ranker = LastUsedRanker()
+        ranker.recent = [folderID]
+        XCTAssertEqual(recentTitles(ranker), ["projects project api"], "not the folder row search hides, and not dropped")
+    }
+
+    func testARepositoryUsedAsBothRowsIsListedOnceWhereItsNewerUseIs() throws {
+        let (project, folderID) = try apiRows()
+        let safari = try XCTUnwrap(h.rows("safari").first?.item)
+        let ranker = LastUsedRanker()
+        ranker.recent = [folderID, safari.id, project.id]
+        XCTAssertEqual(recentTitles(ranker), ["projects project api", "apps app Safari"])
+        ranker.recent = [safari.id, project.id, folderID]
+        XCTAssertEqual(recentTitles(ranker), ["apps app Safari", "projects project api"])
+    }
+
+    func testWithProjectsOffTheRepositoryIsAFolderInTheRecentItemsAgain() throws {
+        let (_, folderID) = try apiRows()
+        let files = try XCTUnwrap(h.files)
+        files.hidesRepositoryFolderRows = false
+        let ranker = LastUsedRanker()
+        ranker.recent = [folderID]
+        XCTAssertEqual(recentTitles(ranker), ["files folder api"])
+    }
+
+    func testRemoveFromRecentsOnTheProjectForgetsTheFoldersUseToo() throws {
+        let (project, folderID) = try apiRows()
+        let learning = try XCTUnwrap(h.learning)
+        let folder = Item(id: folderID, kind: .folder, title: "api")
+        // Filed into as a folder ('monocle.dest'), then picked as the project.
+        learning.recordPick(PickEvent(query: "api", item: folder, position: 0, topItemID: nil, actionID: .open, date: h.clock.now()))
+        h.clock.advance(by: 5)
+        XCTAssertEqual(h.pipeline.recentItems(limit: 8).map(\.id), [project.id], "only the folder's use: shown as the project")
+        XCTAssertTrue(list(for: project, query: "").contains { $0.title == "Remove from Recents" },
+                      "offered on the project row the folder's use lists")
+        learning.recordPick(PickEvent(query: "api", item: project, position: 0, topItemID: nil, actionID: .open, date: h.clock.now()))
+        XCTAssertEqual(h.pipeline.recentItems(limit: 8).map(\.id), [project.id], "both uses: one row")
+        let remove = try XCTUnwrap(list(for: project, query: "").first { $0.title == "Remove from Recents" })
+        _ = remove.perform(ActionContext(item: project, query: "", host: h.actionHost, listing: true))
+        XCTAssertEqual(h.pipeline.recentItems(limit: 8).map(\.id), [], "neither use is left to list it")
+    }
+
+    // MARK: A shortcut's background failure over kept input (C x D)
+
+    func testAShortcutThatFailsAfterThePanelHidWithKeptInputShowsOnTheNextShowOverIt() async throws {
+        let (c, shortcuts) = try recentsLauncher()
+        let send = try XCTUnwrap(h.registrar.service(SubjectInputTarget.self) as? ShortcutsSendTarget)
+        c.keepInput = .standard
+        shortcuts.install([resize])
+        h.shortcutsRunner.result = .failure("Timed out after 60 seconds")
+        c.type("resize")
+        XCTAssertEqual(c.selectedItem?.kind, .shortcut, "\(c.results.map(\.item.title))")
+        c.handle(.returnKey)                        // runs it; the panel hides, the input is kept
+        await send.runs.lastRun?.value
+        XCTAssertTrue(shortcuts.notices.notices.isEmpty, "the failure went to the launcher, not to an empty-field row")
+        show(c)
+        XCTAssertEqual(c.notice?.message, "\u{201C}Resize Images\u{201D} failed: Timed out after 60 seconds",
+                       "the failure shows over the kept input")
+        XCTAssertEqual(c.shownActions.map(\.title), ["Open in Shortcuts"], "its fix is the one row")
+        c.handle(.escape)
+        XCTAssertEqual(c.mode, .results)
+        XCTAssertEqual(c.content.text, "resize", "Escape goes back to the kept input")
+        c.reset()
+        show(c)
+        XCTAssertNil(c.notice, "shown once")
+    }
+
+    func testAShortcutsFailureFixOpensItInShortcuts() async throws {
+        let (c, shortcuts) = try recentsLauncher()
+        let send = try XCTUnwrap(h.registrar.service(SubjectInputTarget.self) as? ShortcutsSendTarget)
+        shortcuts.install([resize])
+        h.shortcutsRunner.result = .failure("It ended with an error")
+        c.type("resize")
+        c.handle(.returnKey)
+        await send.runs.lastRun?.value
+        show(c)                                     // the empty field: over the recent items
+        XCTAssertEqual(c.notice?.message, "\u{201C}Resize Images\u{201D} failed: It ended with an error")
+        h.actionHost.effects.removeAll()
+        c.handle(.returnKey)
+        XCTAssertEqual(h.actionHost.effects.compactMap { if case .openURL(let u) = $0 { return u.scheme } else { return nil } },
+                       ["shortcuts"], "\(h.actionHost.effects)")
     }
 }

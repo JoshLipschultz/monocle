@@ -2170,7 +2170,10 @@ template rows, only once something is typed).
   check, the draw's rows are checked together on a utility task, and `indexDidChange("projects")`
   redraws when a branch changed, so no keystroke touches the disk. `nameSharedTitles` puts the
   folder before such a detail when two browsable rows share a name ("work · main"). The shortcut
-  failure row draws why it failed, the result row "Copy Result".
+  failure row draws why it failed, the result row "Copy Result". (Since the merge review a run
+  started from the launcher reports its failure through `updateNotice` instead, §20; the failure
+  row is left for a run with no launcher.) ProjectActions' priority puts its rows first, so on a
+  project A's filing rows come after Open rather than right after Show in Finder.
 - **A project is a folder too.** ProjectActions registers at priority 10 for `.project`;
   MonocleActions (`ContextualActions`, which maps `.project` to the kit's folder but never marks
   its Open default), MonocleAI (FileHandoffActions, AskAboutActions; `AskAttachment` takes a
@@ -2243,7 +2246,7 @@ Seams wired at the merge, each with a test:
   hook sends held files to a project as to a folder.
 - **Projects learn from their folder** (`LearnedRanker.storedID`, `ProjectLearningAliasTests`): a
   "projects:<path>" row with no memory of its own uses what was learned for "files:<path>" in
-  `rerank`, `hasMemory`, `forget` and `forgetUse`; the lookup runs only on a miss and compares
+  `rerank`, `hasMemory` and `forget` (with a query); the lookup runs only on a miss and compares
   one provider string. `.project` joins `neighbourBoostedKinds`. A project's own first pick is
   recorded under its own id (recent items then show the project), after which the folder's
   history no longer applies.
@@ -2256,8 +2259,34 @@ Seams wired at the merge, each with a test:
 - **A's late failure over C's empty field** (`Wave6MergeTests`): a failure that arrives while the
   panel is hidden (`missedFailure`) shows on the next show over the recent items or the kept
   input, and Escape goes back to them.
-- **Left as built:** Shortcuts' background failures and results stay rows on the empty field
-  (§18); they win over the recent items for their show and the recent items come back on the
-  next (`Wave6MergeIntegrationTests`). Moving them to notices needs a MonocleCore service (MonocleShortcuts does not link
-  MonocleUI) whose post waits for the next show when the panel is hidden (A's `missedFailure`)
-  and never empties typed text, a held subject or ask mode, as `present(notice:)` does.
+- **Shortcuts' failures as launcher notices** (review fix, `Wave6MergeIntegrationTests`): a run
+  started from the launcher is given the action's `ActionContext.updateNotice`, and a failure
+  goes there ('“Resize Images” failed: Timed out after 60 seconds', fix Open in Shortcuts). The
+  panel hid when Return started the run, so it is A's `missedFailure`: shown on the next show
+  over whatever that show opens on, kept input included, and Escape goes back to it. No new
+  service was needed: the action that starts the run already holds the launcher's report. A
+  failure that arrives while the panel is up waits for the next show, as A's do. Without a
+  launcher (`updateNotice` nil) and for text results, `ShortcutNotices` rows on the empty field
+  remain (§18).
+- **A repository in the recent items** (review fix): `FilesProvider.recentItem(for:)` answers a
+  folder that search hides as a repository with its project row (`RepositoryFolderSource.repositoryRow`,
+  set by MonocleProjects), so "files:<path>" and "projects:<path>" use list one row, at the newer
+  use (`QueryPipeline.recentItems` keeps the first of equal ids), and with projects off the folder
+  row again. `LearnedRanker.isRecent` and `forgetUse` (`usageIDs`) count the folder's use for the
+  project, so Remove from Recents is offered on it and forgets both uses; forgetting an item
+  everywhere (`forget(itemID:query: nil)`) still forgets the id it is given only. A `.project` row whose folder is gone is
+  left out like a folder.
+- **Filing on projects** (review fix): `ContextualActions` adds A's Move to…/Copy to…/Make Alias
+  in… to a project row (a repository folder), and `FileFiling.rowActions` takes `.project` as a
+  folder (it is never its own destination; `FileFiling.pathSpellings` now also matches the index's
+  "/private/var" spelling, which Foundation's `resolvingSymlinksInPath` drops, so under /private a
+  folder was offered itself, its parent and its contents). `FilesProvider.applyMove` fires
+  `onRepositoriesChange` when the move changed the repository flags, so a project moved by
+  Monocle is at its new path before the file-system report comes.
+- **Recent order cached** (review fix): `LearnedRanker` sorts the used items once per change of
+  the store (`resync`), so the recent items remade on an index change (which can land on a show:
+  Shortcuts' notices, project branches) pay no sort; at most about 24 lookups and a stat per
+  recent file or folder remain.
+- **Return with the hotkey's Option** (review fix, `FirstKeySafetyTests`): within E's window a
+  Return or Enter with the hotkey's Option still down loses the Option like a letter does, since
+  Option-Return now copies into a held folder or switches a template's assistant.

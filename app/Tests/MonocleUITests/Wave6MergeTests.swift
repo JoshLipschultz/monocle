@@ -216,4 +216,16 @@ final class Wave6MergeTests: XCTestCase {
         c.reset()
         XCTAssertEqual(shown.count, 1, "once")
     }
+
+    func testANoticeFromOutsideDoesNotCountTheAnnouncementAsSeen() {
+        let c = recentsController()
+        var shown: [String] = []
+        c.onAnnouncementShown = { shown.append($0) }
+        c.announce("New: Move to…")
+        XCTAssertEqual(headerLine(c), "New: Move to…", "drawn for a moment")
+        c.present(notice: .failure("Monocle can\u{2019}t read Finder\u{2019}s selection"))
+        XCTAssertTrue(shown.isEmpty, "the notice took over the show: What's New comes again next time")
+        c.reset()
+        XCTAssertTrue(shown.isEmpty)
+    }
 }

@@ -427,3 +427,12 @@ Besides choosing which folders are indexed, you can **exclude specific folders i
 - **Quick Look keeps the launcher open** (owner): the preview floats beside it without taking the keyboard; the arrows move it to the next row (a row that is not a file closes it), Space or ⌘Y closes it, Escape closes it before hiding the launcher, and hiding the launcher closes it. The Tab list's Quick Look does the same.
 - **Hiding gives the keyboard back at once:** the panel orders out when the hide starts and its content fades in a window that cannot be key, so keys typed during the 0.12 s fade reach the app behind.
 - **Tab on a file: the actions, then the other apps that open it inline** ("Open with Pixelmator"), replacing the Open With… row (owner's choice). The default app is not repeated: Open is its row. Typing filters them like any action. The app lookup runs only when the list is shown, never for Return. Folders keep Open With….
+
+## 24. Wave 6: chosen by Monocle's own product pass (29 Nov)
+The owner asked for ideas without guiding each one. A research workflow surveyed LaunchBar, Alfred, Raycast, Spotlight, Quicksilver and Butler and audited Monocle's gaps (103 raw ideas → 49 merged), three judges scored them (daily value to the owner, risk in this codebase, coherence), and a product pass chose the wave. Full designs, acceptance criteria, what was deferred and what was skipped: design/WAVE6.md.
+- **A. Filing:** Move to… / Copy to… / Make Alias in… on file rows, learned destinations, clash handling, Undo (⌘Z).
+- **B. Held text:** Instant Calculate in the header, text transforms + Large Type, prompt templates for Claude/Gemini.
+- **C. Panel state:** notices (failure with a fix row, success with Undo), helpful No Results, recent items in the empty field, the last input kept for a while, hand-assigned abbreviations, Tab-toggle completeness.
+- **D. New sources:** developer projects (git repos → Claude Code / Xcode / editor), Shortcuts as items and send targets.
+- **E. Infrastructure:** a stable signing identity by default (grants survive rebuilds), "a newer build is in dist/ → Relaunch to Update" (the owner runs Monocle from dist/, so nothing is copied to /Applications), What's New line, first-keystroke safety (keys typed before the panel shows are kept; Option still held from ⌥Space does not turn "s" into "ß").
+- **Waiting for the owner:** Replace Selection (writing a result back into the app in front) is the auto-paste question of §13.

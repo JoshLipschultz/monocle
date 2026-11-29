@@ -314,8 +314,11 @@ A single-letter keyword only triggers with a space and at least one more charact
 - **Search Engines:** table of enabled, tile, name, keyword, URL template with `{searchTerms}`.
   - Add and Edit open a sheet that previews the URL for a sample query and validates it.
   - Restore Defaults, choice of fallback engine(s) (default Google), per-engine suggestions switch.
+  - Restore Defaults never leaves a shipped engine without a keyword: it gets its own if free, else keeps the one it had if still free, else the first free variant ("w2"); engines the user added and feature keywords keep theirs. One line under the table says what happened ("“w” is used by My Wiki, so Wikipedia keeps “wiki”.").
   - Clear Search History.
 - **Keywords:** every feature keyword in one table, editable: `:` emoji, `=` maths, `ask` / `claude` / `gemini`, `clip`, `running` / `quit` / `switch`, plus engine keywords. Clashes are shown inline and refused.
+  - Clashes are checked against keywords as they are now: a feature renamed or switched off frees its old word, so an engine can take "quit" once Quit is "close". A shipped feature word stays held while its module is not loaded.
+  - Restore Defaults on this table leaves a feature on its changed word when another now holds its default, and its row says by whom.
   - This needs one Core addition: user keyword overrides in Settings, applied when the router is rebuilt.
 
 ## 17. Roadmap to "feels like Apple made it" (28 Nov)

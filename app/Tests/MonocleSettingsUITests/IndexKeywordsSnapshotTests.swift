@@ -62,6 +62,10 @@ final class IndexKeywordsSnapshotTests: XCTestCase {
             let image = try renderPage(SearchEnginesPageView(model: model), size: CGSize(width: 680, height: 1060), dark: dark)
             try writeSnapshot(image, "index-search-engines-\(dark ? "dark" : "light").png")
         }
+        // A row in the middle selected: both its separators and their trailing ends show.
+        model.selection = "ebay"
+        try writeSnapshot(try renderPage(SearchEnginesPageView(model: model), size: CGSize(width: 680, height: 420), dark: false),
+                          "index-search-engines-middle-selected.png")
         let unavailable = searchEnginesModel(nil)
         try writeSnapshot(try renderPage(SearchEnginesPageView(model: unavailable), size: CGSize(width: 680, height: 200), dark: false),
                           "index-search-engines-unavailable.png")

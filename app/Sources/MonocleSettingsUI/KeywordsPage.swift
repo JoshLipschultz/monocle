@@ -157,11 +157,14 @@ final class KeywordsPageModel {
     func restoreAll() {
         services.confirmer.confirm(KeywordsPageModel.restoreAllQuestion, attachedTo: services.window()) { [weak self] yes in
             guard yes, let self else { return }
-            self.services.catalog.restoreAllDefaults()
+            let kept = self.services.catalog.restoreAllDefaults()
             self.drafts = [:]
             self.problems = [:]
             self.clashes = [:]
             self.refresh()
+            // A keyword whose default is taken keeps its change; its row says by whom, and the
+            // row holding the default is marked, as for a clash typed in.
+            for k in kept { self.refuse(k.entry.id, k.problem) }
         }
     }
 }

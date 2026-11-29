@@ -59,9 +59,12 @@ public enum WebSearchModule: MonocleModule {
             // Looked up when the table is loaded or edited and when a keyword is renamed, by which
             // time every module is registered. Each keyword as the user spells it now (the
             // Keywords table's renames applied, switched-off ones left out), so an engine can
-            // neither take a feature's new keyword nor be refused its old one.
+            // neither take a feature's new keyword nor be refused its old one: the word a
+            // feature was renamed from, or switched off under, is released.
             var claimed: [ReservedKeyword] = []
             let overrides = registrar?.settings.settings.keywordOverrides ?? []
+            // From the rows themselves, so a word stays free while its module is not loaded.
+            let released = Set(overrides.filter { $0.provider != WebSearchProvider.providerID }.map { $0.keyword.lowercased() })
             for provider in registrar?.providers ?? [] where provider.id != WebSearchProvider.providerID {
                 for keyword in provider.keywords where !keyword.prefix.isEmpty {
                     let prefix: String
@@ -76,7 +79,7 @@ public enum WebSearchModule: MonocleModule {
                                                    matchesAsPrefix: !keyword.requiresSpace))
                 }
             }
-            return claimed
+            return FeatureKeywords(claimed: claimed, released: released)
         }, now: { [weak registrar] in registrar?.clock.now() ?? Date() },
         readDisabled: { [weak registrar] in WebSearchModule.disabledEngines(in: registrar?.settings.settings) },
         writeDisabled: { [weak registrar] ids in

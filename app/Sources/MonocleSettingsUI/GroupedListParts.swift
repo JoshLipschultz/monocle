@@ -66,10 +66,46 @@ struct ColumnTitles<Content: View>: View {
     }
 }
 
+/// How far a row's selection reaches past its content. A row of a form section has the form's
+/// own row padding round it, which the selection fills, as System Settings draws it.
+enum SelectionOutset {
+    static let formRow = EdgeInsets(top: 5, leading: 6, bottom: 5, trailing: 6)
+}
+
+/// The geometry of a list whose rows are packed one under the other with a separator between
+/// them, inside a section (the Search Engines table), so the highlight and the separators agree
+/// as in NSTableView's inset style: the highlight fills its row between the two separators and
+/// never covers one; the two touching it are hidden (`showsSeparator`).
+enum PackedListMetrics {
+    /// How far the highlight reaches past the rows' content on each side: the room the list's
+    /// scroll view adds round the rows. The separators stay within the content, so they end
+    /// where the section's own separators do.
+    static let sideOutset: CGFloat = 6
+    /// A separator's thickness, between two rows.
+    static let separatorHeight: CGFloat = 1
+    /// Nothing above or below: a row's height is exactly what lies between its separators.
+    static let selectionOutset = EdgeInsets(top: 0, leading: sideOutset, bottom: 0, trailing: sideOutset)
+
+    /// The height of `count` rows of `rowHeight` with their separators.
+    static func height(rows count: Int, rowHeight: CGFloat) -> CGFloat {
+        CGFloat(count) * rowHeight + CGFloat(max(0, count - 1)) * separatorHeight
+    }
+
+    /// Whether the separator above row `index` is drawn while row `selected` is selected. As
+    /// NSTableRowView does, the two that touch the highlight are not: a line ending against the
+    /// rounded selection would cut into its corners.
+    static func showsSeparator(before index: Int, selected: Int?) -> Bool {
+        guard let selected else { return true }
+        return index != selected && index != selected + 1
+    }
+}
+
 /// A list row that can be selected by a click (and opened by a double click). The selection
 /// is the system's: the accent colour, white text, while the window is key.
 struct SelectableRow<Content: View>: View {
     var isSelected: Bool
+    /// How far the selection reaches past the content (`SelectionOutset`, `PackedListMetrics`).
+    var outset: EdgeInsets = SelectionOutset.formRow
     var select: () -> Void
     var open: (() -> Void)?
     @ViewBuilder var content: Content
@@ -84,8 +120,8 @@ struct SelectableRow<Content: View>: View {
                     // The system's selection, inset within the section's box as System Settings draws it.
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(Color(nsColor: .selectedContentBackgroundColor))
-                        .padding(.horizontal, -6)
-                        .padding(.vertical, -5)
+                        .padding(EdgeInsets(top: -outset.top, leading: -outset.leading,
+                                            bottom: -outset.bottom, trailing: -outset.trailing))
                 }
             }
             // The single click selects at once (not after the double-click interval).

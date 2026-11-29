@@ -123,7 +123,14 @@ final class FakeEngines: SearchEngineSettingsSource {
         change("suggest \(id) \(on)") { if let i = engines.firstIndex(where: { $0.id == id }) { engines[i].showsSuggestions = on } }
     }
     func setFallbackEngine(_ id: String?) -> String? { change("fallback \(id ?? "none")") { fallbackEngineID = id } }
-    func restoreDefaults() -> String? { change("restore") { engines = FakeEngines.shipped + engines.filter { !$0.isBuiltIn } } }
+    /// What the next Restore Defaults says about keywords that were taken.
+    var restoreNote: String?
+    func restoreDefaults() -> SearchEngineRestoreResult {
+        if let problem = change("restore", { engines = FakeEngines.shipped + engines.filter { !$0.isBuiltIn } }) {
+            return SearchEngineRestoreResult(problem: problem)
+        }
+        return SearchEngineRestoreResult(note: restoreNote)
+    }
     func clearSearchHistory() -> String? { change("clear") { rememberedSearchCount = 0 } }
 }
 

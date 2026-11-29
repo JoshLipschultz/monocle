@@ -228,14 +228,15 @@ final class WebSearchEngineSource: SearchEngineSettingsSource {
         return nil
     }
 
-    func restoreDefaults() -> String? {
-        let store = model.load()
-        do { try store.restoreDefaults() } catch {
-            return WebSearchSettings.message(for: error, name: nil) + "."
+    func restoreDefaults() -> SearchEngineRestoreResult {
+        let restored: [RestoredKeyword]
+        do { restored = try model.restoreDefaults() } catch {
+            // The store may have restored before a later rename failed: show what is there now.
+            changed()
+            return SearchEngineRestoreResult(problem: WebSearchSettings.message(for: error, name: nil) + ".")
         }
-        model.clearDisabled(Set(DefaultEngines.all.map(\.id)))
         changed()
-        return nil
+        return SearchEngineRestoreResult(note: RestoredKeyword.summary(restored))
     }
 
     func clearSearchHistory() -> String? {

@@ -55,6 +55,9 @@ final class SearchEnginesPageModel {
     var selection: String?
     /// The last change that was refused, in a sentence; cleared by the next change.
     private(set) var notice: String?
+    /// What the last Restore Defaults did to engines whose keyword was taken, in one sentence;
+    /// cleared by the next change. Said in the footer's own grey: nothing was refused.
+    private(set) var note: String?
     /// The open Edit sheet, if any.
     var editor: EngineEditorModel?
 
@@ -95,6 +98,7 @@ final class SearchEnginesPageModel {
 
     private func run(_ change: (any SearchEngineSettingsSource) -> String?) {
         guard let source else { return }
+        note = nil
         notice = change(source)
         refresh()
     }
@@ -119,8 +123,11 @@ final class SearchEnginesPageModel {
 
     func restoreDefaults() {
         services.confirmer.confirm(SearchEnginesPageModel.restoreQuestion, attachedTo: services.window()) { [weak self] yes in
-            guard yes else { return }
-            self?.run { $0.restoreDefaults() }
+            guard yes, let self, let source = self.source else { return }
+            let result = source.restoreDefaults()
+            self.notice = result.problem
+            self.note = result.note
+            self.refresh()
         }
     }
 
@@ -147,6 +154,7 @@ final class SearchEnginesPageModel {
     func commitEditor() {
         guard let editor else { return }
         if editor.save() {
+            note = nil
             refresh()
             if editor.editingID == nil {
                 // The new engine is the one that was not there before.
@@ -300,22 +308,32 @@ struct SearchEnginesPageView: View {
                 Spacer()
                 Text("Keyword").frame(width: ListColumns.keyword, alignment: .leading)
             }
+            // Rows packed with a separator between them: the highlight fills a row between its
+            // separators, never over one (`PackedListMetrics`), as a native table's does. The
+            // separators end where the section's own do.
             ScrollView(.vertical) {
+                let selectedIndex = model.engines.firstIndex { $0.id == model.selection }
                 VStack(spacing: 0) {
                     ForEach(Array(model.engines.enumerated()), id: \.element.id) { index, engine in
-                        if index > 0 { Divider().padding(.leading, ListColumns.check + 8) }
-                        SelectableRow(isSelected: model.selection == engine.id, select: { model.selection = engine.id },
-                                      open: { model.editSelected() }) {
+                        if index > 0 {
+                            Divider()
+                                .frame(height: PackedListMetrics.separatorHeight)
+                                .padding(.leading, EngineRowView.separatorInset)
+                                // Hidden, not removed, so the rows do not move when the selection does.
+                                .opacity(PackedListMetrics.showsSeparator(before: index, selected: selectedIndex) ? 1 : 0)
+                        }
+                        SelectableRow(isSelected: model.selection == engine.id, outset: PackedListMetrics.selectionOutset,
+                                      select: { model.selection = engine.id }, open: { model.editSelected() }) {
                             EngineRowView(engine: engine, isSelected: model.selection == engine.id,
                                           setEnabled: { model.setEnabled($0, for: engine.id) })
                         }
                     }
                 }
-                .padding(.horizontal, 6)
+                .padding(.horizontal, PackedListMetrics.sideOutset)
             }
-            .padding(.horizontal, -6)
-            .frame(height: CGFloat(min(model.engines.count, SearchEnginesPageView.visibleEngineRows)) * EngineRowView.height
-                       + CGFloat(max(0, min(model.engines.count, SearchEnginesPageView.visibleEngineRows) - 1)))
+            .padding(.horizontal, -PackedListMetrics.sideOutset)
+            .frame(height: PackedListMetrics.height(rows: min(model.engines.count, SearchEnginesPageView.visibleEngineRows),
+                                                    rowHeight: EngineRowView.height))
             PlusMinusBar(addHelp: "Add Search Engine…", removeHelp: "Remove Search Engine",
                          canRemove: model.selected != nil, add: { model.addEngine() }, remove: { model.removeSelected() }) {
                 Button("Edit…") { model.editSelected() }
@@ -325,7 +343,11 @@ struct SearchEnginesPageView: View {
         } header: {
             Text("Search engines")
         } footer: {
-            if let notice = model.notice { ProblemText(message: notice) } else { FooterText(SearchEnginesPageModel.tableFooter) }
+            if let notice = model.notice {
+                ProblemText(message: notice)
+            } else {
+                FooterText(model.note ?? SearchEnginesPageModel.tableFooter)
+            }
         }
     }
 
@@ -352,6 +374,9 @@ struct EngineRowView: View {
     static let height: CGFloat = 24
     static let tileSide: CGFloat = 16
     static let tileRadius: CGFloat = 4
+    /// Where the separator between two rows starts: after the switch, under the tile, as a native
+    /// list starts it after the icon.
+    static let separatorInset: CGFloat = ListColumns.check + 8
 
     var engine: SearchEngineRow
     var isSelected: Bool

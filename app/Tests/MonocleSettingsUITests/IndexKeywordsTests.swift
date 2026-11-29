@@ -211,6 +211,57 @@ final class SearchEnginesPageTests: XCTestCase {
         XCTAssertEqual(SearchEnginesPageModel.historySummary(1200), "1,200 searches")
     }
 
+    /// What Restore Defaults did to a taken keyword is said in one line, in the footer's grey (it
+    /// is no refusal), until the next change.
+    func testRestoreSaysWhatHappenedToATakenKeyword() {
+        let source = FakeEngines()
+        source.restoreNote = "“w” is used by My Wiki, so Wikipedia keeps “wiki”."
+        let confirmer = FakeConfirmer()
+        confirmer.answer = true
+        let page = model(source, confirmer: confirmer)
+        page.restoreDefaults()
+        XCTAssertEqual(page.note, "“w” is used by My Wiki, so Wikipedia keeps “wiki”.")
+        XCTAssertNil(page.notice)
+        page.setEnabled(false, for: "ebay")
+        XCTAssertNil(page.note, "cleared by the next change")
+        page.restoreDefaults()
+        page.selection = "wikipedia"
+        page.editSelected()
+        page.editor?.draft.keyword = "wp"
+        page.commitEditor()
+        XCTAssertNil(page.editor)
+        XCTAssertNil(page.note, "and by an edit in the sheet")
+
+        source.refusal = "The table could not be saved."
+        page.restoreDefaults()
+        XCTAssertEqual(page.notice, "The table could not be saved.")
+        XCTAssertNil(page.note)
+    }
+
+    /// The engine table's highlight fills its row between the separators, as NSTableView's inset
+    /// style does: it never draws over one. The numbers are the ones the view pads by.
+    func testTheEngineTableSelectionStaysBetweenItsSeparators() {
+        let o = PackedListMetrics.selectionOutset
+        XCTAssertEqual(o.top, 0, "nothing over the separator above")
+        XCTAssertEqual(o.bottom, 0, "nor over the one below")
+        XCTAssertEqual(o.leading, PackedListMetrics.sideOutset)
+        XCTAssertEqual(o.trailing, PackedListMetrics.sideOutset)
+        XCTAssertNotEqual(o, SelectionOutset.formRow, "the form rows' outset is for rows with the form's padding round them")
+        let h = EngineRowView.height
+        XCTAssertEqual(PackedListMetrics.height(rows: 8, rowHeight: h), 8 * h + 7 * PackedListMetrics.separatorHeight)
+        XCTAssertEqual(PackedListMetrics.height(rows: 0, rowHeight: h), 0)
+    }
+
+    /// The two separators touching the selected row are hidden, as NSTableRowView hides them;
+    /// every other one is drawn.
+    func testTheSeparatorsTouchingTheSelectionAreHidden() {
+        let shown = (1..<5).filter { PackedListMetrics.showsSeparator(before: $0, selected: 2) }
+        XCTAssertEqual(shown, [1, 4], "the ones above and below row 2 are hidden")
+        XCTAssertEqual((1..<5).filter { PackedListMetrics.showsSeparator(before: $0, selected: nil) }, [1, 2, 3, 4])
+        XCTAssertEqual((1..<5).filter { PackedListMetrics.showsSeparator(before: $0, selected: 0) }, [2, 3, 4],
+                       "the first row has none above it")
+    }
+
     func testTheSheetValidatesAsYouTypeAndSaves() {
         let source = FakeEngines()
         let page = model(source)
@@ -365,5 +416,30 @@ final class KeywordsPageTests: XCTestCase {
         XCTAssertEqual(store.settings.keywordOverrides, [KeywordOverride(provider: "runningApps", keyword: "quit", change: .rename("q"))])
         store.update { $0.keywordOverrides = [KeywordOverride(provider: "calc", keyword: "=", change: .disable)] }
         XCTAssertTrue(model.entry(id(model, "="))!.isEnabled, "a closed page no longer follows the store")
+    }
+
+    /// Restore All leaves a keyword on its change when its default is held by one that stays (an
+    /// engine given the freed word): its row says by whom and the holder's row is marked.
+    func testRestoreAllSaysWhoHoldsADefaultItCouldNotRestore() throws {
+        let (storage, store) = makeStore()
+        defer { TemporaryStorage.remove(storage) }
+        let providers = keywordProviders()
+        let confirmer = FakeConfirmer()
+        confirmer.answer = true
+        let model = KeywordsPageModel(services: KeywordsPageServices(
+            catalog: KeywordCatalog(providers: { providers }, settings: store), confirmer: confirmer))
+        model.activate()
+        let quit = id(model, "quit")
+        model.edit(quit, "close")
+        model.commit(quit)
+        let web = try XCTUnwrap(providers.last as? FixtureProvider)
+        web.keywords.append(ProviderKeyword(prefix: "quit", requiresSpace: true, exclusive: false, title: "Search Quitter"))
+        model.refresh()
+
+        model.restoreAll()
+        XCTAssertEqual(model.entry(quit)?.currentPrefix, "close")
+        XCTAssertEqual(model.problems[quit], "“quit” is already used by Search Quitter.")
+        let holder = try XCTUnwrap(model.entries.first { $0.title == "Search Quitter" })
+        XCTAssertTrue(model.isMarked(holder.id), "the row holding the default is marked")
     }
 }

@@ -1844,7 +1844,9 @@ final class EnginesProvider: Provider {
   are on count.
 - `setPrefix(_:for:)`, `setEnabled(_:for:)`, `restoreDefault(for:)` and
   `restoreAllDefaults()` validate and then write `Settings.keywordOverrides`
-  (the default prefix, in any case, removes the override). The pipeline from
+  (the default prefix, in any case, removes the override). `restoreAllDefaults()`
+  leaves a keyword on its change when something that stays as it is holds its
+  default now, and returns those with the clash, for the row to say. The pipeline from
   `makePipeline` follows the settings, so the next keystroke routes by the new
   keyword and no relaunch or `keywordsDidChange` is needed.
 - A keyword its provider stores itself (an engine's, in SearchKit's table)
@@ -1855,7 +1857,10 @@ final class EnginesProvider: Provider {
   validates first and writes nothing to settings for such a keyword.
   MonocleWebSearch adopts it: an engine keyword renamed on the Keywords page
   is written into SearchKit's table, so the Search Engines page shows the same
-  keyword. Its on/off box on the Keywords page is dimmed (an engine is
+  keyword. Engines are checked against the features' keywords as they are
+  now: a feature word the user renamed or switched off is free for an engine
+  (`WebSearchModel.reserved`), and Restore Defaults on the Search Engines page
+  gives a shipped engine whose keyword is taken another (`RestoredKeyword`). Its on/off box on the Keywords page is dimmed (an engine is
   switched on and off with the engine, on the Search Engines page), and
   `setEnabled` through the catalog is refused with a sentence that says so. An override of an
   engine keyword left in settings by an earlier build is still honoured by the

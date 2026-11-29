@@ -6,6 +6,8 @@ final class LauncherPanel: NSPanel {
     /// The panel's chords (`PanelChord`). Asked first from `sendEvent` for every key-down with
     /// Command, and again from `performKeyEquivalent` if that pass is reached; true: handled.
     var keyEquivalentHandler: ((NSEvent) -> Bool)?
+    /// A bare Space key-down, asked before the field sees it; true: handled (Quick Look).
+    var spaceHandler: (() -> Bool)?
     /// Called just before and just after a key-down is dispatched into the panel,
     /// so the keystroke interval starts at the event instead of the text change.
     var keyDownWillDispatch: ((NSEvent) -> Void)?
@@ -22,6 +24,9 @@ final class LauncherPanel: NSPanel {
         // event handled here goes no further; one that is not goes on as before, and
         // `performKeyEquivalent` remains the fallback.
         if PanelChord.mayBeChord(event.modifierFlags), keyEquivalentHandler?(event) == true { return }
+        // A bare Space after arrowing to a file previews it (Quick Look) instead of typing.
+        if event.keyCode == 49, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+           !event.isARepeat, spaceHandler?() == true { return }
         super.sendEvent(event)
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -72,6 +77,7 @@ public final class PanelController: NSObject, NSWindowDelegate {
         panel.worksWhenModal = true
         panel.delegate = self
         panel.keyEquivalentHandler = { [weak self] e in self?.handleKeyEquivalent(e) ?? false }
+        panel.spaceHandler = { [weak self] in self?.launcher.spacePressed() ?? false }
         panel.keyDownWillDispatch = { [weak self] e in
             let now = CACurrentMediaTime()
             // NSEvent.timestamp is seconds since start-up, the clock CACurrentMediaTime reads.
@@ -229,6 +235,9 @@ public final class PanelController: NSObject, NSWindowDelegate {
             // to the field as Return.
             if event.isARepeat { return true }
             return launcher.ask.commandReturn()
+        case .quickLook:
+            if event.isARepeat { return true }
+            launcher.quickLookSelection()
         case .characterPalette:
             // The Edit menu's Emoji & Symbols; what is picked goes into the search field.
             NSApp.orderFrontCharacterPalette(nil)

@@ -383,13 +383,17 @@ public final class AskPanelView: NSView {
                         placeholder: AskSession.isBlank(textView.string) && textView.string.isEmpty ? session.placeholder : nil,
                         chips: session.attachments, chipY: 0, hint: session.hint, hintY: 0)
 
-        // Field: glow outside the box, the theme's field fill, the accent border inside.
-        chrome.field.frame = chrome.bounds
+        // Field: glow outside the box, the theme's field fill, the accent border inside. The layer
+        // is the box plus the glow's margin, placed like the other layers, and draws the box centred
+        // in itself: what it draws does not depend on whether the context it is handed is flipped
+        // (on screen it was, and a full-panel drawing put the box 28 pt low, over the hint).
+        let glowMargin = AskMetrics.glowBlur * 2
+        chrome.field.frame = up(box.insetBy(dx: -glowMargin, dy: -glowMargin))
         if keys.field != drawn?.field || keys.height != drawn?.height || keys.accent != drawn?.accent {
             let fill = style.searchBackground
             let radius = CGFloat(t.search.cornerRadius)
             chrome.field.drawer = { ctx, b in
-                let boxUp = CGRect(x: box.minX, y: b.height - box.maxY, width: box.width, height: box.height)
+                let boxUp = b.insetBy(dx: glowMargin, dy: glowMargin)
                 let path = continuousRoundedPath(boxUp, radius: radius)
                 ctx.saveGState()
                 ctx.addRect(b.insetBy(dx: -40, dy: -40))

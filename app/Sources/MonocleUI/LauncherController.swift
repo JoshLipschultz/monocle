@@ -220,6 +220,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// `mayEnterScope: false` when the text is what is left after leaving a scope: a query
     /// that starts with another engine's keyword ("yt cats" typed inside eBay) stays text.
     private func textChanged(_ typed: String, timed: Bool = true, mayEnterScope: Bool = true) {
+        selectionMovedByKey = false
         if ask.interceptText(typed, mayEnter: mayEnterScope) { return }  // ASK HOOK: "claude " enters ask mode
         let t0 = CACurrentMediaTime()
         textChangeCount += 1
@@ -766,7 +767,40 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         return digit
     }
 
+    /// The selection was last moved by an arrow (or page, home, end) key, and nothing was typed
+    /// since: Space then previews the row instead of typing a space (LaunchBar's behaviour).
+    /// Typing clears it, so "annual report" still types its space.
+    public private(set) var selectionMovedByKey = false
+
+    /// The file of the selected result row, when it is a file or folder on disk.
+    public var selectedFileURL: URL? {
+        guard state.mode == .results, !ask.isActive, results.indices.contains(state.results.selected),
+              let url = results[state.results.selected].item.payload.fileURL, url.isFileURL else { return nil }
+        return url
+    }
+
+    /// Quick Look on the selected row (Command-Y always; Space after arrowing to it), as the Tab
+    /// list's Quick Look does: the preview takes the keyboard and the launcher hides. Returns false,
+    /// doing nothing, when the selection is not a file, so the key goes on to the field.
+    @discardableResult
+    public func quickLookSelection() -> Bool {
+        guard let url = selectedFileURL else { return false }
+        actionHost.quickLook(url)
+        requestHide()
+        return true
+    }
+
+    /// Space from the panel: a preview when the selection was reached with the arrow keys.
+    public func spacePressed() -> Bool {
+        guard selectionMovedByKey else { return false }
+        return quickLookSelection()
+    }
+
     public func handle(_ key: LauncherKey) {
+        switch key {
+        case .up, .down, .pageUp, .pageDown, .home, .end: selectionMovedByKey = state.mode == .results
+        default: selectionMovedByKey = false
+        }
         if ask.intercept(key) { return }  // ASK HOOK: keys in ask mode; Tab on an Ask row enters it
         // Instant Send (SPEC 20): Tab lists the subject's own actions at once, whatever row is
         // selected; Escape drops the subject (after leaving a scope) before it would hide the panel.
@@ -1021,6 +1055,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         heldRows = nil
         lastResultRows = []
         state.resetAll()
+        selectionMovedByKey = false
         subject = nil
         fieldText = nil
         content.list.forgetPointer()

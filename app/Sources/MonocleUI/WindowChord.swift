@@ -115,6 +115,8 @@ public enum PanelChord: Equatable {
     /// Command-Return (or Command-Enter): ask mode (SPEC 15) enters with the typed text, or hands
     /// the prompt over in it (`AskMode.commandReturn`).
     case commandReturn
+    /// Command-Y: Quick Look on the selected file, as in Finder.
+    case quickLook
 
     /// The chord a key-down means, or nil for anything else (which then goes on to the field).
     /// Only Command, Option, Control and Shift count, so Caps Lock and the keypad flag do not
@@ -126,6 +128,7 @@ public enum PanelChord: Equatable {
         if mods == [.command, .option], chars.lowercased() == "i" { return .indexAndKeywords }
         if mods == .command, chars.count == 1, let digit = Int(chars), (1...9).contains(digit) { return .commandDigit(digit) }
         if AskMode.isCommandReturn(modifiers: mods, characters: chars) { return .commandReturn }
+        if mods == .command, chars.lowercased() == "y" { return .quickLook }
         switch WindowChord.chord(modifiers: modifiers, characters: chars) {
         case .close?, .quit?: return .closePanel
         case .characterPalette?: return .characterPalette

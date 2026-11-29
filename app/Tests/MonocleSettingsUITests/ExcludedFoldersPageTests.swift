@@ -116,11 +116,54 @@ final class ExcludedFoldersPageTests: XCTestCase {
             $0.indexedFolders = ["~/Documents"]
             $0.exclusions.excludedFolders = ["~/Documents/Old"]
         }
-        XCTAssertEqual(model.excludedRows.first?.badge?.text, "Counting")
+        XCTAssertEqual(model.excludedRows.first?.badge?.text, "Counting…")
         source.excludedFolders = [ExcludedFolderStatus(path: "~/Documents/Old", hiddenCount: 12)]
         source.onChange?()
         XCTAssertEqual(model.excludedRows.first?.detail, "Hides 12 items")
         model.deactivate()
+    }
+
+    /// The counts follow the index while the page is open: a placeholder while one is made,
+    /// the number once the index announces it, a new number on the next change, and no row
+    /// once the folder is no longer excluded, whatever the index still says about it.
+    func testCountsFollowTheIndexWhileThePageIsOpen() {
+        let source = FakeIndex([IndexFolderStatus(path: "~/Documents", entryCount: 10)])
+        let (model, store, _) = rig(source: source) { $0.indexedFolders = ["~/Documents"] }
+        XCTAssertTrue(model.excludedRows.isEmpty)
+
+        model.exclude(paths: ["/Users/fixture/Documents/Old"])
+        XCTAssertEqual(model.excludedRows.map(\.badge?.text), [FoldersPageModel.countingText],
+                       "the settings changed before the index said anything")
+        source.excludedFolders = [ExcludedFolderStatus(path: "~/Documents/Old", isCounting: true)]
+        source.onChange?()
+        XCTAssertEqual(model.excludedRows.first?.badge, ListBadge(text: "Counting…", style: .progress))
+        XCTAssertEqual(model.excludedRows.first?.detail, "")
+
+        source.excludedFolders = [ExcludedFolderStatus(path: "~/Documents/Old", hiddenCount: 1_204)]
+        source.onChange?()
+        XCTAssertEqual(model.excludedRows.first?.detail, "Hides 1,204 items", "the count appears")
+        XCTAssertNil(model.excludedRows.first?.badge)
+
+        source.excludedFolders = [ExcludedFolderStatus(path: "~/Documents/Old", hiddenCount: 1_205)]
+        source.onChange?()
+        XCTAssertEqual(model.excludedRows.first?.detail, "Hides 1,205 items", "an index change updates it")
+
+        model.excludedSelection = "~/Documents/Old"
+        model.removeSelectedExcluded()
+        XCTAssertEqual(store.settings.exclusions.excludedFolders, [])
+        XCTAssertTrue(model.excludedRows.isEmpty, "the row goes at once")
+        source.onChange?()
+        XCTAssertTrue(model.excludedRows.isEmpty, "a late word from the index does not bring it back")
+        model.deactivate()
+        XCTAssertNil(source.onChange, "the page gives the slot back when it closes")
+    }
+
+    func testAStillCountingFolderShowsThePlaceholderNotAnOldNumber() {
+        let rows = FoldersPageModel.excludedRows(["~/Documents/Old"], status: [
+            ExcludedFolderStatus(path: "~/Documents/Old", hiddenCount: 7, isCounting: true),
+        ], locale: Locale(identifier: "en_US"))
+        XCTAssertEqual(rows[0].badge?.text, FoldersPageModel.countingText)
+        XCTAssertEqual(rows[0].detail, "")
     }
 
     /// The page with the new section, drawn off screen in light and dark (build/snapshots).

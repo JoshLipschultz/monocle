@@ -409,6 +409,7 @@ The ask-mode mockups (`design/ask-mockups`) are approved, with one change: **use
 
 Besides choosing which folders are indexed, you can **exclude specific folders inside them** (for example ~/Documents/Archive or ~/Downloads/Old Installers).
 - **Where:** an "Excluded folders" section in Index & Keywords > Folders, with Add… (folder picker) and Remove, listing each path with how many entries it hides.
+- **Counts while the window is open:** the page redraws whenever the index reports a change. A new exclusion shows "Counting…" until its number arrives, and a removed one loses its row at once. Counting runs off the main thread once changes pause for about 250 ms, so typing in the launcher never waits on it. A count is taken from the index's list just before the folder's entries leave it. Nothing inside an excluded folder is indexed or read afterwards (its file-system events are dropped), so later changes inside it do not change its count. A folder the index did not hold when it was excluded shows no count.
 - **From the launcher:** Tab on a folder result offers "Exclude from Index", which asks first. A folder's own excluded state shows in Tab as "Include in Index".
 - **Effect:** excluded folders and everything under them leave the index immediately, through a reconciling rescan, and stay out across relaunches and file-system events. Excluding takes precedence over including.
 - **Storage:** Settings `exclusions.excludedFolders` holds tilde-abbreviated paths; the existing name and pattern rules stay as they are.

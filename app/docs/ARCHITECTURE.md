@@ -1886,7 +1886,12 @@ shown last, and `showIndexManagement()` opens Folders.
   What a folder hides is counted in the provider's catalogue at the moment the
   exclusion takes effect (just before the reconciling rescan removes it) and kept
   next to the snapshot (`Modules/Files/excluded-folder-counts.json`); nothing
-  inside an excluded folder is read, not at launch and not on Rescan Now. The plan
+  inside an excluded folder is read, not at launch and not on Rescan Now. Only the
+  top entries are found on the main thread; the folder links are frozen there
+  (`FileCatalog.Tree`, copy-on-write) and walked on a utility queue once changes
+  pause for `FilesEnvironment.exclusionCountDelay` (250 ms). Meanwhile the status
+  says `isCounting` and the page shows "Counting…"; the result comes through
+  `onChange`. A count still waiting at quit is finished in `stop()`. The plan
   (`FolderExclusions.swift`) resolves each folder once per settings change
   (canonical spelling first, so case and Unicode form match the disk's bytes;
   paths under /Volumes are left as written) and the Tab action reuses it. Code

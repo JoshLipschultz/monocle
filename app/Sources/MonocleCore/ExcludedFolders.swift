@@ -8,7 +8,8 @@ public struct ExcludedFolderStatus: Sendable, Equatable {
     /// The files and folders it took out of the index when it took effect, the folder itself
     /// included, taken from the index's own list at that moment (nothing inside an excluded
     /// folder is ever read to count it). nil when that is not known: while file search is off,
-    /// for a folder outside every indexed folder, and for one the index did not hold then.
+    /// for a folder outside every indexed folder, for one the index did not hold then, and
+    /// while a first count is still being made (`isCounting`).
     public var hiddenCount: Int?
     /// The folder is not inside any indexed folder (and holds none), so it hides nothing now.
     /// It is kept: it takes effect if a folder that contains it is added.
@@ -18,10 +19,15 @@ public struct ExcludedFolderStatus: Sendable, Equatable {
     /// It lies inside an indexed folder that is itself excluded, so it hides nothing more.
     /// `problem` then says so in words; this is what code branches on.
     public var isInsideExcludedFolder: Bool
+    /// The count is being made off the main thread from the index's list as it was when the
+    /// exclusion took effect; `onChange` announces it when it is done. The page shows a
+    /// placeholder meanwhile, and the count it replaces (if any) is `hiddenCount`.
+    public var isCounting: Bool
 
     public init(path: String, hiddenCount: Int? = nil, isOutsideIndexedFolders: Bool = false, problem: String? = nil,
-                isInsideExcludedFolder: Bool = false) {
+                isInsideExcludedFolder: Bool = false, isCounting: Bool = false) {
         self.isInsideExcludedFolder = isInsideExcludedFolder
+        self.isCounting = isCounting
         self.path = path
         self.hiddenCount = hiddenCount
         self.isOutsideIndexedFolders = isOutsideIndexedFolders

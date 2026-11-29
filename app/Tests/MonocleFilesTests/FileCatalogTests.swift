@@ -21,6 +21,18 @@ final class FileCatalogTests: XCTestCase {
         return hits.compactMap { c.entry(ofSlot: $0.id) }.compactMap { c.path(of: $0) }
     }
 
+    func testAFrozenTreeCountsWhatWasThereBeforeLaterRemovals() {
+        var c = sample()
+        let tree = c.tree
+        c.apply(.remove(entry: 2))
+        c.apply(.remove(entry: 1))
+        XCTAssertEqual(tree.subtreeCount([1]), 2, "Plans and budget.txt, as they were when it was frozen")
+        XCTAssertEqual(tree.subtreeCount([0, 1]), 4, "a nested top is counted once")
+        XCTAssertEqual(c.tree.subtreeCount([1]), 0, "a top that is gone counts nothing")
+        XCTAssertEqual(c.tree.subtreeCount([0]), 2)
+        XCTAssertEqual(tree.subtreeCount([99]), 0, "an id past the end is not read")
+    }
+
     func testPathsAreBuiltFromParents() {
         var c = sample()
         XCTAssertEqual(c.count, 4)

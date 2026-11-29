@@ -69,7 +69,7 @@ final class FoldersPageModel {
     static let excludedFooter = "Monocle leaves these folders, and everything in them, out of search. This wins over a folder listed above. You can also press Tab on a folder in Monocle and choose Exclude from Index…"
     static let outsideText = "Not inside an indexed folder"
     static let outsideToolTip = "This folder is not inside any folder listed above, so it hides nothing now. It is kept, and takes effect if you add a folder that contains it."
-    static let countingText = "Counting"
+    static let countingText = "Counting…"
     static let insideExcludedText = "Inside an excluded folder"
     static let accessTitle = "Folder access"
     static let accessDetail = "macOS asks once for each folder. To change an answer, use Privacy & Security."
@@ -197,7 +197,10 @@ final class FoldersPageModel {
                 row.badge = ListBadge(text: countingText, style: .progress)
                 return row
             }
-            if s.isOutsideIndexedFolders {
+            if s.isCounting {
+                // Made off the main thread once changes settle; the source announces the result.
+                row.badge = ListBadge(text: countingText, style: .progress)
+            } else if s.isOutsideIndexedFolders {
                 row.detail = outsideText
                 row.toolTip = outsideToolTip
             } else if s.isInsideExcludedFolder {

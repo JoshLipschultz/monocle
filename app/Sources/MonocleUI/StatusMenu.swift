@@ -282,14 +282,15 @@ public final class SystemActionHost: ActionHost {
         pb.writeObjects([url as NSURL])
     }
 
-    /// The system's Quick Look panel, in this process: Space or Escape closes it, as in Finder.
-    /// The panel is shown on the next turn of the run loop, after the action's `.dismiss` has
-    /// hidden the launcher. It finds its controller the documented way, through the responder
-    /// chain (`QuickLookController`, put after NSApp). When it closes, Monocle hides again so the
-    /// app that was in front gets the keyboard back.
+    /// The system's Quick Look panel, in this process, beside the launcher as in Finder: the
+    /// launcher stays open and keeps the keyboard, so Space closes the preview, the arrows move
+    /// it to the next row, and Escape closes it first. It finds its controller the documented way,
+    /// through the responder chain (`QuickLookController`, put after NSApp).
     public func quickLook(_ url: URL) {
         quickLook.show([url])
     }
+    public var isQuickLookShown: Bool { quickLook.isShown }
+    public func closeQuickLook() { quickLook.close() }
     private let quickLook = QuickLookController()
 
     @discardableResult
@@ -356,43 +357,42 @@ public final class SystemActionHost: ActionHost {
 final class QuickLookController: NSResponder {
     private var urls: [URL] = []
     private weak var panel: NSPanel?
-    private var closeObserver: (any NSObjectProtocol)?
 
+    /// Shows `urls`, or shows them in the panel already up. The panel floats beside the launcher
+    /// without taking the keyboard from it (ordered front, never made key), so Monocle need not
+    /// activate and the app in front stays in front.
     func show(_ urls: [URL]) {
         self.urls = urls
         guard let panel = QuickLookController.sharedPanel() else { return Log.line("quick look failed: no preview panel") }
         self.panel = panel
-        // At the end of every responder chain, so the panel finds this controller from its own window.
+        // At the end of every responder chain, so the panel finds this controller from the key window.
         if NSApp.nextResponder !== self {
             nextResponder = NSApp.nextResponder
             NSApp.nextResponder = self
         }
-        if closeObserver == nil {
-            closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: panel,
-                                                                   queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.panelDidClose() }
-            }
+        if panel.isVisible {
+            _ = panel.perform(NSSelectorFromString("reloadData"))
+            return
         }
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated {
-                NSApp.activate()
-                _ = panel.perform(NSSelectorFromString("updateController"))
-                if panel.isVisible { _ = panel.perform(NSSelectorFromString("reloadData")) }
-                panel.makeKeyAndOrderFront(nil)
-                // Should the panel not have found this controller in the chain, give it the item
-                // directly rather than show an empty panel.
-                if (panel.value(forKey: "currentController") as AnyObject?) !== self {
-                    panel.setValue(self, forKey: "dataSource")
-                    _ = panel.perform(NSSelectorFromString("reloadData"))
-                }
-            }
+        panel.hidesOnDeactivate = false
+        panel.level = .statusBar
+        panel.collectionBehavior.insert([.canJoinAllSpaces, .fullScreenAuxiliary])
+        _ = panel.perform(NSSelectorFromString("updateController"))
+        panel.orderFrontRegardless()
+        // Should the panel not have found this controller in the chain, give it the item
+        // directly rather than show an empty panel.
+        if (panel.value(forKey: "currentController") as AnyObject?) !== self {
+            panel.setValue(self, forKey: "dataSource")
         }
+        _ = panel.perform(NSSelectorFromString("reloadData"))
     }
 
-    /// Back to the app that was in front, unless one of Monocle's own windows is open.
-    private func panelDidClose() {
-        let ownWindowOpen = NSApp.windows.contains { $0 !== panel && $0.isVisible && $0.styleMask.contains(.titled) && !($0 is NSPanel) }
-        if !ownWindowOpen { NSApp.hide(nil) }
+    var isShown: Bool { panel?.isVisible ?? false }
+
+    func close() {
+        guard let panel, panel.isVisible else { return }
+        panel.orderOut(nil)
+        urls = []
     }
 
     static func sharedPanel() -> NSPanel? {

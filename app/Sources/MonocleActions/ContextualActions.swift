@@ -185,10 +185,9 @@ public final class ContextualActions: ActionProvider {
         case StandardActions.openWithID:
             return openWith(url, name: name, host: host)
         case StandardActions.quickLookID:
-            // The preview panel takes the keyboard, and the launcher hides when it loses it:
-            // say so rather than promise to stay open.
+            // The preview opens beside the launcher, which stays open with the keyboard (SPEC 23).
             host.quickLook(url)
-            return .dismiss
+            return .keepOpen
         case StandardActions.copyPathID:
             host.copyToPasteboard(url.path)
             return .dismiss

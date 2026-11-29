@@ -279,8 +279,8 @@ final class ActionsModuleTests: XCTestCase {
         let u = url(file)
         XCTAssertEqual(run(.open, on: file), .dismiss)
         XCTAssertEqual(run(.showInFinder, on: file), .dismiss)
-        // The preview panel takes the keyboard, so the launcher closes rather than claim to stay.
-        XCTAssertEqual(run("quickLook", on: file), .dismiss)
+        // The preview opens beside the launcher, which stays open with the keyboard (SPEC 23).
+        XCTAssertEqual(run("quickLook", on: file), .keepOpen)
         XCTAssertEqual(run("copyPath", on: file), .dismiss)
         XCTAssertEqual(run("copyFile", on: file), .dismiss)
         XCTAssertEqual(run("copyName", on: file), .dismiss)

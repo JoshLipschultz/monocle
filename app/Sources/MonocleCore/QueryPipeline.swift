@@ -164,6 +164,13 @@ public final class QueryPipeline {
     /// The scope an item's Tab names (`Item.scopeEntry`), if its provider declared it.
     public func scope(for entry: ScopeEntry) -> SearchScope? { router.scope(for: entry) }
 
+    /// Whether `word`, as typed, is a keyword that takes a space after it ("claude", "ebay",
+    /// "quit"): Space then types the space instead of acting on the selected row (SPEC 23).
+    public func isSpacedKeyword(_ word: String) -> Bool {
+        guard !word.isEmpty, !word.contains(" ") else { return false }
+        return router.resolve(word + " ").routes.contains { $0.query.keyword?.requiresSpace == true }
+    }
+
     /// The scope a provider declared under its keyword `prefix` (as declared), if any.
     public func scope(provider: ProviderID, keyword prefix: String) -> SearchScope? {
         router.scope(provider: provider, keyword: prefix)

@@ -222,7 +222,6 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// `mayEnterScope: false` when the text is what is left after leaving a scope: a query
     /// that starts with another engine's keyword ("yt cats" typed inside eBay) stays text.
     private func textChanged(_ typed: String, timed: Bool = true, mayEnterScope: Bool = true) {
-        selectionMovedByKey = false
         if ask.interceptText(typed, mayEnter: mayEnterScope) { return }  // ASK HOOK: "claude " enters ask mode
         let t0 = CACurrentMediaTime()
         textChangeCount += 1
@@ -265,6 +264,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         CATransaction.flush()
         let t4 = CACurrentMediaTime()
         Signposts.signposter.endInterval("Keystroke", signpost)
+        followSelectionInQuickLook()   // after the frame is out, outside the timed interval
 
         // Only real key presses are recorded: the interval starts at the key-down event's own timestamp.
         guard timed, let key = keyOrigin, let recorder else { return }
@@ -666,6 +666,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
                                              "update": (CACurrentMediaTime() - t0) * 1000,
                                              "total": (CACurrentMediaTime() - key.eventTime) * 1000])
         }
+        // After the frame is out, so the preview's update is not counted against the keystroke.
+        followSelectionInQuickLook()
     }
 
     private func iconsChanged() {
@@ -836,11 +838,6 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         return digit
     }
 
-    /// The selection was last moved by an arrow (or page, home, end) key, and nothing was typed
-    /// since: Space then previews the row instead of typing a space (LaunchBar's behaviour).
-    /// Typing clears it, so "annual report" still types its space.
-    public private(set) var selectionMovedByKey = false
-
     /// The file of the selected result row, when it is a file or folder on disk.
     public var selectedFileURL: URL? {
         guard state.mode == .results, !ask.isActive, results.indices.contains(state.results.selected),
@@ -848,27 +845,52 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         return url
     }
 
-    /// Quick Look on the selected row (Command-Y always; Space after arrowing to it), as the Tab
-    /// list's Quick Look does: the preview takes the keyboard and the launcher hides. Returns false,
-    /// doing nothing, when the selection is not a file, so the key goes on to the field.
+    /// Quick Look on the selected row, on and off (Space, Command-Y). The launcher stays open with
+    /// the keyboard, and the preview follows the selection (`followSelectionInQuickLook`). Returns
+    /// false, doing nothing, when there is no preview to close and the selection is not a file.
     @discardableResult
     public func quickLookSelection() -> Bool {
+        if actionHost.isQuickLookShown {
+            actionHost.closeQuickLook()
+            return true
+        }
         guard let url = selectedFileURL else { return false }
         actionHost.quickLook(url)
-        requestHide()
         return true
     }
 
-    /// Space from the panel: a preview when the selection was reached with the arrow keys.
+    /// The preview shows the selected row while it is up, and closes when the row is not a file.
+    private func followSelectionInQuickLook() {
+        guard actionHost.isQuickLookShown else { return }
+        if let url = selectedFileURL { actionHost.quickLook(url) } else { actionHost.closeQuickLook() }
+    }
+
+    /// Space is a key for the selected item, not for the text (SPEC 23): it toggles Quick Look
+    /// on a file or folder. It types a space only where a space means something: after a
+    /// keyword ("claude", "ebay", "quit"), in text that already has one or is a calculation
+    /// ("100 usd in eur"), inside a search scope, ask mode and the action list. False: let the
+    /// field type it.
     public func spacePressed() -> Bool {
-        guard selectionMovedByKey else { return false }
+        if actionHost.isQuickLookShown { actionHost.closeQuickLook(); return true }
+        guard state.mode == .results, state.scope == nil, !ask.isActive,
+              !LauncherController.spaceIsText(content.text, isKeyword: pipeline.isSpacedKeyword) else { return false }
         return quickLookSelection()
     }
 
+    /// Whether Space after `text` must type a space: the text is a keyword that takes one, already
+    /// has a space, or starts like a calculation or an amount.
+    nonisolated static func spaceIsText(_ text: String, isKeyword: (String) -> Bool) -> Bool {
+        guard let first = text.first else { return false }
+        if text.contains(" ") { return true }
+        if first.isNumber || "=+-*/(.$€£¥".contains(first) { return true }
+        return isKeyword(text)
+    }
+
     public func handle(_ key: LauncherKey) {
-        switch key {
-        case .up, .down, .pageUp, .pageDown, .home, .end: selectionMovedByKey = state.mode == .results
-        default: selectionMovedByKey = false
+        // Escape closes the preview first, as in Finder; the launcher stays.
+        if key == .escape, actionHost.isQuickLookShown, !ask.isActive {
+            actionHost.closeQuickLook()
+            return
         }
         if ask.intercept(key) { return }  // ASK HOOK: keys in ask mode; Tab on an Ask row enters it
         // Instant Send (SPEC 20): Tab lists the subject's own actions at once, whatever row is
@@ -1142,7 +1164,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         heldRows = nil
         lastResultRows = []
         state.resetAll()
-        selectionMovedByKey = false
+        actionHost.closeQuickLook()
         subject = nil
         pipeline.subjectQueryTargets = nil
         fieldText = nil

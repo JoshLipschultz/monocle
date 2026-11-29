@@ -29,8 +29,13 @@ public protocol ActionHost: AnyObject {
     func copyToPasteboard(_ string: String)
     /// Put the file itself on the clipboard, as Finder's Copy does.
     func copyFile(_ url: URL)
-    /// Show the Quick Look preview.
+    /// Show the Quick Look preview of `url`, or show `url` in it if it is already up. The launcher
+    /// stays open and keeps the keyboard (SPEC 23).
     func quickLook(_ url: URL)
+    /// Whether the Quick Look preview is showing now.
+    var isQuickLookShown: Bool { get }
+    /// Closes the preview, if it is showing.
+    func closeQuickLook()
     /// Move to the Trash. Returns false if it could not be moved. The launcher has
     /// already asked the user when the action says `needsConfirmation`.
     @discardableResult func moveToTrash(_ url: URL) -> Bool
@@ -52,6 +57,11 @@ public protocol ActionHost: AnyObject {
     var ranker: any Ranker { get }
 }
 
+public extension ActionHost {
+    var isQuickLookShown: Bool { false }
+    func closeQuickLook() {}
+}
+
 /// An `ActionHost` that only writes down what it was asked to do. For tests in
 /// every module: run the action, then compare `effects` with what you expect.
 @MainActor
@@ -64,6 +74,7 @@ public final class RecordingActionHost: ActionHost {
         case copy(String)
         case copyFile(URL)
         case quickLook(URL)
+        case closeQuickLook
         case trash(URL)
         case quit(URL)
         case hide(URL)
@@ -87,7 +98,15 @@ public final class RecordingActionHost: ActionHost {
     public func reveal(_ url: URL) { effects.append(.reveal(url)) }
     public func copyToPasteboard(_ string: String) { effects.append(.copy(string)) }
     public func copyFile(_ url: URL) { effects.append(.copyFile(url)) }
-    public func quickLook(_ url: URL) { effects.append(.quickLook(url)) }
+    public func quickLook(_ url: URL) { effects.append(.quickLook(url)); quickLookShowing = url }
+    /// What the preview shows now, nil when it is closed.
+    public var quickLookShowing: URL?
+    public var isQuickLookShown: Bool { quickLookShowing != nil }
+    public func closeQuickLook() {
+        guard quickLookShowing != nil else { return }
+        effects.append(.closeQuickLook)
+        quickLookShowing = nil
+    }
     @discardableResult public func moveToTrash(_ url: URL) -> Bool { effects.append(.trash(url)); return trashSucceeds }
     public func isApplicationRunning(at url: URL) -> Bool { runningApplications.contains(url) }
     public func applications(toOpen url: URL) -> [URL] { applicationsToOpen }

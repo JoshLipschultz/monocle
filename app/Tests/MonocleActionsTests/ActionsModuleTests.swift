@@ -343,6 +343,30 @@ final class ActionsModuleTests: XCTestCase {
         XCTAssertEqual(host.effects, [.openWith(url(file), application: second)])
     }
 
+    /// Tab on a file (a list to show): the other applications are rows of their own, after the
+    /// actions, and Open With… goes. Return's lookup (not listing) pays nothing for them.
+    func testTabOnAFileListsTheOtherApplicationsInline() throws {
+        let file = try makeFile()
+        let first = URL(fileURLWithPath: "/Fixture/Applications/Alpha Editor.app")
+        let second = URL(fileURLWithPath: "/Fixture/Applications/Beta Viewer.app")
+        host.applicationsToOpen = [first, second]
+        let shown = provider().actions(for: ActionContext(item: file, query: "fix", host: host, listing: true))
+        XCTAssertFalse(ids(shown).contains("openWith"), "the apps are in the list itself")
+        XCTAssertEqual(shown.last?.title, "Open with Beta Viewer")
+        XCTAssertFalse(shown.contains { $0.title == "Open with Alpha Editor" }, "the default is Open's own row")
+        XCTAssertEqual(shown.first?.id, .open, "Return still opens")
+        XCTAssertEqual(shown.last?.perform(context(file)), .dismiss)
+        XCTAssertEqual(host.effects, [.openWith(url(file), application: second)])
+
+        XCTAssertTrue(ids(list(file)).contains("openWith"), "not listing: unchanged")
+        host.applicationsToOpen = [first]
+        let onlyDefault = provider().actions(for: ActionContext(item: file, query: "fix", host: host, listing: true))
+        XCTAssertTrue(ids(onlyDefault).contains("openWith"), "no other app: the row stays and says so when run")
+        let folder = try makeFolder()
+        XCTAssertTrue(ids(provider().actions(for: ActionContext(item: folder, query: "", host: host, listing: true))).contains("openWith"),
+                      "folders keep Open With…")
+    }
+
     /// Only the rows whose Return opens a further list (Open With…) or goes into the item (Browse
     /// Into) say so, and the row draws them with a submenu chevron (SPEC 19).
     func testOnlyRowsThatOpenAListSayTheyDo() throws {

@@ -946,7 +946,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// Tab with a subject: its actions, right away (Open, Open With…, Quick Look, …).
     private func openSubjectActions() {
         guard let subject else { return }
-        let list = actions.actions(for: context(for: subject.item))
+        let list = actions.actions(for: context(for: subject.item, listing: true))
         guard !list.isEmpty else { return }
         actionItem = subject.item
         actionRow = 0
@@ -956,8 +956,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
 
     // MARK: Actions
 
-    private func context(for item: Item) -> ActionContext {
-        ActionContext(item: item, query: effectiveQuery, host: actionHost)
+    private func context(for item: Item, listing: Bool = false) -> ActionContext {
+        ActionContext(item: item, query: effectiveQuery, host: actionHost, listing: listing)
     }
 
     private func runDefault(row: Int) {
@@ -988,7 +988,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             textChanged(text)
             return
         }
-        let list = actions.actions(for: context(for: item))
+        let list = actions.actions(for: context(for: item, listing: true))
         guard !list.isEmpty else { return }
         actionItem = item
         actionRow = row

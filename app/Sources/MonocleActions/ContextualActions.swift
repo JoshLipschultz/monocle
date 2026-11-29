@@ -74,6 +74,21 @@ public final class ContextualActions: ActionProvider {
         if ownsKind, defaultID == nil, let open = catalogue.action(StandardActions.openID, for: kind) {
             list.insert(adapt(open, state: state, isDefault: true, terminal: terminal, host: context.host), at: 0)
         }
+        // Tab on a file lists the other applications that open it right in the list ("Open with
+        // Pixelmator"), as LaunchBar does, instead of behind Open With…. Only when the list is
+        // shown: the lookup costs Launch Services a few milliseconds that Return need not pay.
+        if context.listing, kind == .file, state.exists {
+            let apps = Array(openWithChoices(url, host: context.host).dropFirst())    // the first is Open's own
+            if !apps.isEmpty {
+                list.removeAll { $0.id == Self.coreID(StandardActions.openWithID) }
+                list += apps.map { app in
+                    var a = app
+                    a.title = "Open with " + app.title
+                    a.subtitle = ""
+                    return a
+                }
+            }
+        }
         return list
     }
 
@@ -217,8 +232,15 @@ public final class ContextualActions: ActionProvider {
     /// Step two of Open With…: one row per application the host lists, the default handler
     /// first, de-duplicated and ordered by the kit.
     private func openWith(_ url: URL, name: String, host: any ActionHost) -> MonocleCore.ActionOutcome {
+        let choices = openWithChoices(url, host: host)
+        guard !choices.isEmpty else { return .failed("No application can open “\(name)”") }
+        return .showActions(title: "Open “\(name)” with", actions: choices)
+    }
+
+    /// The applications that open `url`, the default first, as rows that open it with each.
+    private func openWithChoices(_ url: URL, host: any ActionHost) -> [MonocleCore.Action] {
         let applications = host.applications(toOpen: url)
-        guard !applications.isEmpty else { return .failed("No application can open “\(name)”") }
+        guard !applications.isEmpty else { return [] }
         var urlByChoice: [ActionsKit.ActionID: URL] = [:]
         let candidates = applications.enumerated().map { index, app in
             // The key the kit builds its choice ids from.
@@ -234,8 +256,7 @@ public final class ContextualActions: ActionProvider {
                 return .dismiss
             }
         }
-        guard !choices.isEmpty else { return .failed("No application can open “\(name)”") }
-        return .showActions(title: "Open “\(name)” with", actions: choices)
+        return choices
     }
 
     // MARK: Helpers

@@ -135,10 +135,14 @@ public struct ActionContext {
     /// The text typed to find the item.
     public let query: String
     public let host: any ActionHost
-    public init(item: Item, query: String, host: any ActionHost) {
+    /// The list is being built to be SHOWN (Tab), not to find what Return runs. Providers may then
+    /// add rows that cost a lookup, such as the applications that open a file (listed inline).
+    public let listing: Bool
+    public init(item: Item, query: String, host: any ActionHost, listing: Bool = false) {
         self.item = item
         self.query = query
         self.host = host
+        self.listing = listing
     }
 }
 

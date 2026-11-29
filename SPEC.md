@@ -424,4 +424,4 @@ Besides choosing which folders are indexed, you can **exclude specific folders i
 - **→ on a folder row goes into it** (the row's › chevron promises this); **← goes up a level**, selecting the folder just left. Both only with the caret at the end of the text, so the arrows still edit text. Backspace over a "/" still goes up too.
 - **Quick Look:** Space on a file reached with the arrow keys, and ⌘Y anytime; a space typed after text stays text.
 - **Hiding gives the keyboard back at once:** the panel orders out when the hide starts and its content fades in a window that cannot be key, so keys typed during the 0.12 s fade reach the app behind.
-- Open: should Tab on a file list the apps that open it (LaunchBar's "Open with" list) rather than, or as well as, the action list?
+- **Tab on a file: the actions, then the other apps that open it inline** ("Open with Pixelmator"), replacing the Open With… row (owner's choice). The default app is not repeated: Open is its row. Typing filters them like any action. The app lookup runs only when the list is shown, never for Return. Folders keep Open With….

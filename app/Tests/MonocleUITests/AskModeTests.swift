@@ -309,6 +309,16 @@ final class AskModeTests: XCTestCase {
         XCTAssertEqual(handoff.recents.prompts, [], "nothing handed over, nothing remembered")
     }
 
+    /// A notice from the hand-over is said on ask mode's hint line, as `.failed` is.
+    func testANoticeFromTheHandOverIsItsHint() throws {
+        let (c, _) = try launcher()
+        handoff.outcome = .notice(.failure("Claude is busy"))
+        c.type("claude why?")
+        c.handle(.returnKey)
+        XCTAssertTrue(c.ask.isActive)
+        XCTAssertEqual(try session(c).hint, "Claude is busy")
+    }
+
     func testReturnWithNothingToSendDoesNothing() throws {
         let (c, _) = try launcher()
         c.type("claude   ")

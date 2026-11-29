@@ -117,11 +117,15 @@ public enum PanelChord: Equatable {
     case commandReturn
     /// Command-Y: Quick Look on the selected file, as in Finder.
     case quickLook
+    /// Command-Z while a success notice offers its Undo (SPEC 24): runs it. At any other time
+    /// Command-Z is the field's own undo (`edit`).
+    case noticeUndo
 
     /// The chord a key-down means, or nil for anything else (which then goes on to the field).
     /// Only Command, Option, Control and Shift count, so Caps Lock and the keypad flag do not
-    /// get in the way; letters are compared without regard to case.
-    public static func chord(modifiers: NSEvent.ModifierFlags, characters: String?) -> PanelChord? {
+    /// get in the way; letters are compared without regard to case. `offersUndo`: a notice's
+    /// Undo is on offer now (`LauncherController.offersUndo`), so Command-Z is its.
+    public static func chord(modifiers: NSEvent.ModifierFlags, characters: String?, offersUndo: Bool = false) -> PanelChord? {
         let mods = modifiers.intersection([.command, .option, .control, .shift])
         guard mods.contains(.command), let chars = characters, !chars.isEmpty else { return nil }
         if mods == .command, chars == "," { return .settings }
@@ -132,10 +136,13 @@ public enum PanelChord: Equatable {
         switch WindowChord.chord(modifiers: modifiers, characters: chars) {
         case .close?, .quit?: return .closePanel
         case .characterPalette?: return .characterPalette
-        case .edit(let selector)?: return .edit(selector)
+        case .edit(let selector)?:
+            return offersUndo && selector == undoSelector ? .noticeUndo : .edit(selector)
         case .minimize?, nil: return nil
         }
     }
+
+    static let undoSelector = Selector(("undo:"))
 
     /// Worth looking up before the window's own dispatch: the key-down carries Command.
     public static func mayBeChord(_ modifiers: NSEvent.ModifierFlags) -> Bool { modifiers.contains(.command) }

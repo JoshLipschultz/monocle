@@ -61,6 +61,9 @@ public struct ThemeStyle {
     /// A notice's warning glyph (exclamationmark.triangle): system orange where the selection
     /// follows the accent colour, otherwise the theme's own accent (Claude's clay).
     public let warning: CGColor
+    /// A failure notice's line in the header (SPEC 24): the system red, in every theme, as the
+    /// system writes a refusal.
+    public let failure: CGColor
     public let title: Text
     public let subtitle: Text
     public let shortcut: Text
@@ -133,6 +136,7 @@ public struct ThemeStyle {
         searchLineHeight = ThemeStyle.labelMetrics(searchFont).lineHeight
         selectedRow = rgba(t.row.selectedBackground).cgColor
         warning = ThemeColor.isSystem(t.row.selectedBackground) ? rgba("system:systemOrangeColor").cgColor : selectedRow
+        failure = rgba("system:systemRedColor").cgColor
         title = text(t.row.title)
         subtitle = text(t.row.subtitle)
         shortcut = text(t.row.shortcut, digitsAligned: true)
@@ -191,6 +195,8 @@ public struct RowLayout: Equatable {
     /// runs it, whatever is selected around it. Command-1 still runs it too; the rows under it
     /// keep their own Command-digits, so a hint always names the chord that runs its row.
     public static let returnHintText = "\u{21A9}"
+    /// The hint of a notice's Undo row (SPEC 24): Command-Z runs it, a chord found nowhere else.
+    public static let undoHintText = "\u{2318}Z"
     /// From the row's right edge to the last thing in it (text, chevron or hint) (R2).
     public static let trailingInset: CGFloat = 12
     /// The least room between the title and whatever trails it.

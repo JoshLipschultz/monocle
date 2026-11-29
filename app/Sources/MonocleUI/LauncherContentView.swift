@@ -24,9 +24,11 @@ public struct HeaderItem: Equatable {
     public var typed: String
     /// Instant Send (SPEC 20): an accent "Send" badge at the right end.
     public var sends: Bool
+    /// An action's notice (SPEC 24): a second line under the name.
+    public var notice: HeaderNotice?
 
     public init(icon: CGImage?, iconIsTemplate: Bool = false, iconIsTile: Bool = false, name: String,
-                isPlaceholder: Bool = false, typed: String = "", sends: Bool = false) {
+                isPlaceholder: Bool = false, typed: String = "", sends: Bool = false, notice: HeaderNotice? = nil) {
         self.icon = icon
         self.iconIsTemplate = iconIsTemplate
         self.iconIsTile = iconIsTile
@@ -34,11 +36,23 @@ public struct HeaderItem: Equatable {
         self.isPlaceholder = isPlaceholder
         self.typed = typed
         self.sends = sends
+        self.notice = notice
     }
 
     public static func == (a: HeaderItem, b: HeaderItem) -> Bool {
         a.icon === b.icon && a.iconIsTemplate == b.iconIsTemplate && a.iconIsTile == b.iconIsTile && a.name == b.name
-            && a.isPlaceholder == b.isPlaceholder && a.typed == b.typed && a.sends == b.sends
+            && a.isPlaceholder == b.isPlaceholder && a.typed == b.typed && a.sends == b.sends && a.notice == b.notice
+    }
+}
+
+/// The header's second line while an action's notice shows: what went wrong, in the system red,
+/// or what was done, dimmed as a subtitle is.
+public struct HeaderNotice: Equatable {
+    public var message: String
+    public var isFailure: Bool
+    public init(message: String, isFailure: Bool) {
+        self.message = message
+        self.isFailure = isFailure
     }
 }
 
@@ -78,6 +92,8 @@ final class ChromeView: NSView {
     let headerIcon = DrawnLayer()
     let headerName = DrawnLayer()
     let headerTyped = DrawnLayer()
+    /// The notice line under the name (SPEC 24); hidden while there is none.
+    let headerNotice = DrawnLayer()
     let sendBadge = DrawnLayer()
     let hairline = CALayer()
 
@@ -85,7 +101,7 @@ final class ChromeView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
-        for l in [tint, searchBox, token, glyph, headerIcon, headerName, headerTyped, sendBadge, hairline] {
+        for l in [tint, searchBox, token, glyph, headerIcon, headerName, headerTyped, headerNotice, sendBadge, hairline] {
             l.cornerCurve = .continuous
             l.actions = ["position": NSNull(), "bounds": NSNull(), "backgroundColor": NSNull(), "contents": NSNull(),
                          "cornerRadius": NSNull(), "borderColor": NSNull(), "borderWidth": NSNull(), "hidden": NSNull()]
@@ -94,13 +110,14 @@ final class ChromeView: NSView {
         token.isHidden = true
         hairline.isHidden = true
         sendBadge.isHidden = true
+        headerNotice.isHidden = true
     }
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
     // Clicks on the chrome go to nothing in particular; let the window keep its key status.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    var drawnLayers: [DrawnLayer] { [glyph, headerIcon, headerName, headerTyped, sendBadge] }
+    var drawnLayers: [DrawnLayer] { [glyph, headerIcon, headerName, headerTyped, headerNotice, sendBadge] }
 }
 
 /// The panel's content when Liquid Glass holds it: the glass view's `contentView` (P1). Flipped
@@ -377,6 +394,7 @@ public final class LauncherContentView: NSView {
             setHeaderItem(item, force: force)
         } else {
             chrome.sendBadge.isHidden = true
+            chrome.headerNotice.isHidden = true
         }
         layoutChildren()
     }
@@ -406,6 +424,7 @@ public final class LauncherContentView: NSView {
         var nameCut = false
         var typed = ""
         var badgeWidth: CGFloat = 0
+        var notice: HeaderNotice?
     }
     private var drawnKeys: HeaderKeys?
 
@@ -510,6 +529,27 @@ public final class LauncherContentView: NSView {
         // only when it changed or no longer fits; the typed text growing beside it moves nothing.
         let nameX = iconRect.maxX + 8
         let nameMax = max(0, (typedWidth > 0 ? right - typedWidth - 16 : right) - nameX)
+        // A notice line (SPEC 24) sits under the name, and the name moves up to make room: the
+        // two lines are centred on the icon together, as a list row's title and subtitle are.
+        let noticeShift: CGFloat = item.notice == nil ? 0 : LauncherContentView.noticeNameShift
+        chrome.headerNotice.isHidden = item.notice == nil
+        if let notice = item.notice {
+            let font = LauncherContentView.noticeFont
+            let color = notice.isFailure ? style.failure : style.subtitle.color
+            var line = TextLine(notice.message, font: font, color: color)
+            line.fit(max(0, right - nameX), .end)
+            let lineH = ceil(font.ascender - font.descender) + 2
+            chrome.headerNotice.frame = up(CGRect(x: nameX, y: px(band.midY + noticeShift - 2), width: max(0, right - nameX),
+                                                  height: lineH))
+            keys.notice = notice
+            if notice != drawnKeys?.notice {
+                chrome.headerNotice.drawer = { ctx, b in
+                    let baseline = ((b.maxY - 1 - font.ascender) * s).rounded() / s
+                    line.draw(x: 0, baseline: baseline, in: ctx)
+                }
+                chrome.headerNotice.setNeedsDisplay()
+            }
+        }
         if let drawn = drawnKeys, drawn.name == item.name, drawn.nameIsPlaceholder == item.isPlaceholder, !drawn.nameCut,
            drawn.nameWidth <= nameMax {
             keys.name = drawn.name
@@ -532,9 +572,15 @@ public final class LauncherContentView: NSView {
             chrome.headerName.setNeedsDisplay()
         }
         // As wide as the name as drawn: a small backing store to fill on each new selection.
-        chrome.headerName.frame = up(CGRect(x: nameX, y: band.minY, width: ceil(keys.nameWidth) + 2, height: band.height))
+        chrome.headerName.frame = up(CGRect(x: nameX, y: band.minY - noticeShift, width: ceil(keys.nameWidth) + 2,
+                                            height: band.height))
         drawnKeys = keys
     }
+
+    /// How far the name moves up while a notice line shows under it.
+    static let noticeNameShift: CGFloat = 9
+    /// The notice line's font: the size of a row's subtitle, so it reads as the name's second line.
+    static let noticeFont = NSFont.systemFont(ofSize: 13)
 
     /// The Instant Send badge's word.
     public static let sendBadgeText = "Send"
@@ -731,6 +777,9 @@ public final class LauncherContentView: NSView {
     var headerDrawCount: (icon: Int, name: Int, typed: Int) {
         (chrome.headerIcon.drawCount, chrome.headerName.drawCount, chrome.headerTyped.drawCount)
     }
+
+    /// The notice line under the header's name is showing (SPEC 24), for tests.
+    var isHeaderNoticeShown: Bool { !chrome.headerNotice.isHidden }
 
     // MARK: Off-screen rendering
 

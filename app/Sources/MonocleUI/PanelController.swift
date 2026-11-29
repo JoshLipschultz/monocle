@@ -296,7 +296,8 @@ public final class PanelController: NSObject, NSWindowDelegate {
     /// Command-9 for the visible rows, Command-W and Command-Q (`closesPanel`), Emoji & Symbols,
     /// the editing chords and Command-Return (ask mode). Returns false for anything else, which then reaches the field.
     private func handleKeyEquivalent(_ event: NSEvent) -> Bool {
-        guard let chord = PanelChord.chord(modifiers: event.modifierFlags, characters: ChordCharacters.of(event))
+        guard let chord = PanelChord.chord(modifiers: event.modifierFlags, characters: ChordCharacters.of(event),
+                                           offersUndo: launcher.offersUndo)
         else { return false }
         switch chord {
         case .settings:
@@ -320,6 +321,10 @@ public final class PanelController: NSObject, NSWindowDelegate {
         case .quickLook:
             if event.isARepeat { return true }
             launcher.quickLookSelection()
+        case .noticeUndo:
+            // Once: a held Command-Z must not undo the undo's own outcome as well.
+            if event.isARepeat { return true }
+            launcher.undoNotice()
         case .characterPalette:
             // The Edit menu's Emoji & Symbols; what is picked goes into the search field.
             NSApp.orderFrontCharacterPalette(nil)

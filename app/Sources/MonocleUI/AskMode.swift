@@ -460,12 +460,14 @@ public final class AskMode: NSObject, NSTextViewDelegate {
     public func submit() {
         guard var s = session, let handoff else { return }
         guard let request = s.request else { return }
-        switch handoff.submit(request, host: launcher.actionHost) {
+        let outcome = handoff.submit(request, host: launcher.actionHost)
+        switch outcome {
         case .dismiss:
             if !AskSession.isBlank(request.prompt) { handoff.recents.record(request.prompt) }
             if let hide = launcher.onRequestHide { hide() } else { launcher.reset() }
-        case .failed(let message):
-            s.setNotice(message)
+        case .failed, .notice:
+            // Ask mode's hint line is its one place for a notice; a fix or undo has no row here.
+            s.setNotice(outcome.notice?.message)
             session = s
             redraw()
         case .keepOpen, .setQuery, .showActions:

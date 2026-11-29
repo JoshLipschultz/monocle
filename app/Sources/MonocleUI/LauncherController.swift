@@ -89,12 +89,36 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     public var settleDelay: TimeInterval
     /// Runs `work` on the main actor after a delay and returns a way to call it off. The app's
     /// is a main-queue timer; a test passes its own and fires it by hand.
-    public var scheduleSettle: (TimeInterval, @escaping @MainActor () -> Void) -> (@MainActor () -> Void) = { delay, work in
+    public var scheduleSettle: (TimeInterval, @escaping @MainActor () -> Void) -> (@MainActor () -> Void) = LauncherController.mainQueueTimer
+    private var cancelSettle: (@MainActor () -> Void)?
+
+    /// A main-queue timer that can be called off: the default of the controller's schedulers.
+    nonisolated public static func mainQueueTimer(_ delay: TimeInterval, _ work: @escaping @MainActor () -> Void) -> (@MainActor () -> Void) {
         let item = DispatchWorkItem { MainActor.assumeIsolated { work() } }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
         return { item.cancel() }
     }
-    private var cancelSettle: (@MainActor () -> Void)?
+
+    // MARK: Notices (SPEC 24)
+
+    /// An action's notice while it shows (`ActionOutcome.notice`), with what its fix or undo runs on.
+    private struct NoticeState {
+        var notice: ActionNotice
+        /// The item the action ran on, and its result row: the fix and the undo run there.
+        var item: Item
+        var position: Int
+        /// How many action lists are stacked while its own row shows; 0 for a success without
+        /// an undo, which has no row and shows over the results.
+        var depth: Int
+        /// When the undo stops being offered (`clock`).
+        var undoDeadline: Date?
+    }
+    private var noticeState: NoticeState?
+    /// The notice showing now, or nil.
+    public var notice: ActionNotice? { noticeState?.notice }
+    /// Takes the undo row away when its time is up. A test passes its own and fires it by hand.
+    public var scheduleUndoExpiry: (TimeInterval, @escaping @MainActor () -> Void) -> (@MainActor () -> Void) = LauncherController.mainQueueTimer
+    private var cancelUndoExpiry: (@MainActor () -> Void)?
     /// Which list `pushRows` last drew: the mode and the depth of nested action lists.
     private var shownList: (LauncherState.Mode, Int) = (.results, 0)
     /// The text in the field has stood for `settleDelay` without finding anything.
@@ -223,6 +247,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// that starts with another engine's keyword ("yt cats" typed inside eBay) stays text.
     private func textChanged(_ typed: String, timed: Bool = true, mayEnterScope: Bool = true) {
         if ask.interceptText(typed, mayEnter: mayEnterScope) { return }  // ASK HOOK: "claude " enters ask mode
+        if noticeState != nil { endNoticeForTyping(typed) }
         let t0 = CACurrentMediaTime()
         textChangeCount += 1
         // The field is one line: pasted line breaks become spaces.
@@ -370,13 +395,21 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
                                     iconIsTile: item.icon.isTile, browsable: LauncherController.isBrowsable(item)))
             case .actions:
                 let action = shownActions[index]
-                // A notice is not something to pick: no Command-digit beside it.
+                // A notice is not something to pick: no Command-digit beside it. Its fix is the one
+                // row and ends in "›"; its undo says Command-Z where the digit would be.
                 let isNotice = action.id == LauncherController.noticeID
+                var hint = isNotice ? "" : hint
+                var browsable = action.opensList
+                if let n = noticeState, n.depth == levels.count {
+                    let isUndo = n.notice.undo?.id == action.id
+                    hint = isUndo ? RowLayout.undoHintText : ""
+                    if !isUndo, n.notice.fix?.id == action.id { browsable = true }
+                }
                 out.append(RowModel(key: "action:" + action.id.rawValue,
                                     title: action.needsConfirmation ? LauncherController.withEllipsis(action.title) : action.title,
-                                    subtitle: "", hint: isNotice ? "" : hint,
+                                    subtitle: "", hint: hint,
                                     icon: icons.image(for: action.icon), iconIsTemplate: icons.isTemplate(action.icon),
-                                    iconIsTile: action.icon.isTile, browsable: action.opensList, isNotice: isNotice))
+                                    iconIsTile: action.icon.isTile, browsable: browsable, isNotice: isNotice))
             }
         }
         if state.mode == .results { LauncherController.nameSharedTitles(&out, items: results, range: viewport.visibleRange) }
@@ -586,7 +619,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         let hasText = typed.contains { !$0.isWhitespace }
         if let subject {
             if state.scope != nil || content.hasMarkedText { return .field }
-            return .item(headerItem(for: subject.item, name: subject.title, typed: typed, sends: true))
+            return .item(headerItem(for: subject.item, name: subject.title, typed: typed, sends: true, notice: headerNotice))
         }
         switch state.mode {
         case .actions:
@@ -594,8 +627,13 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             if content.hasMarkedText { return .field }
             if noResultsLineIsDue { return LauncherController.noResultsHeader(typed: typed, icons: icons) }
             guard let item = actionItem else { return .item(HeaderItem(icon: nil, name: "", typed: typed)) }
-            return .item(headerItem(for: item, name: shownTitle(of: item), typed: typed))
+            return .item(headerItem(for: item, name: shownTitle(of: item), typed: typed, notice: headerNotice))
         case .results:
+            // A success over the results names the item it was about, whatever text mode the
+            // query would show (a calculation's field).
+            if let notice = headerNotice, let item = selectedItem {
+                return .item(headerItem(for: item, name: shownTitle(of: item), typed: typed, notice: notice))
+            }
             // Text that continues (or backs up over) what the field showed keeps the field while it finds nothing.
             let continuesField = fieldText.map { typed.hasPrefix($0) || $0.hasPrefix(typed) } ?? false
             if LauncherController.showsField(scoped: state.scope != nil, exclusiveKeyword: pipeline.query.keyword != nil,
@@ -623,9 +661,21 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         }
     }
 
-    private func headerItem(for item: Item, name: String, typed: String, sends: Bool = false) -> HeaderItem {
+    private func headerItem(for item: Item, name: String, typed: String, sends: Bool = false,
+                            notice: HeaderNotice? = nil) -> HeaderItem {
         HeaderItem(icon: icons.headerImage(for: item.icon), iconIsTemplate: icons.isTemplate(item.icon), iconIsTile: item.icon.isTile,
-                   name: name, typed: typed, sends: sends)
+                   name: name, typed: typed, sends: sends, notice: notice)
+    }
+
+    /// The header's notice line, while the notice's own row (or, for a success without one, its
+    /// item's row) is what shows. A failure without a fix has none: its message is the row, and
+    /// the header does not say it twice.
+    private var headerNotice: HeaderNotice? {
+        guard let n = noticeState, levels.count == n.depth else { return nil }
+        let notice = n.notice
+        if notice.style == .failure, notice.fix == nil { return nil }
+        if n.depth == 0, subject == nil, selectedItem?.id != n.item.id { return nil }
+        return HeaderNotice(message: notice.message, isFailure: notice.style == .failure)
     }
 
     private static func noResultsHeader(typed: String, icons: IconCache) -> LauncherHeader {
@@ -1051,6 +1101,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         guard shownActions.indices.contains(index), let item = actionItem else { return }
         let action = shownActions[index]
         if action.id == LauncherController.noticeID { closeActions(); return }
+        if let n = noticeState, n.depth == levels.count { runNoticeAction(action); return }
         run(action, on: item, position: actionRow)
     }
 
@@ -1061,6 +1112,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         guard state.mode == .actions else { return }
         if levels.count > 1 {
             levels.removeLast()
+            // The notice goes with its row.
+            if let n = noticeState, n.depth > levels.count { clearNotice() }
             showTopLevel(selecting: levels[levels.count - 1].selected)
         } else {
             leaveActions()
@@ -1072,6 +1125,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     private func leaveActions() {
         guard state.mode == .actions else { return }
         state.leaveActions()
+        if let n = noticeState, n.depth > 0 { clearNotice() }
         actionItem = nil
         levels = []
         shownActions = []
@@ -1093,7 +1147,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             && results[position].pin == PinLevel.subjectQuery
     }
 
-    private func run(_ action: Action, on item: Item, position: Int) {
+    /// `learns: false` for a notice's fix or undo: they answer the notice, not the query.
+    private func run(_ action: Action, on item: Item, position: Int, learns: Bool = true) {
         if action.needsConfirmation {
             guard let confirm else {
                 Log.line("action \(action.id.rawValue) needs confirmation and no confirmer is installed: not run")
@@ -1102,14 +1157,18 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             guard confirm(action, item) else { return }
         }
         let outcome = action.perform(context(for: item))
+        // Whatever notice showed was about an earlier action: a new outcome takes it down.
+        if outcome.notice == nil { clearNotice() }
         switch outcome {
         case .showActions, .failed:
             break  // nothing was done to the item yet
-        case .dismiss, .keepOpen, .setQuery:
+        case .notice(let notice) where notice.style == .failure:
+            break
+        case .dismiss, .keepOpen, .setQuery, .notice:
             // The pick is reported with the ITEM query, also when the action came from the Tab list.
             // Never for the Instant Send subject itself: its id is one hold's and nothing was
             // typed to find it, so there is nothing to learn (and nothing of it may be stored).
-            if action.countsAsPick, item.id != subject?.item.id, !raisedBySubjectRule(item, at: position) {
+            if learns, action.countsAsPick, item.id != subject?.item.id, !raisedBySubjectRule(item, at: position) {
                 pipeline.recordPick(item: item, position: position, actionID: action.id, queryText: effectiveQuery,
                                     date: clock.now())
             }
@@ -1138,12 +1197,107 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             guard !list.isEmpty else { return }
             if state.mode == .results { actionItem = item; actionRow = position; levels = [] }
             push(ActionLevel(title: title, actions: list))
-        case .failed(let message):
-            if state.mode == .results { actionItem = item; actionRow = position; levels = [] }
-            let notice = Action(id: LauncherController.noticeID, title: message, subtitle: "Return or Escape goes back",
-                                icon: .symbol("exclamationmark.triangle"), countsAsPick: false) { _ in .keepOpen }
-            push(ActionLevel(title: action.title, actions: [notice]))
+        case .failed, .notice:
+            if let notice = outcome.notice { show(notice, from: action, on: item, position: position) }
         }
+    }
+
+    /// Shows an action's notice (SPEC 24). A failure goes on top of whatever list showed, so
+    /// Escape returns to it: its fix as the one row, or without one the message itself, and the
+    /// row shakes. A success is the end of the work: the results come back up to date, under
+    /// the message and, with an undo, an undo row on offer for `ActionNotice.undoWindow`.
+    private func show(_ notice: ActionNotice, from action: Action, on item: Item, position: Int) {
+        clearNotice()
+        let symbol = ItemIcon.symbol(notice.symbol ?? notice.defaultSymbol)
+        switch notice.style {
+        case .failure:
+            if state.mode == .results { actionItem = item; actionRow = position; levels = [] }
+            let row = notice.fix ?? Action(id: LauncherController.noticeID, title: notice.message,
+                                           subtitle: "Return or Escape goes back", icon: symbol,
+                                           countsAsPick: false) { _ in .keepOpen }
+            noticeState = NoticeState(notice: notice, item: item, position: position, depth: levels.count + 1)
+            push(ActionLevel(title: action.title, actions: [row]))
+            content.list.shake(slot: 0)
+        case .success:
+            leaveActions()
+            requery(keeping: item.id)
+            // The undo, or else a follow-up ("Copy Result"), is the one row; without either the
+            // message shows over the results.
+            guard var row = notice.undo ?? notice.fix else {
+                noticeState = NoticeState(notice: notice, item: item, position: position, depth: 0)
+                redraw()
+                return
+            }
+            if case .none = row.icon { row.icon = symbol }
+            var deadline: Date?
+            if notice.undo != nil {
+                let window = ActionNotice.undoWindow
+                deadline = clock.now().addingTimeInterval(window)
+                cancelUndoExpiry = scheduleUndoExpiry(window) { [weak self] in self?.undoExpired() }
+            }
+            noticeState = NoticeState(notice: notice, item: item, position: position, depth: 1, undoDeadline: deadline)
+            actionItem = item
+            actionRow = position
+            levels = []
+            push(ActionLevel(title: action.title, actions: [row]))
+        }
+    }
+
+    /// A notice's Undo is on offer now: its row shows and its time is not up. While it is,
+    /// Command-Z is the undo's (`PanelChord.noticeUndo`) and not the field's.
+    public var offersUndo: Bool {
+        guard let n = noticeState, n.notice.undo != nil, let deadline = n.undoDeadline else { return false }
+        return clock.now() < deadline
+    }
+
+    /// Command-Z on a notice's Undo: runs it, once. False (nothing done) when none is on offer.
+    @discardableResult
+    public func undoNotice() -> Bool {
+        guard offersUndo, let undo = noticeState?.notice.undo else { return false }
+        runNoticeAction(undo)
+        return true
+    }
+
+    /// Runs a notice's fix or undo on the item the notice was about, after taking the notice
+    /// down (each runs once). Its own outcome is then handled as any action's.
+    private func runNoticeAction(_ action: Action) {
+        guard let n = noticeState else { return }
+        clearNotice()
+        if n.depth > 0, state.mode == .actions, levels.count == n.depth {
+            if levels.count > 1 { levels.removeLast(); showTopLevel(selecting: levels[levels.count - 1].selected) }
+            else { leaveActions() }
+        }
+        run(action, on: n.item, position: n.position, learns: false)
+    }
+
+    /// The undo's time is up: its row goes, and the results show again.
+    private func undoExpired() {
+        cancelUndoExpiry = nil
+        guard let n = noticeState, n.notice.undo != nil else { return }
+        if n.depth > 0, state.mode == .actions, levels.count == n.depth {
+            closeActions()
+        } else {
+            clearNotice()
+            redraw()
+        }
+    }
+
+    /// The text changed while a notice showed: the notice ends. If its row was showing, the
+    /// results come back and the new text searches them, whatever list the notice was over.
+    private func endNoticeForTyping(_ typed: String) {
+        guard let n = noticeState else { return }
+        let rowShows = n.depth > 0 && state.mode == .actions
+        clearNotice()
+        if rowShows {
+            leaveActions()
+            content.text = typed
+        }
+    }
+
+    private func clearNotice() {
+        noticeState = nil
+        cancelUndoExpiry?()
+        cancelUndoExpiry = nil
     }
 
     // MARK: Show, hide and reset
@@ -1161,6 +1315,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// Back to the empty state, done at hide time so the next show has nothing to compute.
     public func reset() {
         ask.reset()  // ASK HOOK: hiding ends ask mode and forgets its prompt and chips
+        clearNotice()
         cancelSettle?()
         cancelSettle = nil
         settled = false

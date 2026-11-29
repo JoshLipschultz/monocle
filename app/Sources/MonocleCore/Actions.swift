@@ -131,8 +131,22 @@ public enum ActionOutcome: Sendable, Equatable {
     /// chosen from the list is.
     case showActions(title: String, actions: [Action])
     /// Stay open and say in one short line what went wrong (Move to Trash could
-    /// not move the file). Shown as a single row; Return or Escape goes back.
+    /// not move the file). Sugar for a failure notice with no fix (`notice`): the
+    /// message is the one row; Return or Escape goes back.
     case failed(String)
+    /// Stay open and say how it went (`ActionNotice`): a failure with the row that fixes it,
+    /// or a success with an Undo (SPEC 24, design/WAVE6.md "helpful-no-results").
+    case notice(ActionNotice)
+
+    /// The notice this outcome shows, with `.failed` read as the failure notice it stands for;
+    /// nil for the outcomes that show none.
+    public var notice: ActionNotice? {
+        switch self {
+        case .failed(let message): return .failure(message)
+        case .notice(let notice): return notice
+        case .dismiss, .keepOpen, .setQuery, .showActions: return nil
+        }
+    }
 
     /// Lists compare by title and action ids (closures cannot be compared).
     public static func == (a: ActionOutcome, b: ActionOutcome) -> Bool {
@@ -141,8 +155,69 @@ public enum ActionOutcome: Sendable, Equatable {
         case (.setQuery(let x), .setQuery(let y)): return x == y
         case (.showActions(let t1, let l1), .showActions(let t2, let l2)): return t1 == t2 && l1.map(\.id) == l2.map(\.id)
         case (.failed(let x), .failed(let y)): return x == y
+        case (.notice(let x), .notice(let y)): return x == y
         default: return false
         }
+    }
+}
+
+/// What an action that kept the panel open has to say about how it went (`ActionOutcome.notice`).
+/// Set once from the outcome and cleared on the next text change: it never draws per keystroke.
+///
+/// - A **failure** keeps the panel open: the header's second line carries `message` in the
+///   system red, the list shakes once, and `fix`, when there is one, is the only row (Return
+///   runs it). Without a fix the message itself is the row, as `.failed` always showed it.
+/// - A **success** shows `message` dimmed in the header. With an `undo`, that is the only row,
+///   titled by the undo action ("Undo Move", Command-Z drawn as its hint), and Command-Z or
+///   Return runs it for `undoWindow` seconds or until the panel hides. A success without an
+///   undo may offer a `fix` as its one row instead (a follow-up such as "Copy Result").
+///
+/// The fix and the undo run on the item the action ran on, and are never learned as picks:
+/// they answer the notice, not the query.
+public struct ActionNotice: Sendable, Equatable {
+    public enum Style: Sendable, Equatable { case success, failure }
+
+    public var style: Style
+    /// One sentence, sentence case, no full stop ("Moved to Invoices").
+    public var message: String
+    /// An SF Symbol for the message's row (a failure without a fix, an undo); nil for the
+    /// standard one (`defaultSymbol`).
+    public var symbol: String?
+    /// The one row a failure offers ("Open Privacy & Security Settings"), or a success without
+    /// an undo ("Copy Result").
+    public var fix: Action?
+    /// What puts a success back ("Undo Move"). Its title is the row's.
+    public var undo: Action?
+
+    /// How long an undo stays on offer.
+    public static let undoWindow: TimeInterval = 6
+
+    public init(style: Style, message: String, symbol: String? = nil, fix: Action? = nil, undo: Action? = nil) {
+        self.style = style
+        self.message = message
+        self.symbol = symbol
+        self.fix = fix
+        self.undo = undo
+    }
+
+    public static func failure(_ message: String, symbol: String? = nil, fix: Action? = nil) -> ActionNotice {
+        ActionNotice(style: .failure, message: message, symbol: symbol, fix: fix)
+    }
+
+    public static func success(_ message: String, symbol: String? = nil, fix: Action? = nil, undo: Action? = nil) -> ActionNotice {
+        ActionNotice(style: .success, message: message, symbol: symbol, fix: fix, undo: undo)
+    }
+
+    /// The row's symbol when the notice names none: the warning triangle for a failure, the
+    /// back-turning arrow of Undo for a success.
+    public var defaultSymbol: String {
+        style == .failure ? "exclamationmark.triangle" : "arrow.uturn.backward"
+    }
+
+    /// Fix and undo compare by action id (closures cannot be compared).
+    public static func == (a: ActionNotice, b: ActionNotice) -> Bool {
+        a.style == b.style && a.message == b.message && a.symbol == b.symbol
+            && a.fix?.id == b.fix?.id && a.undo?.id == b.undo?.id
     }
 }
 

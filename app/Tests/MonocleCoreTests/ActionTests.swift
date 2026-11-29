@@ -10,6 +10,25 @@ final class ActionTests: XCTestCase {
         }
     }
 
+    /// `.failed` is a failure notice with no fix; notices compare by their fix's and undo's ids.
+    func testNoticeOutcomes() {
+        XCTAssertEqual(ActionOutcome.failed("No disk").notice, .failure("No disk"))
+        XCTAssertEqual(ActionOutcome.notice(.success("Moved")).notice, .success("Moved"))
+        for plain in [ActionOutcome.dismiss, .keepOpen, .setQuery("x"), .showActions(title: "t", actions: [])] {
+            XCTAssertNil(plain.notice)
+        }
+        let fix = action("fix"), other = action("other")
+        XCTAssertEqual(ActionOutcome.notice(.failure("a", fix: fix)), .notice(.failure("a", fix: action("fix"))))
+        XCTAssertNotEqual(ActionOutcome.notice(.failure("a", fix: fix)), .notice(.failure("a", fix: other)))
+        XCTAssertNotEqual(ActionOutcome.notice(.failure("a", fix: fix)), .notice(.failure("a")))
+        XCTAssertNotEqual(ActionOutcome.notice(.success("a", undo: fix)), .notice(.success("a")))
+        XCTAssertNotEqual(ActionOutcome.notice(.success("a")), .notice(.failure("a")))
+        XCTAssertNotEqual(ActionOutcome.notice(.failure("a")), .failed("a"), "the same notice, told apart as written")
+        XCTAssertEqual(ActionNotice.failure("a").defaultSymbol, "exclamationmark.triangle")
+        XCTAssertEqual(ActionNotice.success("a").defaultSymbol, "arrow.uturn.backward")
+        XCTAssertEqual(ActionNotice.undoWindow, 6)
+    }
+
     func testRegistryOrdersByPriorityAndKind() {
         let registry = ActionRegistry()
         let host = RecordingActionHost()

@@ -13,7 +13,8 @@ public struct RowModel: Equatable {
     /// "⌘1" ... "⌘9" for the first nine visible rows: drawn only when the theme shows shortcuts
     /// (`Theme.List.showsShortcuts`, off by default; the chords work either way). "Tab ⇥"
     /// (`RowLayout.scopeHintText`) on a row that Tab takes into a search scope and "↩" on a
-    /// scope's submit row are always drawn (SPEC 16: that is how the mode is found).
+    /// scope's submit row are always drawn (SPEC 16: that is how the mode is found), and so is
+    /// "⌘Z" on a notice's Undo row (SPEC 24).
     public var hint: String
     public var icon: CGImage?
     public var iconIsTemplate: Bool
@@ -39,9 +40,10 @@ public struct RowModel: Equatable {
         self.isNotice = isNotice
     }
 
-    /// Hints drawn whatever the theme says: they tell how to enter or run a search scope.
+    /// Hints drawn whatever the theme says: they tell how to enter or run a search scope, or
+    /// that Command-Z undoes what was just done.
     static func isScopeHint(_ hint: String) -> Bool {
-        hint == RowLayout.scopeHintText || hint == RowLayout.returnHintText
+        hint == RowLayout.scopeHintText || hint == RowLayout.returnHintText || hint == RowLayout.undoHintText
     }
 
     public static func == (a: RowModel, b: RowModel) -> Bool {
@@ -313,6 +315,8 @@ public final class ResultListView: NSView {
     public var shownRowCount: Int { rows.count }
     /// The rows as drawn: title and hint, for tests.
     public var shownRows: [(title: String, hint: String)] { rows.map { ($0.title, $0.hint) } }
+    /// The rows as drawn, whole, for tests.
+    var shownModels: [RowModel] { rows }
     public var rowHeight: CGFloat { layout?.height ?? 0 }
     /// Total row redraws so far, for tests.
     public var drawCount: Int { slots.reduce(0) { $0 + $1.drawCount } }
@@ -440,6 +444,32 @@ public final class ResultListView: NSView {
         indicatorLayer.removeAnimation(forKey: "fade")
         indicatorRevealed = false
         indicatorLayer.opacity = 0
+    }
+
+    // MARK: Failure shake (SPEC 24)
+
+    static let shakeKey = "shake"
+    /// Two cycles of about 6 pt over a quarter of a second: the refusal a password field gives,
+    /// felt more than watched.
+    static let shakeDuration: CFTimeInterval = 0.25
+    static let shakeOffsets: [CGFloat] = [0, -6, 6, -6, 6, 0]
+
+    /// Shakes the row in `slot` side to side once, as a failed action's answer. Nothing with
+    /// Reduce Motion: the notice's red line says it alone.
+    public func shake(slot: Int) {
+        guard slots.indices.contains(slot), !reduceMotion() else { return }
+        let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")
+        shake.values = Self.shakeOffsets
+        shake.duration = Self.shakeDuration
+        shake.isAdditive = true
+        shake.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        slots[slot].add(shake, forKey: Self.shakeKey)
+    }
+
+    /// The shake running on the row in `slot`, if any. For tests.
+    public func shakeAnimation(slot: Int) -> CAKeyframeAnimation? {
+        guard slots.indices.contains(slot) else { return nil }
+        return slots[slot].animation(forKey: Self.shakeKey) as? CAKeyframeAnimation
     }
 
     private func fadeIndicator() {

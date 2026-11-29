@@ -411,6 +411,7 @@ public enum ThemeColor {
         case "quaternarylabelcolor": return .quaternaryLabelColor
         case "windowbackgroundcolor": return .windowBackgroundColor
         case "systemorangecolor": return .systemOrange
+        case "systemredcolor": return .systemRed
         default: return nil
         }
     }

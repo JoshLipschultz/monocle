@@ -846,6 +846,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     public func present(subject: LauncherSubject) {
         reset()
         self.subject = subject
+        // Rows that take selected text as their query rank first for an abbreviation (SPEC 20).
+        // Worked out once here, so a keystroke pays only a few comparisons per row.
+        pipeline.subjectQueryTargets = actions.queryTargets(for: subject.item)
         redraw()
     }
 
@@ -981,6 +984,15 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         }
     }
 
+    /// Whether the row stood first only by the Instant Send text rule (`PinLevel.subjectQuery`,
+    /// SPEC 20). Its pick is not learned: the rule already puts it there while text is held, and
+    /// two sends of text to Wikipedia must not teach a bare "w" to mean Wikipedia instead of the
+    /// WhatsApp the user opens with it.
+    private func raisedBySubjectRule(_ item: Item, at position: Int) -> Bool {
+        results.indices.contains(position) && results[position].item.id == item.id
+            && results[position].pin == PinLevel.subjectQuery
+    }
+
     private func run(_ action: Action, on item: Item, position: Int) {
         if action.needsConfirmation {
             guard let confirm else {
@@ -997,7 +1009,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             // The pick is reported with the ITEM query, also when the action came from the Tab list.
             // Never for the Instant Send subject itself: its id is one hold's and nothing was
             // typed to find it, so there is nothing to learn (and nothing of it may be stored).
-            if action.countsAsPick, item.id != subject?.item.id {
+            if action.countsAsPick, item.id != subject?.item.id, !raisedBySubjectRule(item, at: position) {
                 pipeline.recordPick(item: item, position: position, actionID: action.id, queryText: effectiveQuery,
                                     date: clock.now())
             }
@@ -1057,6 +1069,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         state.resetAll()
         selectionMovedByKey = false
         subject = nil
+        pipeline.subjectQueryTargets = nil
         fieldText = nil
         content.list.forgetPointer()
         scopeTypedWord = nil

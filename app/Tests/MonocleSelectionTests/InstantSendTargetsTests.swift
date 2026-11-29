@@ -175,6 +175,38 @@ final class InstantSendTargetsTests: XCTestCase {
                                    scopeEntry: ScopeEntry(provider: "webSearch", keyword: "ebay"))))
     }
 
+    /// The rows the pipeline ranks first while text is held (`queryTargets`, SPEC 20): exactly the
+    /// ones Return sends the text to as a query, so the top row never answers "can't be sent".
+    func testQueryTargetsAreTheRowsThatTakeTheTextAsAQuery() throws {
+        let subject = pickUp(text: "monocle history")
+        let takes = try XCTUnwrap(registrar.actions.queryTargets(for: subject.item))
+        let wikipedia = Item(id: ItemID(provider: "webSearch", key: "engine:wikipedia"), kind: .webSearch, title: "Wikipedia",
+                             scopeEntry: ScopeEntry(provider: "webSearch", keyword: "W"))
+        let claudeApp = DestinationRows.app(Fixture.claude)
+        let newChat = Item(id: ItemID(provider: "ai", key: "handoff.claude.newchat"), kind: "ai.command", title: "New Claude Chat")
+        for row in [wikipedia, claudeApp, newChat] {
+            XCTAssertTrue(takes(row), row.title)
+            XCTAssertNotNil(send(to: row), "\(row.title) is ranked first, so Return must send to it")
+        }
+        let rejected: [Item] = [
+            DestinationRows.app(Fixture.viewer),                                       // cannot take text
+            Item(id: ItemID(provider: "webSearch", key: "engine:ebay"), kind: .webSearch, title: "eBay",
+                 scopeEntry: ScopeEntry(provider: "webSearch", keyword: "ebay")),       // not in the table
+            Item(id: ItemID(provider: "webSearch", key: "fallback:w"), kind: .webSearch, title: "Search Wikipedia for \u{201C}w\u{201D}",
+                 scopeEntry: ScopeEntry(provider: "webSearch", keyword: "w", text: "w")), // searches what was typed
+            Item(id: ItemID(provider: "ai", key: "handoff.claude.ask"), kind: SubjectTargets.askKind, title: "Ask Claude: w",
+                 payload: .text("w")),                                                 // stands for what was typed
+            Item(id: ItemID(provider: "ai", key: "handoff.gemini.newchat"), kind: "ai.command", title: "New Gemini Chat"),
+            DestinationRows.folder(Fixture.projects),
+        ]
+        for row in rejected { XCTAssertFalse(takes(row), row.title) }
+    }
+
+    func testFilesAreNoQueryForAnyRow() {
+        let subject = pickUp([Fixture.report])
+        XCTAssertNil(registrar.actions.queryTargets(for: subject.item), "a file subject leaves the ranking as it is")
+    }
+
     func testTextIsNotSentToAnOrdinaryApp() {
         pickUp(text: "hello")
         XCTAssertNil(send(to: DestinationRows.app(Fixture.viewer)))

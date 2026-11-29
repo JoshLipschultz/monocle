@@ -383,6 +383,7 @@ This applies in wave 4's design pass. Where DESIGN.md's row anatomy conflicts, t
 - The header shows the picked-up item (its icon and name, or "3 items", or the first words of the text) with an accent "send" badge on the right.
 - **Tab** lists the item's actions right away: Open, Open With…, Quick Look, Show in Finder, Copy Path, Move to Trash…, Send to Claude…
 - **Typing** searches for where to send it, among apps, folders and actions. "pre" ↩ opens the file in Preview, and a folder moves or copies it there after a confirmation. "claude" ↩ hands it to Claude. "w" plus text-mode searches Wikipedia for selected text.
+- **Ranking with text held:** for an abbreviation (up to 3 characters), the rows that take the text as their query (an enabled engine's own row, Claude) come before apps whose names merely match, so "w" offers Wikipedia before WhatsApp. A learned override wins (an app picked twice running for exactly that text, §13), and so does an inline answer; one pick alone is only a boost and does not. A send to a row this rule put first is not learned, so sending text to Wikipedia with "w" never makes a bare "w" mean Wikipedia. Longer text is ranked by its text score as usual. With files held the order is unchanged.
 - **Escape** drops the item and returns to the normal launcher; Escape again hides the panel.
 
 **Rules**

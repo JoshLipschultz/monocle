@@ -458,6 +458,20 @@ would); the subject itself is never recorded as a pick (its id is one hold's,
 and nothing of it may be stored), also not when an action of its own Tab list
 runs.
 
+The hook also shapes the ranking while text is held. When the launcher shows a
+subject it asks `ActionRegistry.queryTargets(for:)` once for a check of which
+rows take the subject as their query (MonocleSelection: an enabled engine's own
+row, the Claude app and Claude rows other than "Ask Claude: …"; nil for files)
+and hands it to `QueryPipeline.subjectQueryTargets`. After the ranker, the
+pipeline raises those rows to `PinLevel.subjectQuery` (between an ordinary row
+and an answer) for a text of up to three characters outside a scope or
+exclusive keyword, so "w" offers Wikipedia before WhatsApp, while a learned
+override (`PinLevel.learned`) still wins. The check is built once per subject,
+so a keystroke pays a kind compare per row. Every row the check accepts must
+get a send action, or the top row would say it cannot be sent to. The launcher
+does not report a pick of a row standing at `PinLevel.subjectQuery`: the rule
+put it there, and learning it would leak into the ranking with nothing held.
+
 ```swift
 @MainActor
 final class SendToApps: SubjectTargetProvider {

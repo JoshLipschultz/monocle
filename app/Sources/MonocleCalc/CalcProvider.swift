@@ -37,7 +37,7 @@ import CalcKit
 /// every read, and a set is built from them). All of it is two to three orders of magnitude
 /// under the 4 ms keystroke budget, so nothing is cached between keystrokes.
 @MainActor
-final class CalcProvider: Provider, MathsDetecting {
+final class CalcProvider: Provider, MathsDetecting, CalcService {
     static let providerID: ProviderID = "calc"
     static let answerID = ItemID(provider: providerID, key: "answer")
     static let keyword = ProviderKeyword(prefix: "=", requiresSpace: false, exclusive: true, title: "Calculate")
@@ -50,6 +50,8 @@ final class CalcProvider: Provider, MathsDetecting {
     let format: NumberFormat
     /// For the date in a currency answer's subtitle.
     let locale: Locale
+    /// The currency an amount held on its own ("45 usd") is converted to: the region's.
+    let defaultCurrency: String?
     private let rateSource: @MainActor () -> (any CurrencyRateSource)?
     /// The last rates day written out, so typing on does not format the same date again.
     private var ratesNote: (date: Date, text: String)?
@@ -58,10 +60,11 @@ final class CalcProvider: Provider, MathsDetecting {
     /// The row of the latest answer, for `item(for:)`.
     private var lastAnswer: Item?
 
-    init(format: NumberFormat, locale: Locale = .current,
+    init(format: NumberFormat, locale: Locale = .current, defaultCurrency: String? = nil,
          rateSource: @escaping @MainActor () -> (any CurrencyRateSource)? = { nil }) {
         self.format = format
         self.locale = locale
+        self.defaultCurrency = defaultCurrency ?? locale.currency?.identifier
         self.rateSource = rateSource
     }
 
@@ -152,6 +155,51 @@ final class CalcProvider: Provider, MathsDetecting {
               let e = tail.next(), e == "e" || e == "E",
               let digit = tail.next() else { return false }
         return ("0"..."9").contains(digit) || digit == "."
+    }
+
+    // MARK: Held text (design/WAVE6.md "instant-calculate")
+
+    /// Held text longer than this is never read as a calculation: a selection that long is prose.
+    static let heldTextLimit = 200
+    /// Rates older than this are dated in a held answer's subtitle.
+    static let staleRatesAge: TimeInterval = 24 * 3600
+
+    /// `CalcService`: the answer for text selected in another app, asked once when it is held.
+    /// The same gates as a typed query (maths only, nothing trivial, nothing half-typed), plus
+    /// one thing a typed query has no use for: an amount on its own ("45 usd") is converted into
+    /// the default currency, so holding a price shows what it costs here. Cached rates only.
+    func answer(forHeldText raw: String) -> CalcAnswer? {
+        // A long selection (a whole document) is turned away before the trim walks all of it:
+        // generous room for surrounding whitespace, then the exact count below.
+        guard isEnabled, raw.utf16.count <= CalcProvider.heldTextLimit * 4 else { return nil }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.count <= CalcProvider.heldTextLimit, !CalcProvider.isNotASumWhenSelected(text),
+              Calculator.looksLikeMath(text), !CalcProvider.endsInHalfTypedExponent(text) else { return nil }
+        guard var (result, ratesDate) = evaluated(text, forced: false), !result.isPartial else { return nil }
+        var expression = CalcProvider.normalised(text)
+        if result.isTrivial {
+            // A lone number or quantity is not an answer; a lone amount is, once it is converted.
+            guard let target = defaultCurrency, let converted = evaluated(text + " in " + target, forced: false),
+                  converted.ratesDate != nil, !converted.result.isTrivial, !converted.result.isPartial else { return nil }
+            (result, ratesDate) = converted
+            expression += " in " + target
+        }
+        var note: String?
+        if let ratesDate, let now = host?.clock.now(), now.timeIntervalSince(ratesDate) > CalcProvider.staleRatesAge {
+            note = self.note(forRatesOf: ratesDate)
+        }
+        return CalcAnswer(display: result.display, plain: result.plain, expression: expression, ratesNote: note)
+    }
+
+    /// Text that reads as maths when typed on purpose but is something else when found selected
+    /// in a page: numbers joined by hyphens or slashes with no spaces, which in a page are dates,
+    /// phone numbers and ranges far more often than sums ("2026-11-29", "555-1234", "1/2/2026",
+    /// and so also "10/4" and "100-20"), or a percentage alone ("12%"). A held "10 - 3", "10 / 4"
+    /// or "1,299*0.8" is still a sum.
+    static func isNotASumWhenSelected(_ text: String) -> Bool {
+        let digitsAndSeparators = text.allSatisfy { $0.isNumber || $0 == "-" || $0 == "/" || $0 == "." }
+        if digitsAndSeparators, text.contains(where: { $0 == "-" || $0 == "/" }) { return true }
+        return text.hasSuffix("%") && text.dropLast().allSatisfy { $0.isNumber || $0 == "." || $0 == "," }
     }
 
     /// Whether `text` can be typed back in and read as a value (used before putting a result

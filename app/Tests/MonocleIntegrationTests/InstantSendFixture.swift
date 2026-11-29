@@ -24,11 +24,22 @@ enum InstantSendFixture {
     }
 
     static func register(in registrar: ModuleRegistrar) -> InstantSend? {
-        let environment = InstantSendEnvironment(transfer: Transfer(), folders: Folders(),
-                                                 claudeApplication: { AppHarness.claudeApp }, engines: { [] },
-                                                 permissions: Permissions())
+        // The calculator and the templates through the registrar's services, as InstantSendSystem wires them.
+        let environment = InstantSendEnvironment(
+            transfer: Transfer(), folders: Folders(), claudeApplication: { AppHarness.claudeApp }, engines: { [] },
+            permissions: Permissions(),
+            calculate: { [weak registrar] in registrar?.service(CalcService.self)?.answer(forHeldText: $0) },
+            templateActions: { [weak registrar] in registrar?.service(PromptTemplateSource.self)?.templateActions(for: $0) ?? [] })
         InstantSendModule.register(in: registrar, environment: environment)
         return registrar.service(InstantSend.self)
+    }
+
+    /// Makes `text` the live subject, as a hold of selected text would; returned as the launcher shows it.
+    static func pickUp(text: String, in send: InstantSend) -> LauncherSubject {
+        let item = SelectedItem.text(text)
+        let made = InstantSendSubjects.make(item: item, displayTitle: item.displayTitle(), symbolName: item.symbolName,
+                                            files: [], hold: 2)!
+        return send.session.begin(made.subject, made.contents, sourceApp: "Notes")
     }
 
     /// Makes `files` the live subject, as a hold would.

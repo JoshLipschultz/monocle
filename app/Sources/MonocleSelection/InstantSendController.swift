@@ -180,7 +180,7 @@ public final class InstantSendController {
         readTask = Task { [weak self] in
             let result = await InstantSendController.read(coordinator: coordinator, token: token, app: app,
                                                           settings: settings, isDirectory: isDirectory)
-            self?.finish(result.outcome, files: result.files, token: token, generation: gen)
+            self?.finish(result.outcome, files: result.files, app: app, token: token, generation: gen)
         }
     }
 
@@ -194,7 +194,8 @@ public final class InstantSendController {
         return (outcome, InstantSendSubjects.classify(outcome.item, isDirectory: isDirectory))
     }
 
-    private func finish(_ outcome: SelectionOutcome, files: [SubjectFile], token: HoldToken, generation gen: UInt64) {
+    private func finish(_ outcome: SelectionOutcome, files: [SubjectFile], app: SourceApp?, token: HoldToken,
+                        generation gen: UInt64) {
         lastStatus = outcome.status
         guard gen == generation, !Task.isCancelled, !token.isRevoked, panel.isVisible else {
             log("instant send: answer dropped (\(InstantSendController.describe(outcome.status)))")
@@ -206,8 +207,9 @@ public final class InstantSendController {
         case .read:
             guard let made = InstantSendSubjects.make(item: outcome.item, displayTitle: outcome.displayTitle,
                                                       symbolName: outcome.symbolName, files: files, hold: token.id) else { return }
-            session.begin(made.subject, made.contents)
-            panel.present(subject: made.subject)
+            // Held text that is a calculation comes back with its answer for the header (one parse).
+            let shown = session.begin(made.subject, made.contents, sourceApp: app?.name)
+            panel.present(subject: shown)
         case .permissionNeeded(let permission, let status):
             notices.show(PermissionNotice(permission: permission, status: status))
             panel.noticesChanged()

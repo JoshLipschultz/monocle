@@ -46,6 +46,9 @@ final class AIProvider: Provider {
     /// The ask rows of the latest query that had any, by id, for `item(for:)` (at most two).
     private var lastAskItems: [ItemID: Item] = [:]
 
+    /// The prompt templates' rows while Instant Send holds something (PromptTemplates.swift).
+    var templates: PromptTemplateRows?
+
     /// Whether the calculator reads a text as maths (`MathsDetecting`, looked up when a text is
     /// typed): such text gets an answer, or will, and no Ask rows under it.
     private let readsAsMaths: @MainActor (String) -> Bool
@@ -72,6 +75,7 @@ final class AIProvider: Provider {
     /// Availability or the options changed: rebuild the command rows and say so.
     func environmentDidChange() {
         rebuildCommands()
+        templates?.rebuild()
         host?.indexDidChange(id)
     }
 
@@ -119,6 +123,7 @@ final class AIProvider: Provider {
             }
         }
         appendAskRows(query, into: &results)
+        templates?.append(query, into: &results)
     }
 
     private func appendAskRows(_ query: Query, into results: inout [Candidate]) {
@@ -214,7 +219,7 @@ final class AIProvider: Provider {
     func item(for id: ItemID) -> Item? {
         guard id.provider == self.id else { return nil }
         // An ask row carries the typed text, so only the one last issued can be given back.
-        return commands.first { $0.id == id } ?? lastAskItems[id]
+        return commands.first { $0.id == id } ?? lastAskItems[id] ?? templates?.item(for: id)
     }
 }
 

@@ -2072,3 +2072,48 @@ tested, with `setMarkedText` off screen); the
   character typed keeps 17 pt and the accent caret; a chip's × click; ↑↓ over filtered recents;
   ⇧Tab back to the same results; a theme switch while in ask mode; the glass and vibrancy behind
   the panel with the body hidden; Cowork accepting `file=` and the clipboard holding the prompt.
+
+## 17. Held text (wave 6, Stream B: design/WAVE6.md)
+
+What Instant Send offers once selected text is held, and the seams it added. Nothing here runs
+on a plain keystroke beyond an empty-text check (the answer row) and one stored-value read (the
+template rows, only once something is typed).
+
+- **Seams in MonocleCore (`HeldText.swift`).** `HeldSubject` / `HeldSubjectSource` (what Instant
+  Send holds, published by its session); `CalcService` / `CalcAnswer` (MonocleCalc's calculator
+  for held text, cached rates only); `PromptTemplateSource` (MonocleAI's templates as Tab-list
+  rows); `ActionDetail` (an action row's second line, worked out when the row is drawn and kept).
+  `Action.detail`, `ActionHost.showLargeType/speak/saveText` (defaults do nothing; the
+  recording host records them), `SettingsField.multilineColumns` / `.choiceColumns` (pop-up
+  cells), `LauncherSubject.answer`.
+- **Instant Calculate.** `InstantSendSession.begin` asks `CalcService` once for text and returns
+  the subject with its answer. `LauncherController.present(subject:)` now re-queries the empty
+  field when the subject has an answer, so `HeldAnswerProvider` ("instantSend.answer") puts the
+  `.calculation` row first; while the field is empty the header shows "= answer" with the held
+  text as its dimmed second line and no Send badge. Once something is typed the header is the
+  held text again, since Return then sends it; so is it in the Tab list. Return on the row goes through the send hook:
+  Copy Result.
+- **Transforms (kits/TextKit).** Pure `TextTransform`s; `InstantSendTextTargets` builds the held
+  text's Tab list (Copy · answer copies · templates · Ask Claude · transforms · Large Type · Speak
+  · Save as Text File… · engines), for held text up to 10,000 UTF-16 units. A transform whose
+  row depends on its result (case changes, decodes, JSON) is worked out when the list is built;
+  the others have an exact `mayApply` (Sort Lines: an in-order check, not a sort) and are worked
+  out when the row is drawn (`LauncherController.rowModels` reads `action.detail`), cached per
+  subject in the session. No listed row changes nothing.
+- **Large Type** (`MonocleUI/LargeTypeWindow.swift`): `LargeTypeLayout` is the pure sizing;
+  `LargeTypePanel` is a non-activating panel that takes the keyboard and closes on any key, a
+  click, or losing key (the launcher showing again). Text with more than four line breaks gets a
+  line each (a list stays large); only a paragraph too long for that is drawn at the minimum. Speak stops the same way, and the player (and the text in
+  its utterance) is let go whether it finished or was stopped.
+- **Prompt templates** (`MonocleAI/PromptTemplates.swift`): `PromptTemplateRows` makes the rows
+  (through `AIProvider.query`), is a `SubjectTargetProvider` (Return, and the SPEC 20 rule for
+  short text) and the `PromptTemplateSource`. Filling is HandoffKit's `PromptTemplate.fill`; the
+  hand-off is `AskHandoff.submit`. Stored in `Settings.modules["AI"].prompts` (nil: the six
+  built-ins) and `.translateInto`.
+- **Not built, needs another stream's seam:** ⌥Return switching a template's assistant (needs
+  `ActionContext.modifiers`, Stream A); Tab on a template row → Edit in Ask Mode (Tab with a
+  subject always lists the subject's actions, and ask mode keeps held text out, wave 5); group
+  headers in the action list ("Ask Claude", "Transform"; the list has no header rows).
+- **Not verified on screen:** Large Type keeping the keyboard after the launcher hides, Speak's
+  stop on the launcher showing, the Save panel from a non-activating app, the multi-line table
+  cell's Option-Return.

@@ -18,7 +18,10 @@ public enum InstantSendSystem {
             folders: IndexedFolderDestinations(registrar: registrar),
             claudeApplication: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: HandoffApp.claude.bundleIdentifier) },
             engines: { registrar.service(SearchEngineSettingsSource.self)?.engines ?? [] },
-            permissions: SystemPermissions())
+            permissions: SystemPermissions(),
+            // Looked up when used: MonocleCalc and MonocleAI register after Instant Send.
+            calculate: { [weak registrar] text in registrar?.service(CalcService.self)?.answer(forHeldText: text) },
+            templateActions: { [weak registrar] held in registrar?.service(PromptTemplateSource.self)?.templateActions(for: held) ?? [] })
     }
 
     /// The controller over the real readers. The coordinator and the detector both use the

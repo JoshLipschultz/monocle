@@ -55,11 +55,23 @@ public protocol ActionHost: AnyObject {
     func showInfo(_ url: URL)
     /// The ranker in use, for actions such as Forget.
     var ranker: any Ranker { get }
+    /// Shows `text` in huge type across the screen until a key or a click (Large Type,
+    /// design/WAVE6.md "text-actions"). Called by an action that then hides the launcher.
+    func showLargeType(_ text: String)
+    /// Reads `text` aloud with the system voice; showing the launcher again stops it.
+    func speak(_ text: String)
+    /// Asks where to save `text` as a plain-text file (a Save panel proposing `suggestedName`)
+    /// and writes it there. Nothing is written unless the user picks a place.
+    func saveText(_ text: String, suggestedName: String)
 }
 
 public extension ActionHost {
     var isQuickLookShown: Bool { false }
     func closeQuickLook() {}
+    // Wave 6 additions: a host that cannot show them (a test's) does nothing.
+    func showLargeType(_ text: String) {}
+    func speak(_ text: String) {}
+    func saveText(_ text: String, suggestedName: String) {}
 }
 
 /// An `ActionHost` that only writes down what it was asked to do. For tests in
@@ -80,6 +92,9 @@ public final class RecordingActionHost: ActionHost {
         case hide(URL)
         case forceQuit(URL)
         case showInfo(URL)
+        case largeType(String)
+        case speak(String)
+        case saveText(String, suggestedName: String)
     }
     public var effects: [Effect] = []
     public var ranker: any Ranker
@@ -114,6 +129,9 @@ public final class RecordingActionHost: ActionHost {
     public func hideApplication(at url: URL) { effects.append(.hide(url)) }
     public func forceQuitApplication(at url: URL) { effects.append(.forceQuit(url)) }
     public func showInfo(_ url: URL) { effects.append(.showInfo(url)) }
+    public func showLargeType(_ text: String) { effects.append(.largeType(text)) }
+    public func speak(_ text: String) { effects.append(.speak(text)) }
+    public func saveText(_ text: String, suggestedName: String) { effects.append(.saveText(text, suggestedName: suggestedName)) }
 }
 
 /// What the launcher does after an action ran.
@@ -278,12 +296,15 @@ public struct Action: Identifiable, Sendable {
     /// Return shows a further list (Open With…, Search With…, a folder's Move or Copy) or goes
     /// into the item (Browse Into): the row ends in a chevron, as a menu item with a submenu does (SPEC 19).
     public var opensList: Bool
+    /// A second line the action list draws for this row, worked out only once the row is on
+    /// screen (a text transform's result). nil: the row is its title alone, as most are.
+    public var detail: ActionDetail?
     public var perform: @MainActor @Sendable (ActionContext) -> ActionOutcome
 
     public init(id: ActionID, title: String, subtitle: String = "", icon: ItemIcon = .none,
                 isDefault: Bool = false, needsConfirmation: Bool = false, confirmationMessage: String? = nil,
                 confirmationDetail: String? = nil, confirmationButton: String? = nil, isDestructive: Bool = false,
-                losesData: Bool = false, countsAsPick: Bool = true, opensList: Bool = false,
+                losesData: Bool = false, countsAsPick: Bool = true, opensList: Bool = false, detail: ActionDetail? = nil,
                 perform: @escaping @MainActor @Sendable (ActionContext) -> ActionOutcome) {
         self.id = id
         self.title = title
@@ -298,6 +319,7 @@ public struct Action: Identifiable, Sendable {
         self.losesData = losesData
         self.countsAsPick = countsAsPick
         self.opensList = opensList
+        self.detail = detail
         self.perform = perform
     }
 }

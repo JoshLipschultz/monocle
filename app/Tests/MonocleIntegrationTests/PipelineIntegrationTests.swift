@@ -83,7 +83,7 @@ final class PipelineIntegrationTests: XCTestCase {
 
     func testProvidersKeywordsAndPagesDoNotClash() {
         XCTAssertEqual(h.registrar.providers.map(\.id.rawValue),
-                       ["instantSend", "apps", "runningApps", "files", "calc", "websearch", "clipboard", "emoji", "system",
+                       ["instantSend", "instantSend.answer", "apps", "runningApps", "files", "calc", "websearch", "clipboard", "emoji", "system",
                         "settingsPanes", "ai"])
         XCTAssertEqual(h.pipeline.keywordConflicts, [], "two providers claim the same exclusive keyword")
         // No keyword at all is claimed twice, exclusive or not.
@@ -474,9 +474,16 @@ final class PipelineIntegrationTests: XCTestCase {
                                              "files": ["budget", "garden", "~/Projects/"],
                                              "websearch": ["w cats", "example.com", "w", "zzzzqq"],
                                              "clipboard": ["clip ", "clip meeting", "clear clip"],
-                                             "instantSend": [""]]
+                                             "instantSend": [""], "instantSend.answer": [""]]
         // Instant Send's only row is the explainer after a hold that needed a permission.
         h.instantSend?.notices.show(PermissionNotice(permission: .finderAutomation, status: .denied))
+        // The held answer's row shows for held text that is a calculation, on the empty field.
+        if let send = h.instantSend {
+            send.session.calculate = { _ in CalcAnswer(display: "4", plain: "4", expression: "2+2") }
+            let made = InstantSendSubjects.make(item: .text("2+2"), displayTitle: "2+2", symbolName: "text.quote", files: [], hold: 9)!
+            let held = send.session.begin(made.subject, made.contents)
+            send.session.liveSubject = { held }
+        }
         for p in h.registrar.providers {
             _ = p.status
             for text in texts[p.id] ?? ["s"] {

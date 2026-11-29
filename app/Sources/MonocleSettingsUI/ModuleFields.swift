@@ -144,15 +144,28 @@ final class ModuleFieldsModel {
         // The page may have changed since the button was drawn: ask the field as it is now.
         guard let current = fields().first(where: { $0.id == id }) ?? field(id) else { return }
         guard let question = current.confirmation else {
-            current.set(.null)
-            sync()
+            run(current)
             return
         }
         services.confirmer.confirm(question, attachedTo: window()) { [weak self] yes in
-            if yes {
-                current.set(.null)
-                self?.sync()
-            }
+            if yes { self?.run(current) }
+        }
+    }
+
+    /// Runs a button, then reads the fields again, and any table whose stored value the button
+    /// changed (Restore Defaults): tables otherwise keep their rows while on screen, so a row
+    /// just added and not yet filled in elsewhere on the page stays.
+    private func run(_ button: SettingsField) {
+        let before = Dictionary(uniqueKeysWithValues: currentFields.compactMap { field -> (String, JSONValue)? in
+            if case .table = field.kind { return (field.id, field.get()) }
+            return nil
+        })
+        button.set(.null)
+        sync()
+        for field in currentFields {
+            guard case .table(let columns) = field.kind else { continue }
+            let now = field.get()
+            if before[field.id] != now { tables[field.id] = ModuleFieldsModel.rows(now, columns: columns.count) }
         }
     }
 
@@ -257,7 +270,7 @@ final class ModuleFieldsModel {
 
     func addRow(_ id: String) {
         guard let field = field(id), case .table(let columns) = field.kind else { return }
-        tables[id, default: []].append(Array(repeating: "", count: columns.count))
+        tables[id, default: []].append(columns.indices.map { field.choiceColumns[$0]?.first ?? "" })
         listSelection[id] = String((tables[id]?.count ?? 1) - 1)
         writeTable(id)
     }
@@ -565,13 +578,29 @@ struct TableRows: View {
             SelectableRow(isSelected: model.listSelection[id] == String(r), select: { model.listSelection[id] = String(r) }) {
                 HStack(spacing: 8) {
                     ForEach(Array(row.enumerated()), id: \.offset) { c, text in
-                        TextField(columns.indices.contains(c) ? columns[c] : "", text: Binding(
-                            get: { text }, set: { model.editCell(id, row: r, column: c, to: $0) }))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .truncationMode(.middle)
-                            .frame(width: TableRows.width(widths, c))
-                            .help(text)
+                        let title = columns.indices.contains(c) ? columns[c] : ""
+                        let binding = Binding(get: { text }, set: { model.editCell(id, row: r, column: c, to: $0) })
+                        let field = model.field(id)
+                        Group {
+                            if let choices = field?.choiceColumns[c] {
+                                // Fixed choices (a template's Assistant) as a pop-up menu, as System Settings does.
+                                Picker(title, selection: binding) {
+                                    ForEach(choices, id: \.self) { Text($0).tag($0) }
+                                }
+                                .pickerStyle(.menu)
+                            } else if field?.multilineColumns.contains(c) == true {
+                                // A multi-line column (a prompt template) grows with its text, up to six
+                                // lines; Option-Return starts a new line, as the placeholder says.
+                                TextField(title + " (\u{2325}Return for a new line)", text: binding, axis: .vertical)
+                                    .lineLimit(1...6)
+                                    .textFieldStyle(.roundedBorder)
+                            } else {
+                                TextField(title, text: binding).truncationMode(.middle).textFieldStyle(.roundedBorder)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: TableRows.width(widths, c))
+                        .help(text)
                     }
                 }
             }

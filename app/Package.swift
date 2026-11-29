@@ -23,7 +23,7 @@ let featureModules = [
 let kitPackages = [
     "CalcKit", "CurrencyKit", "ActionsKit", "HandoffKit", "SearchKit", "LearningKit",
     "FileIndexKit", "ClipboardKit", "SystemCommandsKit", "SettingsPanesKit", "RunningAppsKit", "EmojiKit",
-    "SelectionKit",
+    "SelectionKit", "TextKit",
 ]
 
 /// Which kit products each module links: (product, package). The first product
@@ -45,8 +45,9 @@ let kitProducts: [String: [(product: String, package: String)]] = [
     "MonocleRunningApps": [("RunningAppsKit", "RunningAppsKit"), ("RunningAppsKitAppKit", "RunningAppsKit")],
     "MonocleEmoji": [("EmojiKit", "EmojiKit")],
     // Instant Send (SPEC 20): hold detection and the selection readers, plus HandoffKit for
-    // "Send to Claude" on several files and "Ask Claude" on selected text.
-    "MonocleSelection": [("SelectionKit", "SelectionKit"), ("SelectionKitSystem", "SelectionKit"), ("HandoffKit", "HandoffKit")],
+    // "Send to Claude" on several files and "Ask Claude" on selected text, and TextKit for held text's transforms.
+    "MonocleSelection": [("SelectionKit", "SelectionKit"), ("SelectionKitSystem", "SelectionKit"), ("HandoffKit", "HandoffKit"),
+                         ("TextKit", "TextKit")],
 ]
 /// Modules that draw their own windows and reuse MonocleUI's themes and icon cache.
 /// (There is no hotkey recorder control in MonocleUI: the settings module builds

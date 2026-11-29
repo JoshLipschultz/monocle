@@ -19,6 +19,9 @@ import CalcKit
 /// up on each maths query and never inside `register`, so the order of the modules does not
 /// matter. Without the service, or without a rate, there is simply no row.
 ///
+/// It also publishes `CalcService` (design/WAVE6.md "instant-calculate"): Instant Send asks it once
+/// when text is held, and shows the answer in the header with a copy row.
+///
 /// Nothing is stored on disk and nothing runs in the background.
 public enum CalcModule: MonocleModule {
     public static let moduleName = "Calc"
@@ -47,14 +50,17 @@ public enum CalcModule: MonocleModule {
 
     /// The same with the number format injected (tests; `register(in:)` takes it from the region settings).
     @MainActor
-    static func register(in registrar: ModuleRegistrar, format: NumberFormat, locale: Locale = .current) {
-        let provider = CalcProvider(format: format, locale: locale) { [weak registrar] in
+    static func register(in registrar: ModuleRegistrar, format: NumberFormat, locale: Locale = .current,
+                         defaultCurrency: String? = nil) {
+        let provider = CalcProvider(format: format, locale: locale, defaultCurrency: defaultCurrency) { [weak registrar] in
             registrar?.service(CurrencyRateSource.self)
         }
         registrar.add(provider: provider)
         registrar.add(actions: CalcActions(provider: provider), for: [.calculation])
         // For the web searches: no fallback search under text that is maths (answered yet or not).
         registrar.provide(MathsDetecting.self, provider)
+        // For Instant Send: the answer for held text, asked once per hold (design/WAVE6.md).
+        registrar.provide(CalcService.self, provider)
 
         // The provider reads the switch once in `start(host:)`; this keeps it current afterwards.
         registrar.settings.observe { [weak provider] _, new in

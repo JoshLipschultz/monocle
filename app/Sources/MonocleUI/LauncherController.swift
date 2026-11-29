@@ -405,9 +405,10 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
                     hint = isUndo ? RowLayout.undoHintText : ""
                     if !isUndo, n.notice.fix?.id == action.id { browsable = true }
                 }
+                // A row's detail (a text transform's result) is worked out here, for visible rows only.
                 out.append(RowModel(key: "action:" + action.id.rawValue,
                                     title: action.needsConfirmation ? LauncherController.withEllipsis(action.title) : action.title,
-                                    subtitle: "", hint: hint,
+                                    subtitle: action.detail?.text ?? "", hint: hint,
                                     icon: icons.image(for: action.icon), iconIsTemplate: icons.isTemplate(action.icon),
                                     iconIsTile: action.icon.isTile, browsable: browsable, isNotice: isNotice))
             }
@@ -433,8 +434,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     }
 
     /// Rows that explain something and whose second line is the next step (Instant Send's
-    /// permission explainer). Named here by kind: MonocleUI does not link the modules.
-    static let explainerKinds: Set<ItemKind> = [ItemKind("instantSend.permission")]
+    /// permission explainer), or says honestly what Return does (a prompt template: "your prompt
+    /// is on the clipboard", SPEC 21). Named here by kind: MonocleUI does not link the modules.
+    static let explainerKinds: Set<ItemKind> = [ItemKind("instantSend.permission"), ItemKind("ai.template")]
 
     /// The header's name for an explainer row on the empty field, in place of "Monocle".
     static let explainerHeaderTitle = "Instant Send"
@@ -619,7 +621,15 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         let hasText = typed.contains { !$0.isWhitespace }
         if let subject {
             if state.scope != nil || content.hasMarkedText { return .field }
-            return .item(headerItem(for: subject.item, name: subject.title, typed: typed, sends: true, notice: headerNotice))
+            // Held text with an answer (design/WAVE6.md "instant-calculate"), while the answer's row
+            // is what Return runs (results, nothing typed): "= 1,039.2" is the name, the text it came
+            // from is dimmed under it (until a notice needs that line), and there is no Send badge,
+            // since Return copies. Once a destination is typed, or in the Tab list (whose Copy is
+            // the held text's), the header is the held text again.
+            let answer = hasText || state.mode != .results ? nil : subject.answer
+            let name = answer.map { "= " + $0 } ?? subject.title
+            let notice = headerNotice ?? answer.map { _ in HeaderNotice(message: subject.title, isFailure: false) }
+            return .item(headerItem(for: subject.item, name: name, typed: typed, sends: answer == nil, notice: notice))
         }
         switch state.mode {
         case .actions:
@@ -999,7 +1009,15 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         // Rows that take selected text as their query rank first for an abbreviation (SPEC 20).
         // Worked out once here, so a keystroke pays only a few comparisons per row.
         pipeline.subjectQueryTargets = actions.queryTargets(for: subject.item)
-        redraw()
+        // Held text with an answer (design/WAVE6.md "instant-calculate"): the empty field is asked
+        // again, so the answer's row, which exists only for this subject, comes first. Once per
+        // hold. A row the user already arrowed to while the read finished stays selected;
+        // otherwise the first row (the answer) is. Every other subject redraws as before.
+        if subject.answer != nil {
+            requery(keeping: state.results.selected > 0 ? selectedItem?.id : nil)
+        } else {
+            redraw()
+        }
     }
 
     /// Drops the subject and returns to the ordinary, empty launcher (Escape does this).

@@ -126,16 +126,25 @@ public struct SettingsField: Identifiable {
     /// For a `.button` that deletes or resets something: the question asked before `set` runs.
     /// Read when the button is pressed, so it can count what is about to go. nil: no question.
     public var confirmation: SettingsConfirmation?
+    /// For a `.table`: the columns whose cells hold several lines (a prompt template). Their
+    /// editor grows with the text and Option-Return starts a new line.
+    public var multilineColumns: Set<Int>
+    /// For a `.table`: the columns whose cells are one of fixed choices (a template's Assistant),
+    /// drawn as pop-up menus. A new row starts on each column's first choice.
+    public var choiceColumns: [Int: [String]]
     public var get: @MainActor () -> JSONValue
     public var set: @MainActor (JSONValue) -> Void
 
     public init(id: String, label: String, help: String = "", kind: Kind, confirmation: SettingsConfirmation? = nil,
+                multilineColumns: Set<Int> = [], choiceColumns: [Int: [String]] = [:],
                 get: @escaping @MainActor () -> JSONValue, set: @escaping @MainActor (JSONValue) -> Void = { _ in }) {
         self.id = id
         self.label = label
         self.help = help
         self.kind = kind
         self.confirmation = confirmation
+        self.multilineColumns = multilineColumns
+        self.choiceColumns = choiceColumns
         self.get = get
         self.set = set
     }

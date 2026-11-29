@@ -37,14 +37,22 @@ public struct InstantSendEnvironment {
     /// Asks for a permission from a deliberate action of the user (Return on the explainer row).
     /// Never called on the hold path.
     public var permissions: any PermissionChecking
+    /// The calculator's answer for held text (MonocleCalc's `CalcService`), asked once per hold.
+    public var calculate: @MainActor (String) -> CalcAnswer?
+    /// The prompt templates for the held subject's Tab list (MonocleAI's `PromptTemplateSource`).
+    public var templateActions: @MainActor (HeldSubject) -> [Action]
 
     public init(transfer: any FileTransferring, folders: any FolderDestinationSource,
                 claudeApplication: @escaping @MainActor () -> URL?, engines: @escaping @MainActor () -> [SearchEngineRow],
-                permissions: any PermissionChecking) {
+                permissions: any PermissionChecking,
+                calculate: @escaping @MainActor (String) -> CalcAnswer? = { _ in nil },
+                templateActions: @escaping @MainActor (HeldSubject) -> [Action] = { _ in [] }) {
         self.transfer = transfer
         self.folders = folders
         self.claudeApplication = claudeApplication
         self.engines = engines
         self.permissions = permissions
+        self.calculate = calculate
+        self.templateActions = templateActions
     }
 }

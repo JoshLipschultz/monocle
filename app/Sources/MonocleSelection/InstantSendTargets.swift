@@ -238,11 +238,12 @@ final class SubjectActions: ActionProvider {
             ctx.host.copyToPasteboard(text)
             return .dismiss
         }]
-        if let claude = environment.claudeApplication(),
-           let ask = SendTargets.sendToClaude(contents, id: "handoff.claude.ask", isDefault: false, countsAsPick: false,
-                                              icon: .fileIcon(path: claude.path)) {
-            list.append(ask)
+        let ask = environment.claudeApplication().flatMap {
+            SendTargets.sendToClaude(contents, id: "handoff.claude.ask", isDefault: false, countsAsPick: false,
+                                     icon: .fileIcon(path: $0.path))
         }
+        // The answer's copies, the templates, the transforms, Large Type, Speak, Save (InstantSendTextTargets.swift).
+        list += InstantSendTextTargets.actions(text: text, session: session, environment: environment, ask: ask)
         // "w" finds Wikipedia: search the enabled engines for the text.
         let words = text.split(whereSeparator: \.isWhitespace).prefix(6).joined(separator: " ")
         for engine in environment.engines() where engine.isEnabled {
@@ -332,6 +333,10 @@ final class SubjectTargets: SubjectTargetProvider {
 
     func sendAction(subject: Item, to context: ActionContext) -> Action? {
         let row = context.item
+        // Held text's answer row (design/WAVE6.md "instant-calculate"): Return copies the answer.
+        if row.id == HeldTextIDs.answerItem {
+            return session.liveAnswer.map(InstantSendTextTargets.copyAnswer)
+        }
         // The subject's own row is not a destination (a folder subject into itself).
         guard row.id.provider != InstantSendIDs.provider, let contents = session.contents(for: subject) else { return nil }
         let name = contents.quotedName

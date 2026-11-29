@@ -13,6 +13,7 @@ public final class InstantSend {
 
     public init(environment: InstantSendEnvironment) {
         self.environment = environment
+        session.calculate = environment.calculate
     }
 }
 
@@ -35,6 +36,10 @@ public enum InstantSendModule: MonocleModule {
         registrar.add(actions: NoticeActions(notices: send.notices, permissions: environment.permissions),
                       for: [InstantSendIDs.noticeKind])
         registrar.add(subjectTargets: SubjectTargets(session: send.session, environment: environment))
+        // Held text (design/WAVE6.md, Stream B): its answer as the first row of the empty field,
+        // and what is held for the modules whose rows exist only while something is (templates).
+        registrar.add(provider: HeldAnswerProvider(session: send.session))
+        registrar.provide(HeldSubjectSource.self, send.session as any HeldSubjectSource)
     }
 }
 

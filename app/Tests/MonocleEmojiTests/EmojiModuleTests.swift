@@ -203,6 +203,8 @@ final class EmojiModuleTests: XCTestCase {
         XCTAssertEqual(f.registry.actions(for: context).map(\.id),
                        [EmojiActions.copyID, EmojiActions.skinToneID, EmojiActions.copyNameID])
         XCTAssertEqual(f.registry.defaultAction(for: context)?.id, EmojiActions.copyID)
+        XCTAssertEqual(f.registry.actions(for: context).filter(\.opensList).map(\.id), [EmojiActions.skinToneID],
+                       "Choose Skin Tone… opens a list: its row ends in a chevron")
 
         guard case .showActions(let title, let tones) = try run(EmojiActions.skinToneID, on: item, query: ":thumbs up", f) else {
             return XCTFail("expected a further list")

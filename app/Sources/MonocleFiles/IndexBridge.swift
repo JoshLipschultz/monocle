@@ -31,6 +31,9 @@ struct FilesEnvironment {
     var sliceBudgetNanoseconds: UInt64 = 500_000
     /// The pause between two slices, during which key presses are handled.
     var slicePause: DispatchTimeInterval = .milliseconds(1)
+    /// How long excluded-folder counts wait for the next change before they are made (SPEC 22),
+    /// so a burst of exclusions is counted in one pass.
+    var exclusionCountDelay: DispatchTimeInterval = .milliseconds(250)
 
     static var live: FilesEnvironment {
         FilesEnvironment(

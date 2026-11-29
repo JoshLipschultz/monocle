@@ -199,6 +199,17 @@ extension Theme {
         t.row.title = text("title", t.row.title)
         t.row.subtitle = text("subtitle", t.row.subtitle)
         t.row.shortcut = text("shortcut", t.row.shortcut)
+        // A file without a caret colour takes its accent rather than Claude's clay from the
+        // fallback: the system accent where its selection follows the system's, otherwise its own
+        // selected-row colour (the caret is the accent, as in any Mac text field). That colour is
+        // taken opaque: a selection is often a faint tint, and a caret drawn in it would vanish.
+        if s.object?["caret"] == nil {
+            if !ThemeColor.isSystem(t.row.selectedBackground), let fill = RGBA(hex: t.row.selectedBackground) {
+                t.search.caret = RGBA(r: fill.r, g: fill.g, b: fill.b, a: 1).hex
+            } else {
+                t.search.caret = ThemeColor.accentToken
+            }
+        }
 
         // Added after the first theme files were written: a file without it still loads.
         // Its default follows the file's own subtitle colour when that is a plain hex colour.
@@ -378,6 +389,8 @@ public struct RGBA: Sendable, Equatable {
 /// Colour tokens: hex, or a system colour by name.
 public enum ThemeColor {
     public static let systemPrefix = "system:"
+    /// The user's accent colour (System Settings > Appearance), the caret's colour in the System themes.
+    public static let accentToken = "system:controlAccentColor"
 
     public static func isSystem(_ token: String) -> Bool { token.lowercased().hasPrefix(systemPrefix) }
 

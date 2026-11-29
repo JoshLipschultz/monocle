@@ -110,14 +110,30 @@ public protocol SearchEngineSettingsSource: AnyObject {
     func setRemembersSearches(_ on: Bool, for id: String) -> String?
     func setShowsSuggestions(_ on: Bool, for id: String) -> String?
     func setFallbackEngine(_ id: String?) -> String?
-    /// Puts back the engines Monocle comes with, as shipped; engines the user added are kept.
-    func restoreDefaults() -> String?
+    /// Puts back the engines Monocle comes with, as shipped; engines the user added are kept. A
+    /// shipped engine whose keyword is now someone else's is given another, and the result says so.
+    func restoreDefaults() -> SearchEngineRestoreResult
     /// Forgets every remembered search on every engine.
     func clearSearchHistory() -> String?
 
     /// Called on the main actor when the table changed by itself (a hand edit read again). One
     /// listener: the page sets it while it is open.
     var onChange: (@MainActor () -> Void)? { get set }
+}
+
+/// What Restore Defaults did, for the line under the engine table.
+public struct SearchEngineRestoreResult: Equatable, Sendable {
+    /// Why nothing was restored, in a sentence; nil when it was done.
+    public var problem: String?
+    /// One sentence on the shipped engines that could not have their own keyword back and what
+    /// they have instead ("“w” is used by My Wiki, so Wikipedia’s keyword is now “w2”."); nil
+    /// when every engine got its own.
+    public var note: String?
+
+    public init(problem: String? = nil, note: String? = nil) {
+        self.problem = problem
+        self.note = note
+    }
 }
 
 public extension SearchEngineSettingsSource {

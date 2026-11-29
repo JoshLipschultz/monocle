@@ -458,6 +458,20 @@ would); the subject itself is never recorded as a pick (its id is one hold's,
 and nothing of it may be stored), also not when an action of its own Tab list
 runs.
 
+The hook also shapes the ranking while text is held. When the launcher shows a
+subject it asks `ActionRegistry.queryTargets(for:)` once for a check of which
+rows take the subject as their query (MonocleSelection: an enabled engine's own
+row, the Claude app and Claude rows other than "Ask Claude: …"; nil for files)
+and hands it to `QueryPipeline.subjectQueryTargets`. After the ranker, the
+pipeline raises those rows to `PinLevel.subjectQuery` (between an ordinary row
+and an answer) for a text of up to three characters outside a scope or
+exclusive keyword, so "w" offers Wikipedia before WhatsApp, while a learned
+override (`PinLevel.learned`) still wins. The check is built once per subject,
+so a keystroke pays a kind compare per row. Every row the check accepts must
+get a send action, or the top row would say it cannot be sent to. The launcher
+does not report a pick of a row standing at `PinLevel.subjectQuery`: the rule
+put it there, and learning it would leak into the ranking with nothing held.
+
 ```swift
 @MainActor
 final class SendToApps: SubjectTargetProvider {
@@ -732,8 +746,10 @@ needed, not inside `register`**. Frozen service protocols:
   else), Command-1 to 9 for the visible rows. It also holds the active search
   scope (`scope`, section 15). The key set is closed (see section 12).
 - `ResultListView`: one `CALayer` per **visible** row, drawn with Core Text,
-  plus a slim position indicator that shows only when there are more results
-  than rows. The indicator sits in the window's padding to the right of the
+  plus a slim position indicator for when there are more results than rows.
+  Like an overlay scroller it is drawn only while the list scrolls
+  (`revealIndicator`, called by the controller on the wheel and when a key moves
+  the window) and fades 0.8 s later; a list at rest shows none. The indicator sits in the window's padding to the right of the
   rows, not on them. Only rows whose content or selection changed are redrawn,
   so the cost of a keystroke is bounded by the visible row count.
 - Text: each line sits on the baseline an AppKit label of the same font would
@@ -1844,7 +1860,9 @@ final class EnginesProvider: Provider {
   are on count.
 - `setPrefix(_:for:)`, `setEnabled(_:for:)`, `restoreDefault(for:)` and
   `restoreAllDefaults()` validate and then write `Settings.keywordOverrides`
-  (the default prefix, in any case, removes the override). The pipeline from
+  (the default prefix, in any case, removes the override). `restoreAllDefaults()`
+  leaves a keyword on its change when something that stays as it is holds its
+  default now, and returns those with the clash, for the row to say. The pipeline from
   `makePipeline` follows the settings, so the next keystroke routes by the new
   keyword and no relaunch or `keywordsDidChange` is needed.
 - A keyword its provider stores itself (an engine's, in SearchKit's table)
@@ -1855,7 +1873,10 @@ final class EnginesProvider: Provider {
   validates first and writes nothing to settings for such a keyword.
   MonocleWebSearch adopts it: an engine keyword renamed on the Keywords page
   is written into SearchKit's table, so the Search Engines page shows the same
-  keyword. Its on/off box on the Keywords page is dimmed (an engine is
+  keyword. Engines are checked against the features' keywords as they are
+  now: a feature word the user renamed or switched off is free for an engine
+  (`WebSearchModel.reserved`), and Restore Defaults on the Search Engines page
+  gives a shipped engine whose keyword is taken another (`RestoredKeyword`). Its on/off box on the Keywords page is dimmed (an engine is
   switched on and off with the engine, on the Search Engines page), and
   `setEnabled` through the catalog is refused with a sentence that says so. An override of an
   engine keyword left in settings by an earlier build is still honoured by the
@@ -1886,7 +1907,12 @@ shown last, and `showIndexManagement()` opens Folders.
   What a folder hides is counted in the provider's catalogue at the moment the
   exclusion takes effect (just before the reconciling rescan removes it) and kept
   next to the snapshot (`Modules/Files/excluded-folder-counts.json`); nothing
-  inside an excluded folder is read, not at launch and not on Rescan Now. The plan
+  inside an excluded folder is read, not at launch and not on Rescan Now. Only the
+  top entries are found on the main thread; the folder links are frozen there
+  (`FileCatalog.Tree`, copy-on-write) and walked on a utility queue once changes
+  pause for `FilesEnvironment.exclusionCountDelay` (250 ms). Meanwhile the status
+  says `isCounting` and the page shows "Counting…"; the result comes through
+  `onChange`. A count still waiting at quit is finished in `stop()`. The plan
   (`FolderExclusions.swift`) resolves each folder once per settings change
   (canonical spelling first, so case and Unicode form match the disk's bytes;
   paths under /Volumes are left as written) and the Tab action reuses it. Code

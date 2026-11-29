@@ -229,6 +229,18 @@ public protocol ActionProvider: AnyObject {
 public protocol SubjectTargetProvider: AnyObject {
     /// The action that sends `subject` to `context.item`, or nil when this provider cannot send it there.
     func sendAction(subject: Item, to context: ActionContext) -> Action?
+
+    /// Which rows take `subject` as their query (an engine's own row searches selected text, Claude
+    /// is handed it), so the pipeline ranks them first for a short abbreviation (SPEC 20,
+    /// `PinLevel.subjectQuery`). Asked once when the subject is shown, not per keystroke: build
+    /// what the test needs here and keep the returned check to a few comparisons per row. Every
+    /// row it accepts must get a send action from `sendAction`, or the top row would answer
+    /// "can't be sent". nil (the default) for a subject that is not a query, such as files.
+    func queryTargets(for subject: Item) -> (@MainActor (Item) -> Bool)?
+}
+
+extension SubjectTargetProvider {
+    public func queryTargets(for subject: Item) -> (@MainActor (Item) -> Bool)? { nil }
 }
 
 /// Actions keyed by item kind.
@@ -333,6 +345,17 @@ public final class ActionRegistry {
             if let a = p.sendAction(subject: subject, to: context) { return a }
         }
         return nil
+    }
+
+    /// The rows that take `subject` as their query: those any registered provider accepts (each
+    /// may know other rows: the app's engines, a test's), or nil when none has any.
+    public func queryTargets(for subject: Item) -> (@MainActor (Item) -> Bool)? {
+        let checks = subjectTargets.compactMap { $0.queryTargets(for: subject) }
+        switch checks.count {
+        case 0: return nil
+        case 1: return checks[0]
+        default: return { row in checks.contains { $0(row) } }
+        }
     }
 }
 

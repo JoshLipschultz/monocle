@@ -90,7 +90,7 @@ final class MixedSnapshotTests: XCTestCase {
         c.handle(.down)
         try await shot("5-emoji")
         XCTAssertEqual(c.content.list.shownRowCount, 9)
-        XCTAssertTrue(c.content.list.isIndicatorVisible)
+        XCTAssertTrue(c.content.list.hasIndicator)
 
         // Plain symbol characters are drawn in the text colour, also on the selected row.
         c.type(":arrow")

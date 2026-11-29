@@ -285,6 +285,36 @@ struct FileCatalog: Sendable {
         }
     }
 
+    // MARK: Counting off the main thread
+
+    /// The folder links alone, frozen as they are now, for counting a subtree on another
+    /// queue. Only these three arrays are shared, not the names or the engine: the next change
+    /// on the main thread copies at most these (copy-on-write), never the match index.
+    struct Tree: Sendable {
+        fileprivate let firstChild: [UInt32]
+        fileprivate let nextSibling: [UInt32]
+        fileprivate let kinds: [UInt8]
+
+        /// The entries at and under `tops`, each once (a nested indexed folder is not counted twice).
+        func subtreeCount(_ tops: [UInt32]) -> Int {
+            var seen = Set<UInt32>()
+            var stack = tops.filter { Int($0) < kinds.count && kinds[Int($0)] != FileCatalog.dead }
+            while let entry = stack.popLast() {
+                guard seen.insert(entry).inserted else { continue }
+                var c = firstChild[Int(entry)]
+                var steps = 0
+                while c != FileCatalog.none, steps <= kinds.count {
+                    if kinds[Int(c)] != FileCatalog.dead { stack.append(c) }
+                    c = nextSibling[Int(c)]
+                    steps += 1
+                }
+            }
+            return seen.count
+        }
+    }
+
+    var tree: Tree { Tree(firstChild: firstChild, nextSibling: nextSibling, kinds: kinds) }
+
     // MARK: Matching
 
     mutating func search(_ text: String, into hits: inout [Hit]) -> Int { engine.query(text, into: &hits) }

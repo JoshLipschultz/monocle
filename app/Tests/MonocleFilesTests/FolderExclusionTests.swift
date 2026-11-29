@@ -19,10 +19,10 @@ final class FolderExclusionTests: XCTestCase {
     }
 
     private func fixture(folders: [String] = ["~/Documents"], events: FilesFixture.Events = .fake,
-                         build: (TempHome) -> Void) async -> FilesFixture {
+                         countDelay: DispatchTimeInterval = .milliseconds(0), build: (TempHome) -> Void) async -> FilesFixture {
         let home = TempHome("monocle-exclude")
         build(home)
-        let f = FilesFixture(home: home, folders: folders, events: events)
+        let f = FilesFixture(home: home, folders: folders, events: events, exclusionCountDelay: countDelay)
         fixtures.append(f)
         await f.start()
         return f
@@ -31,6 +31,7 @@ final class FolderExclusionTests: XCTestCase {
     private func exclude(_ f: FilesFixture, _ folders: [String]) async {
         f.store.update { $0.exclusions.excludedFolders = folders }
         await f.provider.settle()
+        await f.provider.countsSettled()
         await f.provider.lifecycleSettled()
     }
 
@@ -229,6 +230,127 @@ final class FolderExclusionTests: XCTestCase {
         settings.exclusions.excludedFolders = ["~/Documents/Caf\u{E9}"]
         let plan = FolderExclusions.plan(for: settings, home: "/Users/fixture") { $0 }
         XCTAssertEqual(plan.patterns[0]?.map { Array($0.utf8) }, [Array("/Caf\u{E9}".utf8), Array("/Cafe\u{301}".utf8)])
+    }
+
+    // MARK: Counts made off the main thread
+
+    func testTheCountIsMadeAfterTheWaitFromTheListAsItWasAndAnnounced() async throws {
+        let f = await fixture(countDelay: .never) { home in
+            home.file("Documents/keep.txt")
+            home.file("Documents/Old/a.txt")
+            home.file("Documents/Old/Sub/b.txt")
+        }
+        var announced = 0
+        f.provider.onChange = { announced += 1 }
+        f.store.update { $0.exclusions.excludedFolders = ["~/Documents/Old"] }
+        XCTAssertEqual(f.provider.excludedFolders, [ExcludedFolderStatus(path: "~/Documents/Old", isCounting: true)],
+                       "nothing is walked while the settings change: the page shows a placeholder")
+        // The kit's removals reach the catalogue before the wait is over.
+        await f.provider.settle()
+        XCTAssertEqual(f.titles("b.txt"), [])
+        XCTAssertTrue(f.provider.excludedFolders[0].isCounting)
+        let before = announced
+        f.provider.startCounts()
+        await f.provider.countsSettled()
+        XCTAssertEqual(f.provider.excludedFolders, [ExcludedFolderStatus(path: "~/Documents/Old", hiddenCount: 4)],
+                       "counted in the links frozen before the entries left")
+        XCTAssertEqual(announced, before + 1, "the result is announced once")
+        XCTAssertEqual(f.provider.countPasses, 1)
+    }
+
+    func testAQuitDuringTheWaitStillKeepsTheCount() async throws {
+        let f = await fixture(countDelay: .never) { home in
+            home.file("Documents/Old/a.txt")
+            home.file("Documents/Old/Sub/b.txt")
+        }
+        f.store.update { $0.exclusions.excludedFolders = ["~/Documents/Old"] }
+        await f.provider.settle()
+        XCTAssertTrue(f.provider.excludedFolders[0].isCounting)
+        f.quit()
+        await f.launch()
+        XCTAssertEqual(f.provider.excludedFolders, [ExcludedFolderStatus(path: "~/Documents/Old", hiddenCount: 4)],
+                       "finished at quit: after the relaunch the index holds nothing there to count")
+    }
+
+    func testABurstOfExclusionsIsCountedInOnePass() async throws {
+        let f = await fixture(countDelay: .milliseconds(200)) { home in
+            home.file("Documents/A/a.txt")
+            home.file("Documents/B/b.txt")
+            home.file("Documents/C/c.txt")
+        }
+        f.store.update { $0.exclusions.excludedFolders = ["~/Documents/A"] }
+        f.store.update { $0.exclusions.excludedFolders.append("~/Documents/B") }
+        f.store.update { $0.exclusions.excludedFolders.append("~/Documents/C") }
+        await f.provider.settle()
+        await f.provider.countsSettled()
+        XCTAssertEqual(f.provider.excludedFolders.map(\.hiddenCount), [2, 2, 2])
+        XCTAssertEqual(f.provider.countPasses, 1, "each change restarted the wait")
+    }
+
+    func testAnExclusionRemovedWhileItIsCountedLeavesNoCount() async throws {
+        let f = await fixture(countDelay: .milliseconds(100)) { home in
+            home.file("Documents/Old/a.txt")
+            home.file("Documents/Other/b.txt")
+        }
+        f.store.update { $0.exclusions.excludedFolders = ["~/Documents/Old", "~/Documents/Other"] }
+        f.store.update { $0.exclusions.excludedFolders = ["~/Documents/Other"] }
+        await f.provider.settle()
+        await f.provider.countsSettled()
+        XCTAssertEqual(f.provider.excludedFolders, [ExcludedFolderStatus(path: "~/Documents/Other", hiddenCount: 2)])
+        await f.provider.lifecycleSettled()
+        let saved = try JSONDecoder().decode([String: Int].self, from: Data(contentsOf: f.provider.snapshotDirectory
+            .appendingPathComponent(FilesProvider.hiddenCountsFileName)))
+        XCTAssertEqual(saved, ["~/Documents/Other": 2], "a late result does not bring the removed one back")
+    }
+
+    /// The result of a pass already walking is dropped for an exclusion removed meanwhile.
+    /// "Other" shares the pass, so once it is counted the whole result has come back.
+    func testAResultInFlightIsDroppedForAnExclusionRemovedMeanwhile() async throws {
+        let f = await fixture(countDelay: .never) { home in
+            home.file("Documents/Old/a.txt")
+            home.file("Documents/Other/b.txt")
+        }
+        f.store.update { $0.exclusions.excludedFolders = ["~/Documents/Old", "~/Documents/Other"] }
+        await f.provider.settle()
+        f.provider.startCounts()
+        f.store.update { $0.exclusions.excludedFolders = ["~/Documents/Other"] }
+        await f.provider.countsSettled()
+        XCTAssertEqual(f.provider.excludedFolders, [ExcludedFolderStatus(path: "~/Documents/Other", hiddenCount: 2)])
+        XCTAssertEqual(f.provider.countPasses, 1)
+        await f.provider.lifecycleSettled()
+        let saved = try JSONDecoder().decode([String: Int].self, from: Data(contentsOf: f.provider.snapshotDirectory
+            .appendingPathComponent(FilesProvider.hiddenCountsFileName)))
+        XCTAssertEqual(saved, ["~/Documents/Other": 2])
+    }
+
+    /// Removed and added again while its first count is walking: that count belongs to the
+    /// old exclusion and is not taken. The folder has already left the index, so the new one
+    /// has nothing to count and shows no number rather than a stale one.
+    func testAResultInFlightIsNotTakenByTheSameFolderExcludedAgain() async throws {
+        let f = await fixture(countDelay: .never) { home in
+            home.file("Documents/Old/a.txt")
+            home.file("Documents/Other/b.txt")
+        }
+        f.store.update { $0.exclusions.excludedFolders = ["~/Documents/Old", "~/Documents/Other"] }
+        await f.provider.settle()
+        f.provider.startCounts()
+        f.store.update { $0.exclusions.excludedFolders = ["~/Documents/Other"] }
+        f.store.update { $0.exclusions.excludedFolders = ["~/Documents/Other", "~/Documents/Old"] }
+        await f.provider.countsSettled()
+        XCTAssertEqual(f.provider.excludedFolders, [
+            ExcludedFolderStatus(path: "~/Documents/Other", hiddenCount: 2),
+            ExcludedFolderStatus(path: "~/Documents/Old"),
+        ])
+    }
+
+    func testSwitchingFileSearchOffDropsACountInProgress() async throws {
+        let f = await fixture(countDelay: .milliseconds(50)) { home in home.file("Documents/Old/a.txt") }
+        f.store.update { $0.exclusions.excludedFolders = ["~/Documents/Old"] }
+        f.provider.setEnabled(false)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        await f.provider.countsSettled()
+        XCTAssertEqual(f.provider.excludedFolders, [])
+        XCTAssertEqual(f.provider.countPasses, 0, "nothing is walked once the index is gone")
     }
 
     // MARK: Nothing inside an excluded folder is read

@@ -193,7 +193,7 @@ final class ReviewCorrectnessUITests: XCTestCase {
         let c = rig.controller
         c.type("s")
         let list = c.content.list
-        XCTAssertTrue(list.isIndicatorVisible)
+        XCTAssertTrue(list.hasIndicator)
         XCTAssertGreaterThanOrEqual(list.indicatorFrame.minX, list.bounds.width, "the thumb is in the window's padding, not on the rows")
         let padding = CGFloat(Theme.fallback.window.paddingH)
         XCTAssertLessThanOrEqual(list.indicatorFrame.maxX, list.bounds.width + padding - CGFloat(Theme.fallback.window.borderWidth),

@@ -149,12 +149,13 @@ final class FilesFixture {
     private(set) var provider: FilesProvider
     private let useRealEvents: Bool
     private let budget: UInt64
+    private let countDelay: DispatchTimeInterval
 
     /// - Parameter events: `.fake` (the test sends events), `.real` (FSEvents on the temporary folder) or `.none`.
     enum Events { case fake, real, none }
 
     init(home: TempHome = TempHome(), storage: StorageRoot? = nil, folders: [String] = ["~/Documents"], events: Events = .fake,
-         enabled: Bool = true, sliceBudgetNanoseconds: UInt64 = 500_000) {
+         enabled: Bool = true, sliceBudgetNanoseconds: UInt64 = 500_000, exclusionCountDelay: DispatchTimeInterval = .milliseconds(0)) {
         self.home = home
         self.storage = storage ?? TemporaryStorage.make("monocle-files-storage")
         store = SettingsStore(storage: self.storage)
@@ -166,12 +167,13 @@ final class FilesFixture {
         self.events = events == .fake ? FakeEventSource() : nil
         useRealEvents = events == .real
         budget = sliceBudgetNanoseconds
+        countDelay = exclusionCountDelay
         provider = FilesFixture.makeProvider(store: store, storage: self.storage, home: home, fake: self.events,
-                                             real: useRealEvents, budget: budget)
+                                             real: useRealEvents, budget: budget, countDelay: countDelay)
     }
 
     private static func makeProvider(store: SettingsStore, storage: StorageRoot, home: TempHome, fake: FakeEventSource?,
-                                     real: Bool, budget: UInt64) -> FilesProvider {
+                                     real: Bool, budget: UInt64, countDelay: DispatchTimeInterval) -> FilesProvider {
         var environment = FilesEnvironment(
             home: home.path, locale: Locale(identifier: "en_US"),
             makeIndex: { configuration, directory, clock in
@@ -184,6 +186,7 @@ final class FilesFixture {
             },
             removeSnapshot: { try? DirectorySnapshotStorage(directory: $0).remove() })
         environment.sliceBudgetNanoseconds = budget
+        environment.exclusionCountDelay = countDelay
         return FilesProvider(settings: store, storage: storage, clock: FixedClock(date: Date(timeIntervalSince1970: 1_800_000_000)),
                              environment: environment)
     }
@@ -202,7 +205,8 @@ final class FilesFixture {
     func quit() { provider.stop() }
 
     func launch() async {
-        provider = FilesFixture.makeProvider(store: store, storage: storage, home: home, fake: events, real: useRealEvents, budget: budget)
+        provider = FilesFixture.makeProvider(store: store, storage: storage, home: home, fake: events, real: useRealEvents, budget: budget,
+                                             countDelay: countDelay)
         await start()
     }
 

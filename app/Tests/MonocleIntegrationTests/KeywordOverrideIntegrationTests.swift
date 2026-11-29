@@ -1,6 +1,7 @@
 import XCTest
 import MonocleCore
 import MonocleTestSupport
+@testable import MonocleWebSearch
 
 /// The user's keyword changes (SPEC 16, the Keywords table) with every real module registered:
 /// each provider still answers under the new word, as it did under its own, and goes quiet when
@@ -45,6 +46,38 @@ final class KeywordOverrideIntegrationTests: XCTestCase {
         XCTAssertEqual(own("=2+2", "calc").map(\.item.title), calcBefore)
         XCTAssertEqual(own("clip meeting", "clipboard").map(\.item.title), clipBefore)
         XCTAssertEqual(own("quit sl", "runningApps").map(\.item.title), quitBefore)
+    }
+
+    /// Quit renamed, its old word given to a search engine through the same table, then Restore
+    /// Defaults: Quit keeps its new word (saying who has "quit") and the engine keeps "quit".
+    func testAFreedWordAnEngineTookSurvivesRestoreAll() throws {
+        let cat = h.registrar.keywordCatalog
+        XCTAssertNil(cat.setPrefix("close", for: try entry("runningApps", "quit")))
+        XCTAssertNil(cat.setPrefix("quit", for: try entry("websearch", "ebay")), "the old word is free for an engine")
+        let web = try XCTUnwrap(h.webSearch).model
+        XCTAssertEqual(web.keywordByEngine["ebay"], "quit")
+
+        XCTAssertNil(cat.setPrefix("cb", for: try entry("clipboard", "clip")))
+        let kept = cat.restoreAllDefaults()
+        XCTAssertEqual(kept.map(\.entry.provider), ["runningApps"])
+        XCTAssertEqual(kept.first?.problem.message, "“quit” is already used by Search eBay.")
+        XCTAssertEqual(try entry("runningApps", "quit").currentPrefix, "close", "kept, not put on top of the engine")
+        XCTAssertEqual(try entry("clipboard", "clip").currentPrefix, "clip", "the rest are restored")
+        XCTAssertEqual(web.keywordByEngine["ebay"], "quit", "the engine did not lose its keyword")
+    }
+
+    /// A keyword kept on its change can be in the way of another's default in turn: running
+    /// renamed to "status", quit renamed to "running", an engine given "quit". Quit stays on
+    /// "running", so Running stays on "status" too, and no word has two owners.
+    func testRestoreAllKeepsAChainOfChanges() throws {
+        let cat = h.registrar.keywordCatalog
+        XCTAssertNil(cat.setPrefix("status", for: try entry("runningApps", "running")))
+        XCTAssertNil(cat.setPrefix("running", for: try entry("runningApps", "quit")))
+        XCTAssertNil(cat.setPrefix("quit", for: try entry("websearch", "ebay")))
+        let kept = cat.restoreAllDefaults()
+        XCTAssertEqual(Set(kept.map(\.entry.defaultPrefix)), ["quit", "running"])
+        let words = cat.entries.compactMap { $0.currentPrefix?.lowercased() }
+        XCTAssertEqual(words.count, Set(words).count, "one owner per word: \(words)")
     }
 
     func testBrowseIntoKeywordsCannotBeChanged() throws {

@@ -166,6 +166,12 @@ public enum PinLevel {
     /// "Search the web for ...": always below real matches.
     public static let fallback: Int32 = -100
     public static let none: Int32 = 0
+    /// Instant Send with selected text held (SPEC 20): a row that takes the text as its query (an
+    /// engine's own row, Claude), for a short abbreviation. Set by the pipeline, never by a
+    /// provider (`QueryPipeline.subjectQueryTargets`). Above every name match, so "w" offers
+    /// Wikipedia before WhatsApp, which could not take the text; under an answer and under a
+    /// learned pick, so a "w" → WhatsApp the user has taught still wins.
+    public static let subjectQuery: Int32 = 50
     /// An inline answer the provider is sure about (2+2 = 4): above ordinary matches.
     public static let answer: Int32 = 100
     /// A learned pick for exactly this query (the ranker's override): above everything.

@@ -56,6 +56,19 @@ public final class QueryPipeline {
                                                            .webSearch: 6, .folder: 20, .file: 21]
     public static let standardDefaultKindRank = 10
 
+    /// Instant Send with selected text held (SPEC 20): the rows that take the text as their query,
+    /// from `ActionRegistry.queryTargets(for:)`. While it is set, those rows go to
+    /// `PinLevel.subjectQuery` for a text of at most `subjectQueryMaxLength` characters, so "w"
+    /// offers Wikipedia before WhatsApp, an app that could not take the text. The rule is applied
+    /// after the ranker and only raises an ordinary or fallback row, so a learned pick
+    /// (`PinLevel.learned`, an override the user taught for exactly this text) and an answer stay
+    /// above it. Longer text spells a name, and its text score decides as usual. Not inside a
+    /// scope or an exclusive keyword: only one provider answers there. The launcher sets it when it
+    /// shows a subject and clears it when the subject goes; nil (no subject, or files) changes nothing.
+    public var subjectQueryTargets: (@MainActor (Item) -> Bool)?
+    /// The longest text, in characters, that `subjectQueryTargets` raises rows for: an abbreviation.
+    public static let subjectQueryMaxLength = 3
+
     /// The query as the ranker sees it: `raw` as typed; `keyword` set when an exclusive keyword is active.
     public private(set) var query = Query(raw: "")
     public private(set) var results: [Candidate] = []
@@ -255,7 +268,7 @@ public final class QueryPipeline {
         }
         // One provider cannot collide with another's ids; its own duplicates are its own bug.
         if answered > 1 { dedupe(&scratch) }
-        ranker.rerank(query: query, candidates: &scratch)
+        rerank(&scratch)
         results = ranked(scratch)
 
         let gen = generation
@@ -307,7 +320,7 @@ public final class QueryPipeline {
                     if let row = p.candidate(for: id, query: route.query) { fresh.append(row) }
                 }
             }
-            ranker.rerank(query: query, candidates: &fresh)
+            rerank(&fresh)
         }
         var freshByID: [ItemID: Candidate] = [:]
         freshByID.reserveCapacity(fresh.count)
@@ -327,7 +340,7 @@ public final class QueryPipeline {
                     keep = f
                 } else if let route, let c = p.candidate(for: row.item.id, query: route.query) {
                     var one = [c]
-                    ranker.rerank(query: query, candidates: &one)
+                    rerank(&one)
                     keep = one[0]
                 } else {
                     keep = nil  // gone, or it no longer matches
@@ -372,7 +385,7 @@ public final class QueryPipeline {
         var fresh = batch.filter { !shown.contains($0.item.id) }
         dedupe(&fresh)
         guard !fresh.isEmpty else { return }
-        ranker.rerank(query: query, candidates: &fresh)
+        rerank(&fresh)
         let frozen = results.isEmpty ? 0 : min(selectedIndex, results.count - 1) + 1
         let merged = MergePolicy.merge(existing: results, incoming: fresh, frozenCount: frozen, limit: limit,
                                        precedes: precedes)
@@ -380,6 +393,17 @@ public final class QueryPipeline {
         for c in fresh { streamed.insert(c.item.id) }
         results = merged
         onAsyncUpdate?(results)
+    }
+
+    /// The ranker, then the Instant Send rule (`subjectQueryTargets`). Per candidate, like the
+    /// ranker itself, because it is also given single rows and streamed batches.
+    private func rerank(_ rows: inout [Candidate]) {
+        ranker.rerank(query: query, candidates: &rows)
+        guard let takesSubject = subjectQueryTargets, scope == nil, query.keyword == nil,
+              !query.text.isEmpty, query.text.count <= QueryPipeline.subjectQueryMaxLength else { return }
+        for i in rows.indices where rows[i].pin < PinLevel.subjectQuery && takesSubject(rows[i].item) {
+            rows[i].pin = PinLevel.subjectQuery
+        }
     }
 
     /// Reports a committed choice to the ranker.

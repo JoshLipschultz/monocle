@@ -95,6 +95,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         return { item.cancel() }
     }
     private var cancelSettle: (@MainActor () -> Void)?
+    /// Which list `pushRows` last drew: the mode and the depth of nested action lists.
+    private var shownList: (LauncherState.Mode, Int) = (.results, 0)
     /// The text in the field has stood for `settleDelay` without finding anything.
     private var settled = false
     /// The rows that were on screen before a keystroke whose result set is not known yet (a
@@ -246,6 +248,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             Signposts.signposter.endInterval("Engine", engine)
             engineSeconds = CACurrentMediaTime() - t0
             state.results.reset(count: results.count)
+            content.list.concealIndicator()  // a new list, at its top: no thumb (SPEC 13)
             resultsChangedByTyping()
         case .actions:
             filterActions(text)
@@ -339,6 +342,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             shownActions = actionHits.map { allActions[$0.id] }
         }
         state.actions.reset(count: shownActions.count)
+        content.list.concealIndicator()
     }
 
     // MARK: Rows
@@ -522,6 +526,12 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// row count only.
     private func pushRows() {
         if ask.isActive { ask.refresh(); return }  // ASK HOOK: the ask panel covers the body
+        // Another list took the body (into or out of an action list, a further list): it shows
+        // at rest, without the thumb the previous one was showing.
+        if (state.mode, levels.count) != shownList {
+            shownList = (state.mode, levels.count)
+            content.list.concealIndicator()
+        }
         let viewport = state.active
         if viewport.isEmpty, state.mode == .results, !noResultsLineIsDue, let heldRows {
             // The answer to the new text is not known yet: the previous rows stay as a picture.
@@ -720,6 +730,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         asksFirst.removeAll(keepingCapacity: true)
         results = pipeline.setQuery(itemQuery, scope: state.scope)
         state.results.reset(count: results.count)
+        content.list.concealIndicator()
         resultsChangedByTyping()
         if let id, let i = results.firstIndex(where: { $0.item.id == id }) { state.results.select(i) }
         redraw()
@@ -808,9 +819,13 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             if key == .tab { openSubjectActions(); return }
             if key == .escape, state.scope == nil { clearSubject(); return }
         }
+        let topBefore = state.active.top
         switch state.handle(key) {
         case .none: break
-        case .redraw: redraw(recordAs: "select")
+        case .redraw:
+            redraw(recordAs: "select")
+            // A key that carried the window to other rows is a scroll: the thumb shows (SPEC 13).
+            if state.active.top != topBefore { content.list.revealIndicator() }
         case .runDefault(let row): runDefault(row: row)
         case .openActions(let row): openActions(row: row)
         case .runAction(let index): runAction(index: index)
@@ -827,8 +842,10 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         handle(.returnKey)
     }
 
+    /// The wheel or trackpad: the thumb shows while the gesture goes on, also at either end.
     public func scroll(byRows rows: Int) {
         if state.active.scroll(byRows: rows) { redraw() }
+        content.list.revealIndicator()
     }
 
     /// The pointer moved onto a visible row: it becomes the selection (R9).
@@ -846,6 +863,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     public func present(subject: LauncherSubject) {
         reset()
         self.subject = subject
+        // Rows that take selected text as their query rank first for an abbreviation (SPEC 20).
+        // Worked out once here, so a keystroke pays only a few comparisons per row.
+        pipeline.subjectQueryTargets = actions.queryTargets(for: subject.item)
         redraw()
     }
 
@@ -981,6 +1001,15 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         }
     }
 
+    /// Whether the row stood first only by the Instant Send text rule (`PinLevel.subjectQuery`,
+    /// SPEC 20). Its pick is not learned: the rule already puts it there while text is held, and
+    /// two sends of text to Wikipedia must not teach a bare "w" to mean Wikipedia instead of the
+    /// WhatsApp the user opens with it.
+    private func raisedBySubjectRule(_ item: Item, at position: Int) -> Bool {
+        results.indices.contains(position) && results[position].item.id == item.id
+            && results[position].pin == PinLevel.subjectQuery
+    }
+
     private func run(_ action: Action, on item: Item, position: Int) {
         if action.needsConfirmation {
             guard let confirm else {
@@ -997,7 +1026,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             // The pick is reported with the ITEM query, also when the action came from the Tab list.
             // Never for the Instant Send subject itself: its id is one hold's and nothing was
             // typed to find it, so there is nothing to learn (and nothing of it may be stored).
-            if action.countsAsPick, item.id != subject?.item.id {
+            if action.countsAsPick, item.id != subject?.item.id, !raisedBySubjectRule(item, at: position) {
                 pipeline.recordPick(item: item, position: position, actionID: action.id, queryText: effectiveQuery,
                                     date: clock.now())
             }
@@ -1057,8 +1086,10 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         state.resetAll()
         selectionMovedByKey = false
         subject = nil
+        pipeline.subjectQueryTargets = nil
         fieldText = nil
         content.list.forgetPointer()
+        content.list.concealIndicator()
         scopeTypedWord = nil
         suppressedScopeWord = nil
         content.setScope(nil)

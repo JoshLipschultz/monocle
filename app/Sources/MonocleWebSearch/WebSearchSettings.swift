@@ -200,10 +200,15 @@ final class WebSearchSettings {
             engine.suggestionsTemplate = nil
         }
         // Another feature's keyword, as it is spelt now: say whose ("“clip” is already used by Clipboard History").
-        model.readOtherKeywords()
-        if let clash = store.keywordClashes(for: engine.keyword, engineID: existing?.id, reserved: model.features)
-            .first(where: \.isFeatureClash) {
+        let clashes = model.keywordClashes(engine.keyword, engineID: existing?.id)
+        if let clash = clashes.first(where: \.isFeatureClash) {
             slot.problem = WebSearchSettings.fragment(clash.message)
+            return (false, false)
+        }
+        // The store holds only the fixed prefixes, so a shipped feature word not yet freed is refused here.
+        if clashes.contains(where: { $0.kind == .invalid(.reserved) }) {
+            slot.problem = WebSearchSettings.message(for: SearchValidationIssue(field: .keyword, reason: .reserved),
+                                                     engine: engine, table: model.table)
             return (false, false)
         }
         if let issue = store.validate(engine).first {
@@ -235,13 +240,12 @@ final class WebSearchSettings {
         button: "Restore Defaults")
 
     func restoreDefaults() {
-        let store = model.load()
         do {
-            try store.restoreDefaults()
-            model.refresh()
+            // What happened to a shipped engine whose keyword was taken, or nothing.
+            notice = RestoredKeyword.summary(try model.restoreDefaults())
             slots = nil
-            notice = nil
         } catch {
+            model.refresh()
             notice = WebSearchSettings.message(for: error, name: nil)
         }
         generation += 1

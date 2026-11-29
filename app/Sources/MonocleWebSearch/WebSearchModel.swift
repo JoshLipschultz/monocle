@@ -6,17 +6,29 @@ import SearchKit
 /// the immutable snapshot the keystroke path reads, the keywords (each opening the engine's search
 /// scope, SPEC 16) declared to the router, the engines' tiles, and the per-engine search history.
 ///
+/// The other features' keywords as the user spells them now (`WebSearchModel.otherKeywords`).
+struct FeatureKeywords: Equatable {
+    /// Each keyword that is on, under its current spelling and its feature's name.
+    var claimed: [ReservedKeyword] = []
+    /// Words a feature declares but the user renamed it from or switched off (lowercased): no
+    /// longer taken, even when `WebSearchModel.featureDefaults` lists them.
+    var released: Set<String> = []
+}
+
 /// Before `load()` the shipped table answers, with no disk access: `register(in:)` must not read
 /// anything, and the pipeline reads the provider's keywords before it is started. No history is
 /// shown or kept before `load()` either.
 @MainActor
 final class WebSearchModel {
-    /// Prefixes the launcher and its other modules use. An engine cannot take one of them: the
-    /// kit's validation refuses it, and an engine that has one anyway (a hand-edited file) gets
-    /// no keyword. The prefixes of the providers actually registered are added when the table is
-    /// loaded (`otherKeywords`).
-    static let launcherKeywords: Set<String> = ["=", ":", "/", "~", ">", "?", "ask", "claude", "gemini", "emoji",
-                                                "running", "quit", "switch"]
+    /// The launcher's own prefixes, which no feature declares and no setting renames. The store
+    /// is built with these alone, so its validation never refuses a feature word the user freed.
+    static let fixedKeywords: Set<String> = ["/", "~", ">", "?"]
+    /// The other modules' keywords as they ship, held even while their module is not registered
+    /// (so an engine cannot take "ask" that Ask mode would claim on the next launch), but given
+    /// up as soon as the user renames or switches the feature's keyword off (`FeatureKeywords.released`).
+    static let featureDefaults: Set<String> = ["=", ":", "ask", "claude", "gemini", "emoji", "running", "quit", "switch"]
+    /// Every prefix an engine may not take while nothing has been renamed.
+    static let launcherKeywords = fixedKeywords.union(featureDefaults)
 
     /// Typing an engine's keyword and a space enters its scope (SPEC 16: "`ebay lego`, `w cats`").
     /// For a one-letter keyword the router waits for one more character ("w c"). One switch for
@@ -29,7 +41,7 @@ final class WebSearchModel {
 
     private let makeStorage: @MainActor () -> any SearchStorage
     private let makeHistoryStorage: @MainActor () -> any SearchStorage
-    private let otherKeywords: @MainActor () -> [ReservedKeyword]
+    private let otherKeywords: @MainActor () -> FeatureKeywords
     private let now: @MainActor () -> Date
     private let readDisabled: @MainActor () -> Set<String>
     private let writeDisabled: @MainActor (Set<String>) -> Bool
@@ -49,7 +61,8 @@ final class WebSearchModel {
     /// state, so the module keeps it in settings (`modules.WebSearch.disabledEngines`). Read in
     /// `load()`, never in `register`.
     private(set) var disabledEngineIDs: Set<String> = []
-    /// Keywords an engine may not use, lowercased.
+    /// Keywords an engine may not use, lowercased: the fixed prefixes, the shipped feature words
+    /// not released, and every feature keyword as it is spelt now.
     private(set) var reserved = WebSearchModel.launcherKeywords
     /// The other features' keywords with their names, for clash messages ("“clip” is already used by Clipboard History.").
     private(set) var features: [ReservedKeyword] = []
@@ -74,7 +87,7 @@ final class WebSearchModel {
 
     init(makeStorage: @escaping @MainActor () -> any SearchStorage,
          makeHistoryStorage: @escaping @MainActor () -> any SearchStorage = { InMemorySearchStorage() },
-         otherKeywords: @escaping @MainActor () -> [ReservedKeyword] = { [] },
+         otherKeywords: @escaping @MainActor () -> FeatureKeywords = { FeatureKeywords() },
          now: @escaping @MainActor () -> Date = { Date() },
          readDisabled: @escaping @MainActor () -> Set<String> = { [] },
          writeDisabled: @escaping @MainActor (Set<String>) -> Bool = { _ in true }) {
@@ -94,10 +107,10 @@ final class WebSearchModel {
     func load() -> SearchEngineStore {
         if let store { return store }
         readOtherKeywords()
-        // Only the launcher's own prefixes are the store's: the other features' keywords can be
-        // renamed while it is open, so they are checked here (`keywordProblem`, `recompute`)
+        // Only the launcher's fixed prefixes are the store's: the other features' keywords can be
+        // renamed while it is open, so they are checked here (`keywordClashes`, `recompute`)
         // against what they are now, not frozen into the store when it is read.
-        let store = SearchEngineStore(storage: makeStorage(), reservedKeywords: WebSearchModel.launcherKeywords)
+        let store = SearchEngineStore(storage: makeStorage(), reservedKeywords: WebSearchModel.fixedKeywords)
         self.store = store
         if let issue = store.loadIssue { Log.line("websearch: \(WebSearchText.logLine(for: issue))") }
         let history = SearchHistoryStore(storage: makeHistoryStorage())
@@ -167,8 +180,14 @@ final class WebSearchModel {
     var settingsObservation: SettingsStore.Observation?
 
     func readOtherKeywords() {
-        features = otherKeywords()
-        reserved = WebSearchModel.launcherKeywords.union(features.map { $0.keyword.lowercased() })
+        let now = otherKeywords()
+        features = now.claimed
+        reserved = WebSearchModel.reserved(now)
+    }
+
+    /// What an engine may not use given the features' keywords now: a word the user freed is free.
+    static func reserved(_ features: FeatureKeywords) -> Set<String> {
+        fixedKeywords.union(featureDefaults.subtracting(features.released)).union(features.claimed.map { $0.keyword.lowercased() })
     }
 
     /// Another feature's keyword was renamed or switched off: an engine whose keyword it now is
@@ -319,18 +338,50 @@ final class WebSearchModel {
         onSearchesForgotten?(table.engines.map(\.id))
     }
 
+    // MARK: Restore Defaults
+
+    /// Puts the shipped engines back (engines the user added are kept) and gives each one whose
+    /// shipped keyword is now taken another (`RestoredKeyword.resolve`), so none is left without
+    /// one in silence. Returns those engines, for the line the settings page shows.
+    func restoreDefaults() throws -> [RestoredKeyword] {
+        let store = load()
+        readOtherKeywords()
+        let previous = Dictionary(store.table.engines.map { ($0.id, $0.keyword) }, uniquingKeysWith: { first, _ in first })
+        try store.restoreDefaults()
+        let restored = store.table
+        let shipped = restored.engines.filter { store.isDefault(id: $0.id) }
+        let others = restored.engines.filter { !store.isDefault(id: $0.id) && !restored.inactiveEngineIDs.contains($0.id) }
+        let list = RestoredKeyword.resolve(restored: shipped, previous: previous, others: others,
+                                           features: features, reserved: reserved)
+        for r in list where r.outcome != .none {
+            guard var engine = store.table.engine(id: r.engineID) else { continue }
+            engine.keyword = r.given
+            try store.update(engine)
+        }
+        clearDisabled(Set(DefaultEngines.all.map(\.id)))
+        refresh()
+        return list
+    }
+
     // MARK: Keywords
 
     /// Why `keyword` cannot be the keyword of `engineID` (nil for a new engine), in the kit's
     /// words, against the other engines, the launcher's own prefixes and the other features'
     /// keywords; nil when it can.
     func keywordProblem(_ keyword: String, engineID: String?) -> String? {
+        let clashes = keywordClashes(keyword, engineID: engineID)
+        // A feature's keyword is also in `reserved`, so it is reported twice; the sentence that
+        // names the feature is the one to show.
+        return (clashes.first(where: \.isFeatureClash) ?? clashes.first)?.message
+    }
+
+    /// The kit's clashes for `keyword` against the table and the features' keywords as they are
+    /// now (`reserved`, not the store's fixed set), so a renamed feature's old word is free.
+    func keywordClashes(_ keyword: String, engineID: String?) -> [KeywordClash] {
         let store = load()
         readOtherKeywords()
-        let clashes = store.keywordClashes(for: keyword, engineID: engineID, reserved: features)
-        // Another feature's keyword is also in the store's reserved set, so it is reported twice;
-        // the sentence that names the feature is the one to show.
-        return (clashes.first(where: \.isFeatureClash) ?? clashes.first)?.message
+        return SearchValidation.keywordClashes(for: keyword, engineID: engineID, engines: store.table.engines,
+                                               reserved: features, builtIn: reserved)
     }
 }
 

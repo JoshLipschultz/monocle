@@ -300,6 +300,36 @@ final class SubjectTargets: SubjectTargetProvider {
         Action(id: "instantSend.cannotSend", title: title, countsAsPick: false) { _ in .failed(message) }
     }
 
+    /// With text held, the rows `sendAction` sends it to as a query: an engine's own row for an
+    /// enabled engine (its `scopeEntry.text` is empty), Claude's app and MonocleAI's Claude rows
+    /// other than "Ask Claude: <question>" (that row stands for what was typed, not for the
+    /// destination). Not a row about the typed text, nor Gemini: neither takes the subject. The
+    /// Claude app and the engines are looked up once, here.
+    func queryTargets(for subject: Item) -> (@MainActor (Item) -> Bool)? {
+        guard case .text? = session.contents(for: subject) else { return nil }
+        let claude = environment.claudeApplication()?.standardizedFileURL
+        let keywords = Set(environment.engines().filter { $0.isEnabled && $0.urlTemplate.contains("{searchTerms}") }
+            .map { $0.keyword.lowercased() })
+        return { row in SubjectTargets.takesText(row, claude: claude, engineKeywords: keywords) }
+    }
+
+    /// See `queryTargets(for:)`; `claude` is standardized, `engineKeywords` are lowercased.
+    static func takesText(_ row: Item, claude: URL?, engineKeywords: Set<String>) -> Bool {
+        switch row.kind {
+        case .webSearch:
+            guard let entry = row.scopeEntry, entry.text.isEmpty else { return false }
+            return engineKeywords.contains(entry.keyword.lowercased())
+        case .app:
+            // On the keystroke: the bundle's name first, so only a Claude.app is standardized.
+            guard let claude, let app = row.payload.fileURL, app.lastPathComponent == claude.lastPathComponent else { return false }
+            return app.standardizedFileURL.path == claude.path
+        case askKind:
+            return false
+        default:
+            return isClaudeRow(row)
+        }
+    }
+
     func sendAction(subject: Item, to context: ActionContext) -> Action? {
         let row = context.item
         // The subject's own row is not a destination (a folder subject into itself).

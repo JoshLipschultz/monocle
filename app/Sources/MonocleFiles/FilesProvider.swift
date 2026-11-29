@@ -61,6 +61,27 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
     /// the snapshot so it survives a relaunch.
     private var hiddenCounts: [String: Int] = [:]
     static let hiddenCountsFileName = "excluded-folder-counts.json"
+    /// A count still to be made: the entries an exclusion takes out, and the catalogue's links
+    /// frozen just before those entries leave it.
+    private struct CountJob: Sendable {
+        var token: Int
+        var tops: [UInt32]
+        var tree: FileCatalog.Tree
+    }
+    /// Exclusions whose count is being made, with the job that will answer, kept until its
+    /// result is taken (so a quit can still finish it). A result whose token is no longer here
+    /// (the exclusion was removed, or made again) is dropped.
+    private var counting: [String: CountJob] = [:]
+    /// Those of `counting` still waiting out `exclusionCountDelay`, so a burst of changes is
+    /// counted in one pass.
+    private var queuedCounts: Set<String> = []
+    private var countToken = 0
+    private var countTimer = 0
+    /// How many passes of `counter` have been started: the wait coalesces a burst into one.
+    private(set) var countPasses = 0
+    /// Counting walks a whole subtree, tens of thousands of entries for a big folder: never on
+    /// the main thread, where it would hold up a key press in the launcher.
+    private let counter = DispatchQueue(label: "app.monocle.personal.files-excluded-counts", qos: .utility)
 
     // Changes waiting to be applied.
     private var pending: [FileOpBatch] = []
@@ -136,6 +157,14 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
         pending.removeAll()
         pendingBatch = 0
         pendingOp = 0
+        // Counts still being made are finished here: once the folder has left the index there
+        // is nothing to count after a relaunch. Their save is queued ahead of the stop below.
+        if !counting.isEmpty {
+            for (path, job) in counting { hiddenCounts[path] = job.tree.subtreeCount(job.tops) }
+            saveHiddenCounts()
+        }
+        counting = [:]
+        queuedCounts = []
         guard let old = backend else { return }
         backend = nil
         bridge = nil
@@ -216,6 +245,8 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
         rootStatuses = []
         plan = ExclusionPlan()
         hiddenCounts = [:]
+        counting = [:]
+        queuedCounts = []
         let directory = snapshotDirectory, remove = environment.removeSnapshot
         let countsFile = hiddenCountsFile
         lifecycle.async {
@@ -351,7 +382,7 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
             if !e.isInEffect {
                 return ExcludedFolderStatus(path: e.path, problem: FilesText.insideExcludedFolder, isInsideExcludedFolder: true)
             }
-            return ExcludedFolderStatus(path: e.path, hiddenCount: hiddenCounts[e.path])
+            return ExcludedFolderStatus(path: e.path, hiddenCount: hiddenCounts[e.path], isCounting: counting[e.path] != nil)
         }
     }
 
@@ -388,13 +419,16 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
         settings.update { $0.exclusions.excludedFolders.append(normalized) }
     }
 
-    /// Counts, in the catalogue, what each exclusion that takes effect now is about to take out:
-    /// the folder and everything under it, or the indexed folders it is or contains. An
-    /// exclusion that held nothing the catalogue knows (already hidden, not scanned yet) keeps
-    /// no count. Nothing is read from the disk.
+    /// Queues a count, in the catalogue, of what each exclusion that takes effect now is about
+    /// to take out: the folder and everything under it, or the indexed folders it is or
+    /// contains. Here on the main thread only the top entries are looked up (a short path walk)
+    /// and the links frozen, before the kit's removals reach the catalogue; the walk itself runs
+    /// on `counter` once `exclusionCountDelay` has passed with no further change. An exclusion
+    /// that held nothing the catalogue knows (already hidden, not scanned yet) gets no count.
+    /// Nothing is read from the disk.
     private func noteHiddenCounts(_ newPlan: ExclusionPlan) {
         let wasInEffect = Set(plan.exclusions.filter(\.isInEffect).map(\.path))
-        var changed = false
+        var tree: FileCatalog.Tree?
         for e in newPlan.exclusions where e.isInEffect && !wasInEffect.contains(e.path) {
             var tops: [UInt32] = []
             if e.isInsideIndexedFolder {
@@ -405,29 +439,64 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
                 if let entry = catalog.entry(forPath: newPlan.rootsCanonical[r]) ?? catalog.entry(forPath: root) { tops.append(entry) }
             }
             guard !tops.isEmpty else { continue }
-            hiddenCounts[e.path] = subtreeCount(tops)
-            changed = true
+            let frozen = tree ?? catalog.tree
+            tree = frozen
+            countToken += 1
+            counting[e.path] = CountJob(token: countToken, tops: tops, tree: frozen)
+            queuedCounts.insert(e.path)
         }
         let before = hiddenCounts.count
         pruneHiddenCounts(newPlan)
-        if changed || hiddenCounts.count != before { saveHiddenCounts() }
+        if hiddenCounts.count != before { saveHiddenCounts() }
+        if !queuedCounts.isEmpty { scheduleCounts() }
     }
 
-    /// The entries at and under `tops`, each once (a nested indexed folder is not counted twice).
-    private func subtreeCount(_ tops: [UInt32]) -> Int {
-        var seen = Set<UInt32>()
-        var stack = tops
-        while let entry = stack.popLast() {
-            guard seen.insert(entry).inserted else { continue }
-            catalog.forEachChild(of: entry) { stack.append($0) }
+    /// Restarts the wait: the counts are made once changes have stopped for `exclusionCountDelay`.
+    private func scheduleCounts() {
+        countTimer += 1
+        let timer = countTimer
+        DispatchQueue.main.asyncAfter(deadline: .now() + environment.exclusionCountDelay) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.countTimer == timer else { return }
+                self.startCounts()
+            }
         }
-        return seen.count
     }
 
-    /// Only exclusions still in the settings keep a count.
+    /// Internal so tests can end the wait themselves.
+    func startCounts() {
+        let jobs = counting.filter { queuedCounts.contains($0.key) }
+        queuedCounts = []
+        guard !jobs.isEmpty else { return }
+        countPasses += 1
+        let gen = generation
+        counter.async { [weak self] in
+            let counts = jobs.mapValues { (token: $0.token, count: $0.tree.subtreeCount($0.tops)) }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.finishCounts(counts, generation: gen) } }
+        }
+    }
+
+    /// Takes the counts whose exclusion still waits for them, keeps them next to the snapshot
+    /// and tells the Folders page.
+    private func finishCounts(_ counts: [String: (token: Int, count: Int)], generation gen: Int) {
+        guard gen == generation, backend != nil else { return }
+        var changed = false
+        for (path, result) in counts where counting[path]?.token == result.token {
+            counting[path] = nil
+            hiddenCounts[path] = result.count
+            changed = true
+        }
+        guard changed else { return }
+        saveHiddenCounts()
+        onChange?()
+    }
+
+    /// Only exclusions still in the settings keep a count, or wait for one.
     private func pruneHiddenCounts(_ plan: ExclusionPlan? = nil) {
         let paths = Set((plan ?? self.plan).exclusions.map(\.path))
         hiddenCounts = hiddenCounts.filter { paths.contains($0.key) }
+        counting = counting.filter { paths.contains($0.key) }
+        queuedCounts = queuedCounts.filter { paths.contains($0) }
     }
 
     private var hiddenCountsFile: URL { snapshotDirectory.appendingPathComponent(Self.hiddenCountsFileName) }
@@ -582,6 +651,11 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
     }
 
     func resetApplyStats() { applyStats = ApplyStats() }
+
+    /// Waits until no excluded-folder count is still being made.
+    func countsSettled() async {
+        while !counting.isEmpty { try? await Task.sleep(nanoseconds: 500_000) }
+    }
 
     /// The engine alone, without making rows: how many names match.
     func matchCount(_ text: String) -> Int { catalog.search(text, into: &hits) }

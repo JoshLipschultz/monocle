@@ -241,9 +241,41 @@ public final class KeywordCatalog {
     }
 
     /// Every keyword kept in settings as its provider declares it. (Keywords a provider keeps
-    /// itself are its own to restore: the engine table has its own Restore Defaults.)
-    public func restoreAllDefaults() {
-        settings.update { $0.keywordOverrides = [] }
+    /// itself are its own to restore: the engine table has its own Restore Defaults.) A keyword
+    /// whose default another took meanwhile (a search engine given "quit" after Quit was renamed)
+    /// keeps its change, so neither loses its keyword; those are returned with why.
+    @discardableResult
+    public func restoreAllDefaults() -> [(entry: KeywordEntry, problem: KeywordProblem)] {
+        let all = entries
+        let restoring = all.filter { !$0.isManagedByProvider && $0.isChanged && $0.isEditable }
+        let restoringIDs = Set(restoring.map(\.id))
+        var kept: [(entry: KeywordEntry, problem: KeywordProblem)] = []
+        var keptIDs: Set<String> = []
+        // Only what stays as it is can be in the way (the others go back to their defaults,
+        // which never clash with one another as declared). A keyword kept on its change stays
+        // too, so it is checked against again until nothing more is kept.
+        var changed = true
+        while changed {
+            changed = false
+            for entry in restoring where !keptIDs.contains(entry.id) {
+                for other in all where other.id != entry.id && (!restoringIDs.contains(other.id) || keptIDs.contains(other.id)) {
+                    guard let theirs = other.currentPrefix,
+                          let relation = KeywordCatalog.relation(entry.defaultPrefix, entry.requiresSpace, theirs, other.requiresSpace)
+                    else { continue }
+                    kept.append((entry, .clash(prefix: entry.defaultPrefix, other: theirs, title: other.title, relation: relation)))
+                    keptIDs.insert(entry.id)
+                    changed = true
+                    break
+                }
+            }
+        }
+        settings.update { s in
+            s.keywordOverrides.removeAll { o in
+                !all.contains { $0.provider == o.provider && keptIDs.contains($0.id)
+                    && $0.declared.prefix.caseInsensitiveCompare(o.keyword) == .orderedSame }
+            }
+        }
+        return kept
     }
 
     private func handToProvider(_ entry: KeywordEntry, _ prefix: String?) -> KeywordProblem? {

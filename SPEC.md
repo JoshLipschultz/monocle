@@ -241,7 +241,7 @@ Provisional prototype findings (in-process timings, one partial run): ⌥Space r
 
 Defaults chosen for the real app (change any of them):
 - **Panel:** non-activating, pre-created, custom-drawn rows.
-- **More results without more height:** the window keeps a fixed number of visible rows; the engine returns up to 50 and the list scrolls as the selection moves, with a small position indicator.
+- **More results without more height:** the window keeps a fixed number of visible rows; the engine returns up to 50 and the list scrolls as the selection moves, with a small position indicator. Like a macOS overlay scroller, the indicator shows only while the list scrolls (the wheel, or the selection carrying the window off the first page) and fades about 0.8 s after the last scroll; at rest, or with new results, there is none.
 - **Learning (implicit, from picks):** if you type "ch", arrow down and pick Google Chrome, that pick is remembered for "ch". After the same pick twice running it becomes the top result for that query; before that it gets a growing boost. Weaker boosts carry to neighbouring queries ("c", "chr"). Recent and frequent use breaks ties and fades with a 30-day half-life. A "Forget" action undoes a learned pick.
 - **Apps and files** share the matcher but have separate tuning; apps rank ahead of files on equal scores.
 - **Files:** match on the name; modified date orders files with no history.
@@ -255,6 +255,8 @@ Every feature is reviewed against this list before it counts as done.
 - **Standard behaviours work where a Mac user expects them:** ⌘, opens Settings, ⌘Q quits, ⌘W closes windows, Escape backs out one level, standard text editing keys work in the search field (⌥←, ⌘A, ⌘Z, emoji picker, dictation, input methods).
 - **A real Settings window** in the system style (toolbar tabs, native controls, changes apply immediately, no Save button), with a recorder control for the hotkey.
 - **Looks native at rest and in motion:** system materials and concentric corner radii, light and dark appearance, accent colour respected, animations short and interruptible, never blocking input.
+  - Showing is instant; hiding (Escape, an action that dismisses, a click elsewhere) fades the panel out over 0.12 s (audit P7). A show during the fade ends it at once, and with Reduce Motion the panel simply goes.
+  - The search field's caret is the accent: the system accent colour in the System themes, a brand theme's own accent (a theme file with no caret colour takes its accent too).
 - **Accessibility: out of scope** (your call, 28 Nov): no VoiceOver work. Keyboard-only operation stays, since that is the product.
 - **Trustworthy:** asks for a permission only at the moment it is needed and explains why; works with a folder denied; destructive actions confirm; nothing leaves the Mac without it being obvious; clipboard history is off until enabled and skips password managers.
 - **Quiet:** no Dock icon, small memory and energy footprint when idle, launches at login only if asked, never steals focus.
@@ -314,8 +316,11 @@ A single-letter keyword only triggers with a space and at least one more charact
 - **Search Engines:** table of enabled, tile, name, keyword, URL template with `{searchTerms}`.
   - Add and Edit open a sheet that previews the URL for a sample query and validates it.
   - Restore Defaults, choice of fallback engine(s) (default Google), per-engine suggestions switch.
+  - Restore Defaults never leaves a shipped engine without a keyword: it gets its own if free, else keeps the one it had if still free, else the first free variant ("w2"); engines the user added and feature keywords keep theirs. One line under the table says what happened ("“w” is used by My Wiki, so Wikipedia keeps “wiki”.").
   - Clear Search History.
 - **Keywords:** every feature keyword in one table, editable: `:` emoji, `=` maths, `ask` / `claude` / `gemini`, `clip`, `running` / `quit` / `switch`, plus engine keywords. Clashes are shown inline and refused.
+  - Clashes are checked against keywords as they are now: a feature renamed or switched off frees its old word, so an engine can take "quit" once Quit is "close". A shipped feature word stays held while its module is not loaded.
+  - Restore Defaults on this table leaves a feature on its changed word when another now holds its default, and its row says by whom.
   - This needs one Core addition: user keyword overrides in Settings, applied when the router is rebuilt.
 
 ## 17. Roadmap to "feels like Apple made it" (28 Nov)
@@ -359,7 +364,7 @@ The owner prefers LaunchBar's clean list to Alfred's two-line rows: "I do not wa
   - a file's parent folder name (not its path), shown only when two results share a name or when the item is a file;
   - an answer's expression;
   - an engine's "Search …".
-- **A chevron (›) on rows that can be browsed into** (folders, items with sub-items).
+- **A chevron (›) on rows that can be browsed into** (folders, items with sub-items), and on action rows that open a further list (Open With…, Search With…, Choose Skin Tone…), as on a menu item with a submenu.
 - **Thin inset separators between rows,** a full-width rounded selection in the accent colour, and a larger icon (about 32 pt) for a calm, airy list.
 - **No ⌘-digit hints drawn on every row.** ⌘1–9 still work; showing the hints becomes an option.
 - **Header: LaunchBar style (owner chose it, 28 Nov).** The top of the panel shows the selected item's large icon and name, with what you typed right-aligned in small capitals ("CH").
@@ -383,6 +388,7 @@ This applies in wave 4's design pass. Where DESIGN.md's row anatomy conflicts, t
 - The header shows the picked-up item (its icon and name, or "3 items", or the first words of the text) with an accent "send" badge on the right.
 - **Tab** lists the item's actions right away: Open, Open With…, Quick Look, Show in Finder, Copy Path, Move to Trash…, Send to Claude…
 - **Typing** searches for where to send it, among apps, folders and actions. "pre" ↩ opens the file in Preview, and a folder moves or copies it there after a confirmation. "claude" ↩ hands it to Claude. "w" plus text-mode searches Wikipedia for selected text.
+- **Ranking with text held:** for an abbreviation (up to 3 characters), the rows that take the text as their query (an enabled engine's own row, Claude) come before apps whose names merely match, so "w" offers Wikipedia before WhatsApp. A learned override wins (an app picked twice running for exactly that text, §13), and so does an inline answer; one pick alone is only a boost and does not. A send to a row this rule put first is not learned, so sending text to Wikipedia with "w" never makes a bare "w" mean Wikipedia. Longer text is ranked by its text score as usual. With files held the order is unchanged.
 - **Escape** drops the item and returns to the normal launcher; Escape again hides the panel.
 
 **Rules**
@@ -409,6 +415,7 @@ The ask-mode mockups (`design/ask-mockups`) are approved, with one change: **use
 
 Besides choosing which folders are indexed, you can **exclude specific folders inside them** (for example ~/Documents/Archive or ~/Downloads/Old Installers).
 - **Where:** an "Excluded folders" section in Index & Keywords > Folders, with Add… (folder picker) and Remove, listing each path with how many entries it hides.
+- **Counts while the window is open:** the page redraws whenever the index reports a change. A new exclusion shows "Counting…" until its number arrives, and a removed one loses its row at once. Counting runs off the main thread once changes pause for about 250 ms, so typing in the launcher never waits on it. A count is taken from the index's list just before the folder's entries leave it. Nothing inside an excluded folder is indexed or read afterwards (its file-system events are dropped), so later changes inside it do not change its count. A folder the index did not hold when it was excluded shows no count.
 - **From the launcher:** Tab on a folder result offers "Exclude from Index", which asks first. A folder's own excluded state shows in Tab as "Include in Index".
 - **Effect:** excluded folders and everything under them leave the index immediately, through a reconciling rescan, and stay out across relaunches and file-system events. Excluding takes precedence over including.
 - **Storage:** Settings `exclusions.excludedFolders` holds tilde-abbreviated paths; the existing name and pattern rules stay as they are.

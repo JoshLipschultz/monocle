@@ -49,7 +49,7 @@ final class EmojiActions: ActionProvider {
         if entry.supportsSkinTone {
             list.append(Action(id: EmojiActions.skinToneID, title: "Choose Skin Tone…",
                                subtitle: "Copies the tone you pick and remembers it for this emoji",
-                               icon: .symbol("hand.raised")) { _ in
+                               icon: .symbol("hand.raised"), opensList: true) { _ in
                 guard let searcher = store.searcher else { return .failed("Emoji are not loaded yet") }
                 let current = searcher.skinTone(for: entry)
                 let forms = searcher.variants(of: entry)

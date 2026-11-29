@@ -343,6 +343,13 @@ final class ActionsModuleTests: XCTestCase {
         XCTAssertEqual(host.effects, [.openWith(url(file), application: second)])
     }
 
+    /// Only the rows whose Return opens a further list (Open With…) or goes into the item (Browse
+    /// Into) say so, and the row draws them with a submenu chevron (SPEC 19).
+    func testOnlyRowsThatOpenAListSayTheyDo() throws {
+        XCTAssertEqual(list(try makeFile()).filter(\.opensList).map(\.id.rawValue), ["openWith"])
+        XCTAssertEqual(list(try makeFolder()).filter(\.opensList).map(\.id.rawValue), ["browseInto", "openWith"])
+    }
+
     func testOpenWithWithoutApplicationsFails() throws {
         let file = try makeFile()
         XCTAssertEqual(run("openWith", on: file), .failed("No application can open “Fixture Notes.txt”"))

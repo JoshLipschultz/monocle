@@ -12,10 +12,14 @@ final class LauncherPanel: NSPanel {
     /// so the keystroke interval starts at the event instead of the text change.
     var keyDownWillDispatch: ((NSEvent) -> Void)?
     var keyDownDidDispatch: (() -> Void)?
+    /// The panel is fading out (`PanelHideFade`): keys are dropped, not typed into a launcher
+    /// that is going away.
+    var isClosing = false
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override func sendEvent(_ event: NSEvent) {
         guard event.type == .keyDown else { return super.sendEvent(event) }
+        if isClosing { return }
         keyDownWillDispatch?(event)
         defer { keyDownDidDispatch?() }
         // Command chords are caught here, before the window dispatches the key: the panel does
@@ -55,6 +59,8 @@ public final class PanelController: NSObject, NSWindowDelegate {
     let panel: LauncherPanel
     private var appliedScale: CGFloat = 0
     private var theme: Theme
+    /// The fade on hiding; internal so tests can give it their own animator.
+    let hideFade = PanelHideFade()
 
     public init(launcher: LauncherController, theme: Theme, recorder: LatencyRecorder?) {
         self.launcher = launcher
@@ -97,7 +103,9 @@ public final class PanelController: NSObject, NSWindowDelegate {
         launcher.content.displayNow()
     }
 
-    public var isVisible: Bool { panel.isVisible }
+    /// On screen and not on its way out: a panel that is fading counts as hidden, so the shortcut
+    /// shows it again rather than hiding it twice.
+    public var isVisible: Bool { panel.isVisible && !hideFade.isFading }
     private var scale: CGFloat { panel.screen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
 
     // MARK: Theme and geometry
@@ -167,11 +175,21 @@ public final class PanelController: NSObject, NSWindowDelegate {
 
     /// The hotkey handler calls this with the time it was entered.
     public func toggle(handlerEntry: Double, eventAgeMs: Double? = nil) {
-        if panel.isVisible { hide() } else { show(handlerEntry: handlerEntry, eventAgeMs: eventAgeMs) }
+        if PanelController.toggleHides(onScreen: panel.isVisible, fading: hideFade.isFading) {
+            hide()
+        } else {
+            show(handlerEntry: handlerEntry, eventAgeMs: eventAgeMs)
+        }
     }
+
+    /// The shortcut hides a panel that is up, and shows one that is hidden or fading out: a
+    /// press during the fade brings the panel straight back.
+    static func toggleHides(onScreen: Bool, fading: Bool) -> Bool { onScreen && !fading }
 
     public func show(handlerEntry t0: Double = CACurrentMediaTime(), eventAgeMs: Double? = nil, fromHotkey: Bool = true) {
         let interval = Signposts.signposter.beginInterval("HotkeyToShown")
+        // Back mid-fade: the fade ends here (with its reset) instead of holding the show up.
+        hideFade.finishNow(panel)
         positionPanel()
         panel.orderFrontRegardless()
         panel.makeKey()
@@ -192,10 +210,20 @@ public final class PanelController: NSObject, NSWindowDelegate {
         launcher.launcherDidShow()
     }
 
+    /// Fades the panel out (P7) and then resets the launcher, so the next show has nothing to
+    /// compute and looks like the first. The reset waits for the fade: done at once, it would
+    /// change the rows and the panel's height while they are still fading.
     public func hide() {
-        guard panel.isVisible else { return }
-        panel.orderOut(nil)
-        // Reset now so the next show has nothing to compute and looks like the first.
+        guard isVisible else { return }
+        panel.isClosing = true
+        panel.ignoresMouseEvents = true
+        hideFade.begin(panel) { [weak self] in self?.didHide() }
+    }
+
+    /// The panel is gone (ordered out, or about to show again): back to the empty state.
+    private func didHide() {
+        panel.isClosing = false
+        panel.ignoresMouseEvents = false
         launcher.reset()
         onDidHide?()
     }

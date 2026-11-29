@@ -57,7 +57,7 @@ public enum ActionsModule: MonocleModule {
         func options() -> Options { settings.settings.moduleSettings(moduleName, as: Options.self) ?? Options() }
 
         let provider = ContextualActions(terminalApplication: { options().resolvedTerminal { exists($0) } }, home: home)
-        registrar.add(actions: provider, for: [.file, .folder, .app])
+        registrar.add(actions: provider, for: [.file, .folder, .app, .project])
 
         // The page's one setting is about folder rows, which come from the file index. Until a
         // module provides one (`IndexStatusSource`) the page has no fields, and the settings

@@ -387,7 +387,8 @@ final class SubjectTargets: SubjectTargetProvider {
                                             countsAsPick: true)
             open.title = "Open \(name) with \(SendTargets.appName(app))"
             return open
-        case (.folder, .files(let files)):
+        case (.folder, .files(let files)), (.project, .files(let files)):
+            // A project is a folder too: its plain folder row is left out of search in its favour.
             // Not into one of the items, nor into the folder they are all in already (the
             // transfer would refuse after the user confirmed: the row says it cannot go there).
             guard let folder = row.payload.fileURL, folder.isFileURL, SendTargets.canReceive(folder, files),
@@ -396,6 +397,14 @@ final class SubjectTargets: SubjectTargetProvider {
                                                 countsAsPick: true, transfer: environment.transfer)
             move.title = "Move or Copy \(name) Here"
             return move
+        case (.shortcut, _):
+            // A shortcut takes the files, or the text, as its input (MonocleShortcuts, through Core).
+            let input: SubjectInput
+            switch contents {
+            case .files(let files): input = .files(files.map(\.url))
+            case .text(let text): input = .text(text)
+            }
+            return environment.inputTarget()?.sendAction(input, to: row)
         default:
             // Text has no destination among apps and folders; nothing goes to a file, an answer or a command.
             return nil

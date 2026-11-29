@@ -2,8 +2,10 @@ import Foundation
 import HandoffKit
 import MonocleCore
 
-/// "Send to Claude" on files and folders, "Open in Claude Code" on folders. Added to kinds that
-/// MonocleActions owns, so nothing here is ever the default: Return keeps opening the item.
+/// "Send to Claude" on files, folders and projects, "Open in Claude Code" on folders (a project's
+/// own "Start Claude Code Session" shares its id and stands for it). Added to kinds that
+/// MonocleActions or MonocleProjects own, so nothing here is ever the default: Return keeps
+/// opening the item.
 /// Shown only while Claude is installed.
 @MainActor
 final class FileHandoffActions: ActionProvider {
@@ -14,7 +16,8 @@ final class FileHandoffActions: ActionProvider {
     func actions(for context: ActionContext) -> [MonocleCore.Action] {
         guard let url = context.item.payload.fileURL, url.isFileURL else { return [] }
         environment.refreshAvailabilityIfStale()
-        let isFolder = context.item.kind == .folder
+        // A project is a folder that holds a repository.
+        let isFolder = context.item.kind == .folder || context.item.kind == .project
         let path = url.path
         let environment = self.environment
         return HandoffCatalog.actions(for: isFolder ? .folder : .files, availability: environment.availability,

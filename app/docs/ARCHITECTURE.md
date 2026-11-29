@@ -2072,3 +2072,43 @@ tested, with `setMarkedText` off screen); the
   character typed keeps 17 pt and the accent caret; a chip's × click; ↑↓ over filtered recents;
   ⇧Tab back to the same results; a theme switch while in ask mode; the glass and vibrancy behind
   the panel with the body hidden; Cowork accepting `file=` and the clipboard holding the prompt.
+
+## 17. Developer projects and Shortcuts (wave 6, Stream D)
+
+- **Seams (`MonocleCore/SourceSeams.swift`).** `RepositoryFolderSource` (published by MonocleFiles):
+  the indexed folders that hold a `.git`, a change callback fired after an applied batch, and
+  `hidesRepositoryFolderRows`, which MonocleProjects sets so file search leaves those folder rows
+  out (search and learned-pick lookups only; Browse Into still lists them). `SubjectInputTarget`
+  (published by MonocleShortcuts): the send action for a row that takes Instant Send's held files
+  or text as input; `SubjectTargets` reaches it through `InstantSendEnvironment.inputTarget` in
+  its one `(.shortcut, _)` case.
+- **Row details.** `ModuleRegistrar.add(rowDetail:for:)` gives a kind a trailing text made when a
+  row is drawn; the pipeline carries them (`QueryPipeline.rowDetail(for:)`) and
+  `LauncherController.rowModels` asks it before its own `secondaryText`. Projects draw the branch
+  there from memory (`BranchReader.cachedHead`): a row drawn first this show queues its HEAD
+  check, the draw's rows are checked together on a utility task, and `indexDidChange("projects")`
+  redraws when a branch changed, so no keystroke touches the disk. `nameSharedTitles` puts the
+  folder before such a detail when two browsable rows share a name ("work · main"). The shortcut
+  failure row draws why it failed, the result row "Copy Result".
+- **A project is a folder too.** ProjectActions registers at priority 10 for `.project`;
+  MonocleActions (`ContextualActions`, which maps `.project` to the kit's folder but never marks
+  its Open default), MonocleAI (FileHandoffActions, AskAboutActions; `AskAttachment` takes a
+  project as a folder) and MonocleFiles (ExcludeFolderActions) also register for `.project`. The
+  rows both would list share ids (`.open`, `.showInFinder`, `copyPath`, `openInTerminal`,
+  `browseInto`, HandoffKit's `handoff.claude.code`), so the registry keeps the project's row once.
+- **FileIndexKit.** A `flags` column (bit `EntryFlags.repository`) set from the directory listing
+  (`DirectoryListing.holdsGitMarker`, `CrawlResult.flags`/`topIsRepository`, the FTS path too),
+  persisted in snapshot version 2; an event whose last component is `.git` with a create, remove
+  or rename flag marks its folder dirty. The bridge sends `FileOp.setRepository` with every
+  folder change; `FileCatalog.repositories` and `repositoriesVersion` (bumped by flag changes and
+  folder renames) drive `onRepositoriesChange`.
+- **Keys.** Both `cc` (Claude Code, projects) and `sc` (Shortcuts) are non-exclusive word keywords
+  with scopes that enter when typed, like the engines. `LauncherController.isBrowsable` takes
+  `.project` as well as `.folder` (chevron, →).
+- **Shortcut output.** Every run passes `--output-path`; only Run and Copy Result adds
+  `--output-type public.plain-text` (`ShortcutRunRequest.outputAsText`), so an image result cannot
+  fail a plain run. `ShortcutRunJob.readOutput` keeps a result only when it is UTF-8.
+- **Not verified**: the `shortcuts` tool's real output format and repeated `--input-path` (read
+  from its help text only), a real run's text output, what the tool writes for a non-text result
+  without `--output-type`, Claude's Code session opening on a folder
+  from `claude://code/new?folder=`, and anything on screen (the branch drawn dimmed, the chevron).

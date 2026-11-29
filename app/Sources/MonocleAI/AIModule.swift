@@ -62,7 +62,7 @@ public enum AIModule: MonocleModule {
         registrar.setKindRank(commandKindRank, for: .aiCommand)
         registrar.setKindRank(promptKindRank, for: .aiPrompt)
         registrar.add(actions: AIRowActions(environment: environment, provider: provider), for: [.aiPrompt, .aiCommand])
-        registrar.add(actions: FileHandoffActions(environment: environment), for: [.file, .folder])
+        registrar.add(actions: FileHandoffActions(environment: environment), for: [.file, .folder, .project])
         let askField = registerAsk(in: registrar, environment: environment)  // ASK HOOK (AskHandoffService.swift)
 
         let names = HandoffApp.allCases.map(\.displayName)

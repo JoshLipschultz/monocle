@@ -56,6 +56,13 @@ public final class QueryPipeline {
                                                            .webSearch: 6, .folder: 20, .file: 21]
     public static let standardDefaultKindRank = 10
 
+    /// Trailing texts made when a row is drawn, by kind (`ModuleRegistrar.add(rowDetail:for:)`).
+    public var rowDetails: [ItemKind: @MainActor (Item) -> String] = [:]
+
+    /// The trailing text a module gives this row, or nil when its kind has none registered (the
+    /// launcher then decides by itself). Called by the launcher for visible rows only.
+    public func rowDetail(for item: Item) -> String? { rowDetails[item.kind]?(item) }
+
     /// Instant Send with selected text held (SPEC 20): the rows that take the text as their query,
     /// from `ActionRegistry.queryTargets(for:)`. While it is set, those rows go to
     /// `PinLevel.subjectQuery` for a text of at most `subjectQueryMaxLength` characters, so "w"

@@ -70,9 +70,10 @@ final class AskHandoffService: AskHandoff {
     }
 }
 
-/// "Ask Claude about this" in the Tab list of files and folders: ask mode for Claude with the
-/// item as a chip (SPEC 15). Shown while Claude is installed and a launcher is listening. Never
-/// the default (MonocleActions owns those kinds) and never a pick: nothing was handed over yet.
+/// "Ask Claude about this" in the Tab list of files, folders and projects: ask mode for Claude
+/// with the item as a chip (SPEC 15). Shown while Claude is installed and a launcher is
+/// listening. Never the default (MonocleActions and MonocleProjects own those kinds) and never a
+/// pick: nothing was handed over yet.
 @MainActor
 final class AskAboutActions: ActionProvider {
     static let actionID = ActionID(rawValue: "ask.claude.about")
@@ -106,7 +107,7 @@ extension AIModule {
         let service = AskHandoffService(environment: environment,
                                         recents: AskRecentsStore(file: AskRecentsStore.file(in: registrar.storage)))
         registrar.provide(AskHandoff.self, service as any AskHandoff)
-        registrar.add(actions: AskAboutActions(environment: environment, service: service), for: [.file, .folder])
+        registrar.add(actions: AskAboutActions(environment: environment, service: service), for: [.file, .folder, .project])
         return SettingsField(
             id: "recentPrompts", label: "Recent prompts",
             help: "Ask mode offers the prompts you handed over before. They are kept on this Mac only.",

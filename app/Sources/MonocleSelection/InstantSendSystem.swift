@@ -18,7 +18,8 @@ public enum InstantSendSystem {
             folders: IndexedFolderDestinations(registrar: registrar),
             claudeApplication: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: HandoffApp.claude.bundleIdentifier) },
             engines: { registrar.service(SearchEngineSettingsSource.self)?.engines ?? [] },
-            permissions: SystemPermissions())
+            permissions: SystemPermissions(),
+            inputTarget: { [weak registrar] in registrar?.service(SubjectInputTarget.self) })
     }
 
     /// The controller over the real readers. The coordinator and the detector both use the

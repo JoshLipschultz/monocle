@@ -21,7 +21,9 @@ import ActionsKit
 ///   `ActionID.open` and `.showInFinder`: the ids MonocleApps uses, so for an app the registry
 ///   keeps MonocleApps' two rows and drops these.
 /// - **Default.** Open is marked default for files and folders (this module owns those kinds),
-///   never for apps.
+///   never for apps or projects. A project (a folder holding a git repository, MonocleProjects)
+///   gets a folder's list, so a repository keeps Open With, Get Info, Move to Trash and the rest
+///   it had as a folder row; its Return is MonocleProjects' (Claude Code, an editor or Finder).
 /// - **Running the action** looks at the disk again, so an item that went away or an app that
 ///   quit in the meantime gives a one-line notice, not a silent nothing.
 @MainActor
@@ -63,7 +65,7 @@ public final class ContextualActions: ActionProvider {
         var capabilities: ActionCapabilities = [.quickLook, .openWith]
         if terminal != nil { capabilities.insert(.terminal) }
 
-        let ownsKind = kind != .app
+        let ownsKind = kind != .app && context.item.kind != .project
         let defaultID = ownsKind ? catalogue.defaultAction(for: state, capabilities: capabilities)?.id : nil
         var list: [MonocleCore.Action] = []
         for action in catalogue.actions(for: state, capabilities: capabilities, usage: nil) where Self.supported.contains(action.id) {
@@ -277,7 +279,7 @@ public final class ContextualActions: ActionProvider {
         switch kind {
         case .app: return .app
         case .file: return .file
-        case .folder: return .folder
+        case .folder, .project: return .folder
         default: return nil
         }
     }

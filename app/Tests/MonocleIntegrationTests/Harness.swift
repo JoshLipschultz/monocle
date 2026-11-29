@@ -25,6 +25,8 @@ import SystemCommandsKit
 @testable import MonocleWebSearch
 import MonocleSelection
 import SelectionKit
+@testable import MonocleProjects
+@testable import MonocleShortcuts
 
 let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 let shippedThemes = packageRoot.appendingPathComponent("Themes")
@@ -146,7 +148,8 @@ final class AppHarness {
 
     /// The registration order this harness uses: the names in `allModules`, in order.
     static let moduleOrder = ["InstantSend", "Apps", "RunningApps", "Files", "Calc", "Currency", "WebSearch", "Clipboard", "Emoji",
-                              "SystemCommands", "SettingsPanes", "Actions", "AI", "InstantSendTargets", "Learning", "SettingsUI"]
+                              "SystemCommands", "SettingsPanes", "Projects", "Shortcuts", "Actions", "AI", "InstantSendTargets", "Learning",
+                              "SettingsUI"]
 
     let storage: StorageRoot
     let settings: SettingsStore
@@ -178,6 +181,11 @@ final class AppHarness {
     private(set) var registered: [String] = []
     /// Instant Send over fakes (see InstantSendFixture.swift); no subject until a test makes one.
     private(set) var instantSend: InstantSend?
+    /// Projects over the file index alone (no project folders are looked into).
+    private(set) var projects: ProjectsProvider?
+    /// Shortcuts over a fake library (empty until a test installs some) and a recording runner.
+    private(set) var shortcuts: ShortcutsProvider?
+    let shortcutsRunner = RecordingShortcutsRunner()
 
     static let runningApps: [RunningApp] = [
         RunningApp(pid: 101, bundleID: "fixture.safari", name: "Safari",
@@ -241,6 +249,8 @@ final class AppHarness {
                 SystemCommandsModule.register(in: registrar, control: systemControl, stateQuery: stateQuery)
                 system = registrar.providers.last as? SystemCommandsProvider
             case "SettingsPanes": SettingsPanesModule.register(in: registrar, scanner: nil)
+            case "Projects": projects = FixtureRegistration.projects(in: registrar, home: home)
+            case "Shortcuts": shortcuts = FixtureRegistration.shortcuts(in: registrar, runner: shortcutsRunner)
             case "Actions":
                 // The made-up home folder, as the file index spells it; Terminal "exists".
                 ActionsModule.register(in: registrar, home: home.canonical, exists: { $0 == ActionsModule.Options.defaultTerminal })
@@ -276,6 +286,8 @@ final class AppHarness {
         await system?.availabilityTask?.value
         // The file index crawls the made-up home folder on its own queue and hands the rows over.
         await files?.settle()
+        await projects?.scanTask?.value
+        await shortcuts?.refreshTask?.value
         // What was on the clipboard before the history was switched on is never recorded; these
         // are copies made afterwards. (The shared clock is not moved: other tests count on a
         // harness that has only just started.)

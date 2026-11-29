@@ -7,10 +7,13 @@ enum FileOp: Sendable, Equatable {
     /// `parent == FileCatalog.none` marks a root folder, whose `name` is its whole canonical
     /// path. `matchName` is what the engine matches when it differs from `name` (a root's last
     /// path component; a non-ASCII name in composed form).
-    case add(entry: UInt32, parent: UInt32, name: String, matchName: String?, kind: UInt8, days: UInt16)
+    /// `repository`: the folder holds a ".git" (dev-projects).
+    case add(entry: UInt32, parent: UInt32, name: String, matchName: String?, kind: UInt8, days: UInt16, repository: Bool = false)
     case remove(entry: UInt32)
     case rename(entry: UInt32, parent: UInt32, name: String, matchName: String?)
     case modify(entry: UInt32, days: UInt16)
+    /// A folder's repository flag, as it is now.
+    case setRepository(entry: UInt32, isRepository: Bool)
 }
 
 /// What the files provider holds in memory: the match engine plus, per entry of the kit's
@@ -41,6 +44,11 @@ struct FileCatalog: Sendable {
     private(set) var roots: [UInt32] = []
     /// Live entries, roots included.
     private(set) var count = 0
+    /// Folders that hold a repository (dev-projects): a few hundred at most.
+    private(set) var repositories = Set<UInt32>()
+    /// Goes up whenever the paths of `repositories` may have changed: one found or gone, or a
+    /// folder renamed or moved (which may be one of them, or hold some).
+    private(set) var repositoriesVersion = 0
 
     // MARK: Changes
 
@@ -64,7 +72,7 @@ struct FileCatalog: Sendable {
     @discardableResult
     mutating func apply(_ op: FileOp) -> Bool {
         switch op {
-        case .add(let entry, let parent, let name, let matchName, let kind, let days):
+        case .add(let entry, let parent, let name, let matchName, let kind, let days, let repository):
             if isLive(entry) { remove(entry) }
             reserve(Int(entry) + 1)
             let e = Int(entry)
@@ -80,6 +88,10 @@ struct FileCatalog: Sendable {
             entryOfSlot[slot] = entry
             if parent == FileCatalog.none { roots.append(entry) }
             count += 1
+            if repository, kinds[e] == FileCatalog.folderKind {
+                repositories.insert(entry)
+                repositoriesVersion += 1
+            }
             return true
         case .remove(let entry):
             guard isLive(entry) else { return false }
@@ -95,6 +107,7 @@ struct FileCatalog: Sendable {
             }
             names[e] = name
             engine.rename(Int(slots[e]), to: matchName ?? name)
+            if kinds[e] == FileCatalog.folderKind, !repositories.isEmpty { repositoriesVersion += 1 }
             return true
         case .modify(let entry, let days):
             guard isLive(entry) else { return false }
@@ -102,6 +115,11 @@ struct FileCatalog: Sendable {
             guard engine.priority(of: slot) != days else { return false }
             engine.setPriority(slot, to: days)
             return true
+        case .setRepository(let entry, let isRepository):
+            guard isLive(entry), kinds[Int(entry)] == FileCatalog.folderKind else { return false }
+            let changed = isRepository ? repositories.insert(entry).inserted : repositories.remove(entry) != nil
+            if changed { repositoriesVersion += 1 }
+            return changed
         }
     }
 
@@ -113,6 +131,7 @@ struct FileCatalog: Sendable {
         engine.remove(slot)
         if slot < entryOfSlot.count { entryOfSlot[slot] = FileCatalog.none }
         slots[e] = -1
+        if repositories.remove(entry) != nil { repositoriesVersion += 1 }
         kinds[e] = FileCatalog.dead
         names[e] = ""
         parents[e] = FileCatalog.none
@@ -155,6 +174,7 @@ struct FileCatalog: Sendable {
     func parent(of entry: UInt32) -> UInt32? { isLive(entry) ? parents[Int(entry)] : nil }
     func isRoot(_ entry: UInt32) -> Bool { isLive(entry) && parents[Int(entry)] == FileCatalog.none }
     func slot(of entry: UInt32) -> Int? { isLive(entry) ? Int(slots[Int(entry)]) : nil }
+    func isRepository(_ entry: UInt32) -> Bool { repositories.contains(entry) }
     func days(of entry: UInt32) -> UInt16 { slot(of: entry).flatMap { engine.priority(of: $0) } ?? 0 }
 
     func entry(ofSlot slot: Int) -> UInt32? {

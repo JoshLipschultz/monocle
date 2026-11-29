@@ -37,14 +37,18 @@ public struct InstantSendEnvironment {
     /// Asks for a permission from a deliberate action of the user (Return on the explainer row).
     /// Never called on the hold path.
     public var permissions: any PermissionChecking
+    /// The module whose rows run something with the held input (MonocleShortcuts), looked up when
+    /// Return goes to such a row; nil when none is registered.
+    public var inputTarget: @MainActor () -> (any SubjectInputTarget)?
 
     public init(transfer: any FileTransferring, folders: any FolderDestinationSource,
                 claudeApplication: @escaping @MainActor () -> URL?, engines: @escaping @MainActor () -> [SearchEngineRow],
-                permissions: any PermissionChecking) {
+                permissions: any PermissionChecking, inputTarget: @escaping @MainActor () -> (any SubjectInputTarget)? = { nil }) {
         self.transfer = transfer
         self.folders = folders
         self.claudeApplication = claudeApplication
         self.engines = engines
         self.permissions = permissions
+        self.inputTarget = inputTarget
     }
 }

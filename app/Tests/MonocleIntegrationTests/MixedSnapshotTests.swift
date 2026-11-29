@@ -333,7 +333,8 @@ final class MixedSnapshotTests: XCTestCase {
         let panes = CommandsModel.panes(settingsPanes: h.registrar.settingsPanes, menuCommands: h.registrar.menuCommands)
         // In the order of use, not of registration; no separate page for the menu's switches.
         XCTAssertEqual(panes.map(\.title), ["Calculator", "Currency", "Search Engines", "Clipboard History", "Emoji", "Assistants",
-                                            "Running Apps", "System Commands", "System Settings", "Open in Terminal", "Learning"])
+                                            "Running Apps", "System Commands", "System Settings", "Open in Terminal", "Learning",
+                                            "Projects"])
         // The pages are drawn over made-up applications (no application of this Mac is looked
         // up), and a button that asks first has nobody to ask.
         h.settings.update { settings in

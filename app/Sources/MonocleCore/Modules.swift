@@ -369,6 +369,18 @@ public final class ModuleRegistrar {
     /// webSearch 6, folder 20, file 21; a kind without a rank gets 10.
     public func setKindRank(_ rank: Int, for kind: ItemKind) { kindRanks[kind] = rank }
 
+    /// The dimmed trailing text of rows of a kind a module minted, made only for rows on screen
+    /// (see `QueryPipeline.rowDetail(for:)`). The app copies them into the pipeline.
+    public private(set) var rowDetails: [ItemKind: @MainActor (Item) -> String] = [:]
+
+    /// Gives rows of `kind` a trailing text (SPEC 19: secondary text only where it carries
+    /// information): a project's branch, a notice's next step. `detail` runs when the row is
+    /// drawn, at most once per visible row and redraw, never for a row that is not on screen,
+    /// so it may do a little work (a project reads its branch here); it must not block.
+    public func add(rowDetail detail: @escaping @MainActor (Item) -> String, for kind: ItemKind) {
+        rowDetails[kind] = detail
+    }
+
     /// The query pipeline over everything the modules registered: the providers in
     /// registration order, the ranker (a pass-through until a module installs one) and the
     /// kind ranks. The app builds its pipeline with this, and so do the tests that register
@@ -376,6 +388,7 @@ public final class ModuleRegistrar {
     public func makePipeline(limit: Int = QueryPipeline.defaultLimit) -> QueryPipeline {
         let pipeline = QueryPipeline(providers: providers, ranker: ranker ?? PassthroughRanker(), limit: limit)
         for (kind, rank) in kindRanks { pipeline.kindRank[kind] = rank }
+        pipeline.rowDetails = rowDetails
         // The user's renamed and switched-off keywords, now and whenever they change.
         pipeline.followKeywordOverrides(of: settings)
         return pipeline

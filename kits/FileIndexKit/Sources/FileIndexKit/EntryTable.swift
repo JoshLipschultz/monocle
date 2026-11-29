@@ -5,8 +5,8 @@ let tombstoneKind: UInt8 = 0xFF
 /// The in-memory index: struct-of-arrays keyed by entry id, names in one arena, full paths
 /// only through the parent column.
 ///
-/// Memory per entry: 27 bytes of persisted columns (offset 4, length 2, parent 4, kind 1,
-/// mtime 8, size 8) + the name bytes, plus 24 bytes of derived columns (sibling/hash links and
+/// Memory per entry: 28 bytes of persisted columns (offset 4, length 2, parent 4, kind 1,
+/// flags 1, mtime 8, size 8) + the name bytes, plus 24 bytes of derived columns (sibling/hash links and
 /// the inode) and one dictionary slot for the (parent, name) lookup. About 5.5 MB for 60k entries.
 struct EntryTable: Sendable {
     // Persisted columns.
@@ -17,6 +17,8 @@ struct EntryTable: Sendable {
     var kinds: [UInt8] = []
     var mtimes: [Int64] = []
     var sizes: [UInt64] = []
+    /// `EntryFlags` bits (a folder that holds a repository). 0 for free slots.
+    var flags: [UInt8] = []
 
     // Derived (rebuilt on load).
     private(set) var firstChild: [UInt32] = []
@@ -78,7 +80,7 @@ struct EntryTable: Sendable {
         let n = slotCount + additional
         names.reserveCapacity(names.count + nameBytes)
         nameOffsets.reserveCapacity(n); nameLengths.reserveCapacity(n); parents.reserveCapacity(n)
-        kinds.reserveCapacity(n); mtimes.reserveCapacity(n); sizes.reserveCapacity(n)
+        kinds.reserveCapacity(n); mtimes.reserveCapacity(n); sizes.reserveCapacity(n); flags.reserveCapacity(n)
         firstChild.reserveCapacity(n); nextSibling.reserveCapacity(n); prevSibling.reserveCapacity(n)
         hashNext.reserveCapacity(n); fileIDs.reserveCapacity(n)
         buckets.reserveCapacity(liveCount + additional)
@@ -86,7 +88,8 @@ struct EntryTable: Sendable {
 
     /// Inserts an entry and returns its id. `parent == noEntry` makes it a root.
     @discardableResult
-    mutating func insert(name: UnsafeBufferPointer<UInt8>, parent: UInt32, kind: UInt8, mtime: Int64, size: UInt64, fileID: UInt64 = 0) -> UInt32 {
+    mutating func insert(name: UnsafeBufferPointer<UInt8>, parent: UInt32, kind: UInt8, mtime: Int64, size: UInt64, fileID: UInt64 = 0,
+                         flags entryFlags: UInt8 = 0) -> UInt32 {
         let offset = UInt32(names.count)
         names.append(contentsOf: name)
         let length = UInt16(truncatingIfNeeded: name.count)
@@ -95,13 +98,13 @@ struct EntryTable: Sendable {
             id = reused
             let i = Int(id)
             nameOffsets[i] = offset; nameLengths[i] = length; parents[i] = parent
-            kinds[i] = kind; mtimes[i] = mtime; sizes[i] = size
+            kinds[i] = kind; mtimes[i] = mtime; sizes[i] = size; flags[i] = entryFlags
             firstChild[i] = noEntry
             fileIDs[i] = fileID
         } else {
             id = UInt32(slotCount)
             nameOffsets.append(offset); nameLengths.append(length); parents.append(parent)
-            kinds.append(kind); mtimes.append(mtime); sizes.append(size)
+            kinds.append(kind); mtimes.append(mtime); sizes.append(size); flags.append(entryFlags)
             firstChild.append(noEntry); nextSibling.append(noEntry); prevSibling.append(noEntry)
             hashNext.append(noEntry)
             fileIDs.append(fileID)
@@ -175,6 +178,7 @@ struct EntryTable: Sendable {
             }
             wastedNameBytes += Int(nameLengths[i])
             kinds[i] = tombstoneKind
+            flags[i] = 0
             parents[i] = noEntry
             firstChild[i] = noEntry; nextSibling[i] = noEntry; prevSibling[i] = noEntry
             nameLengths[i] = 0
@@ -353,6 +357,12 @@ public struct IndexView: Sendable {
     public func size(of id: EntryID) -> UInt64? {
         guard contains(id) else { return nil }
         return table.sizes[Int(id.rawValue)]
+    }
+
+    /// The folder holds a ".git" folder or file: it is the working tree of a repository (or a
+    /// worktree or submodule of one). False for files, packages and unknown ids.
+    public func isRepository(_ id: EntryID) -> Bool {
+        contains(id) && table.flags[Int(id.rawValue)] & EntryFlags.repository != 0
     }
 
     public func isRoot(_ id: EntryID) -> Bool {

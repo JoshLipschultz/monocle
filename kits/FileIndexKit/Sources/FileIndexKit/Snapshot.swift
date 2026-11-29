@@ -82,10 +82,14 @@ struct SnapshotMeta: Codable, Equatable {
     var roots: [RootMeta]
 }
 
-/// Snapshot file format, version 1. All integers little-endian.
+/// Snapshot file format, version 2. All integers little-endian.
+///
+/// Version 2 added the flags column (which folders hold a repository). A version 1 file is
+/// rejected like any unsupported one, so the index crawls once and every flag is right; loading it
+/// with no flags would leave every repository unflagged until its folder changed.
 ///
 ///     0   8  magic "MNCLFIDX"
-///     8   4  version (1)
+///     8   4  version (2)
 ///     12  4  header size (64)
 ///     16  4  slot count N (live entries + tombstones; an entry's id is its slot)
 ///     20  4  name arena length A
@@ -96,14 +100,17 @@ struct SnapshotMeta: Codable, Equatable {
 ///     64     mtimes  N x i64 (ns since 1970)   sizes N x u64
 ///            nameOffsets N x u32               parents N x u32 (0xFFFFFFFF = root/none)
 ///            nameLengths N x u16               kinds N x u8 (0 file, 1 folder, 2 package, 255 free slot)
+///            flags N x u8 (`EntryFlags`; only on folders)
 ///            name arena A bytes                metadata M bytes (JSON: roots, event ids, volume UUIDs)
 ///
 /// Decoding copies each column with one `memcpy` and validates every offset, parent and kind,
 /// so a truncated or corrupted file is rejected instead of trapping later.
 enum SnapshotCodec {
     static let magic: [UInt8] = Array("MNCLFIDX".utf8)
-    static let version: UInt32 = 1
+    static let version: UInt32 = 2
     static let headerSize = 64
+    /// mtime 8, size 8, name offset 4, parent 4, name length 2, kind 1, flags 1.
+    static let bytesPerEntry = 8 + 8 + 4 + 4 + 2 + 1 + 1
 
     static func checksum(_ bytes: UnsafeRawBufferPointer) -> UInt64 {
         var h: UInt64 = 0x9E37_79B9_7F4A_7C15
@@ -124,7 +131,7 @@ enum SnapshotCodec {
         encoder.outputFormatting = [.sortedKeys]
         let metaData = try encoder.encode(meta)
         let n = table.slotCount
-        let bodySize = n * (8 + 8 + 4 + 4 + 2 + 1) + table.names.count + metaData.count
+        let bodySize = n * bytesPerEntry + table.names.count + metaData.count
         var data = Data(count: headerSize + bodySize)
         data.withUnsafeMutableBytes { raw in
             var offset = headerSize
@@ -135,7 +142,7 @@ enum SnapshotCodec {
                 }
             }
             put(table.mtimes); put(table.sizes); put(table.nameOffsets); put(table.parents)
-            put(table.nameLengths); put(table.kinds); put(table.names)
+            put(table.nameLengths); put(table.kinds); put(table.flags); put(table.names)
             metaData.withUnsafeBytes { src in
                 if src.count > 0 { memcpy(raw.baseAddress! + offset, src.baseAddress!, src.count) }
                 offset += src.count
@@ -162,7 +169,7 @@ enum SnapshotCodec {
             guard fileVersion == version else { throw SnapshotError.unsupportedVersion(fileVersion) }
             guard u32(12) == UInt32(headerSize) else { throw SnapshotError.sizeMismatch }
             let n = Int(u32(16)), arena = Int(u32(20)), metaLength = Int(u32(24))
-            let (perEntry, overflow) = n.multipliedReportingOverflow(by: 27)
+            let (perEntry, overflow) = n.multipliedReportingOverflow(by: bytesPerEntry)
             guard !overflow, raw.count - headerSize == perEntry + arena + metaLength else { throw SnapshotError.sizeMismatch }
             let stored = UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: 32, as: UInt64.self))
             guard checksum(UnsafeRawBufferPointer(rebasing: raw[headerSize...])) == stored else {
@@ -185,6 +192,7 @@ enum SnapshotCodec {
             table.parents = take(UInt32.self, n)
             table.nameLengths = take(UInt16.self, n)
             table.kinds = take(UInt8.self, n)
+            table.flags = take(UInt8.self, n)
             table.names = take(UInt8.self, arena)
             let metaBytes = Data(bytes: raw.baseAddress! + offset, count: metaLength)
             let meta: SnapshotMeta
@@ -204,10 +212,14 @@ enum SnapshotCodec {
             let kind = table.kinds[i]
             if kind == tombstoneKind {
                 // Normalise free slots so nothing can dereference stale columns.
-                table.parents[i] = noEntry; table.nameOffsets[i] = 0; table.nameLengths[i] = 0
+                table.parents[i] = noEntry; table.nameOffsets[i] = 0; table.nameLengths[i] = 0; table.flags[i] = 0
                 continue
             }
             guard kind <= 2 else { throw SnapshotError.corruptEntries("kind") }
+            // Only a folder can be a repository; any other bit is not one this version writes.
+            if table.flags[i] & ~EntryFlags.repository != 0 || (table.flags[i] != 0 && kind != EntryKind.folder.rawValue) {
+                throw SnapshotError.corruptEntries("flags")
+            }
             guard Int(table.nameOffsets[i]) + Int(table.nameLengths[i]) <= table.names.count, table.nameLengths[i] > 0 else {
                 throw SnapshotError.corruptEntries("name range")
             }

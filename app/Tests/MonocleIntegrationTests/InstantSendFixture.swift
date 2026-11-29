@@ -26,7 +26,8 @@ enum InstantSendFixture {
     static func register(in registrar: ModuleRegistrar) -> InstantSend? {
         let environment = InstantSendEnvironment(transfer: Transfer(), folders: Folders(),
                                                  claudeApplication: { AppHarness.claudeApp }, engines: { [] },
-                                                 permissions: Permissions())
+                                                 permissions: Permissions(),
+                                                 inputTarget: { [weak registrar] in registrar?.service(SubjectInputTarget.self) })
         InstantSendModule.register(in: registrar, environment: environment)
         return registrar.service(InstantSend.self)
     }

@@ -25,6 +25,14 @@ public enum EntryKind: UInt8, Sendable, Codable {
     case package = 2
 }
 
+/// Bits of an entry's flags column, persisted in the snapshot.
+enum EntryFlags {
+    /// A folder that holds a ".git" folder or file: the working tree of a repository (a
+    /// worktree or submodule has a ".git" file). Found while listing the folder, never by
+    /// reading inside ".git".
+    static let repository: UInt8 = 1
+}
+
 /// A fully materialised entry. Building one allocates the name string; hot paths should use
 /// the byte accessors on `IndexView` instead.
 public struct EntryRecord: Sendable, Equatable {

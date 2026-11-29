@@ -129,6 +129,21 @@ final class LaunchBarBehaviourTests: XCTestCase {
         XCTAssertEqual(c.content.list.shownDetails.map(\.subtitle), ["Applications", "Apps", ""])
     }
 
+    /// Two repositories named "api", both on "main": the branch alone would draw them alike, so
+    /// each gets its folder in front of it. A project with a name of its own keeps the branch alone.
+    func testTwoProjectsWithOneNameOnOneBranchAreToldApartByTheirFolders() throws {
+        let (c, mockup, _) = mockupRig()
+        func project(_ key: String, _ path: String) -> Item {
+            Item(id: ItemID(provider: "mockup", key: key), kind: .project, title: (path as NSString).lastPathComponent,
+                 payload: .file(URL(fileURLWithPath: path, isDirectory: true)))
+        }
+        mockup.items = [project("a", "/Users/x/dev/work/api"), project("b", "/Users/x/dev/personal/api"),
+                        project("c", "/Users/x/dev/apiary")]
+        c.pipeline.rowDetails[.project] = { _ in "main" }
+        c.type("api")
+        XCTAssertEqual(c.content.list.shownDetails.map(\.subtitle), ["work \u{00B7} main", "personal \u{00B7} main", "main"])
+    }
+
     func testSeparatorsStayClearOfTheSelectionAndTheLastRow() throws {
         let (c, _, _) = mockupRig()
         c.type("ch")                                       // 7 rows, the first selected

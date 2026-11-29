@@ -1,7 +1,8 @@
 import Foundation
 import MonocleCore
 
-/// "Exclude from Index…" in a folder's Tab list (SPEC 22). Asks first; the question names the
+/// "Exclude from Index…" in a folder's or a project's Tab list (SPEC 22): a large repository is
+/// the folder most often worth leaving out. Asks first; the question names the
 /// folder and says how to take it back. Offered only while file search is on, for a folder
 /// inside an indexed folder that no exclusion covers yet. An excluded folder is not in the
 /// results, so it never shows this; it is taken back on the Folders page (Remove).
@@ -27,7 +28,7 @@ final class ExcludeFolderActions: ActionProvider {
     init(provider: FilesProvider) { self.provider = provider }
 
     func actions(for context: ActionContext) -> [Action] {
-        guard context.item.kind == .folder, let url = context.item.payload.fileURL, url.isFileURL,
+        guard context.item.kind == .folder || context.item.kind == .project, let url = context.item.payload.fileURL, url.isFileURL,
               let provider, let folder = provider.exclusionCandidate(forFolder: url.path) else { return [] }
         let name = url.lastPathComponent.isEmpty ? folder : url.lastPathComponent
         return [Action(id: Self.actionID, title: Self.title, subtitle: Self.subtitle, icon: .symbol("eye.slash"),

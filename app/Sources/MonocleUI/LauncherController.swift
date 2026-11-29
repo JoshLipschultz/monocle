@@ -390,7 +390,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
                     hint = scope == state.scope ? RowLayout.returnHintText : RowLayout.scopeHintText
                 }
                 out.append(RowModel(key: item.id.description, title: shownTitle(of: item),
-                                    subtitle: LauncherController.secondaryText(for: item), hint: hint,
+                                    subtitle: pipeline.rowDetail(for: item) ?? LauncherController.secondaryText(for: item), hint: hint,
                                     icon: icons.image(for: item.icon), iconIsTemplate: icons.isTemplate(item.icon),
                                     iconIsTile: item.icon.isTile, browsable: LauncherController.isBrowsable(item)))
             case .actions:
@@ -448,18 +448,23 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         return (item.subtitle as NSString).lastPathComponent
     }
 
-    /// A row that can be browsed into ends in a chevron: a folder.
-    static func isBrowsable(_ item: Item) -> Bool { item.kind == .folder }
+    /// A row that can be browsed into ends in a chevron: a folder, or a project (a folder too).
+    static func isBrowsable(_ item: Item) -> Bool { item.kind == .folder || item.kind == .project }
 
     /// Two visible rows with the same title tell themselves apart by their folders (SPEC 19: "shown
     /// only when two results share a name"): a row that has no secondary text and is on disk gets
-    /// its parent folder name. At most 9 rows, so the pairwise check costs nothing.
+    /// its parent folder name. A folder or project row whose secondary text is something else (a
+    /// project's branch) gets the folder in front of it ("work · main"): two "api" repositories on
+    /// "main" would otherwise draw alike. A file's secondary text is already its folder, so it is
+    /// left alone. At most 9 rows, so the pairwise check costs nothing.
     static func nameSharedTitles(_ rows: inout [RowModel], items: [Candidate], range: Range<Int>) {
         guard rows.count > 1 else { return }
-        for i in rows.indices where rows[i].subtitle.isEmpty {
+        for i in rows.indices {
             guard rows.indices.contains(where: { $0 != i && rows[$0].title == rows[i].title }) else { continue }
             let item = items[range.lowerBound + i].item
-            if item.payload.fileURL != nil { rows[i].subtitle = parentFolderName(of: item) }
+            guard item.payload.fileURL != nil, rows[i].subtitle.isEmpty || isBrowsable(item) else { continue }
+            let folder = parentFolderName(of: item)
+            rows[i].subtitle = rows[i].subtitle.isEmpty ? folder : folder + " \u{00B7} " + rows[i].subtitle
         }
     }
 
@@ -823,7 +828,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     public func browseIntoSelection() -> Bool {
         guard browsableText != nil, results.indices.contains(state.results.selected) else { return false }
         let item = results[state.results.selected].item
-        guard item.kind == .folder, let url = item.payload.fileURL, url.isFileURL else { return false }
+        guard LauncherController.isBrowsable(item), let url = item.payload.fileURL, url.isFileURL else { return false }
         replaceText(BrowseQuery.text(forFolder: url.path))
         return true
     }

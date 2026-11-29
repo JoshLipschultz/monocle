@@ -257,6 +257,22 @@ final class AskInstantSendIntegrationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: AskRecentsStore.file(in: h.storage).path))
     }
 
+    /// ⌘Return in ask mode belongs to the prompt: with files held and a folder row under the
+    /// prompt it never files them there.
+    func testCommandReturnInAskModeNeverFilesIntoTheFolderBelow() async throws {
+        await h.settleFiles()
+        let send = try XCTUnwrap(h.instantSend)
+        let c = launcher(send)
+        present([report], c, send)
+        c.type("zeppelin")
+        XCTAssertEqual(c.selectedItem?.kind, .folder)
+        XCTAssertTrue(c.ask.commandReturn())
+        XCTAssertTrue(c.ask.isActive)
+        XCTAssertFalse(c.sendSelection(modifiers: .command))
+        XCTAssertFalse(c.sendSelection(modifiers: [.command, .option]))
+        XCTAssertFalse(h.actionHost.effects.contains { if case .file = $0 { return true }; return false })
+    }
+
     // MARK: Selected text
 
     /// With selected text held, "claude explain this" is wave 4's send: the question, then the
@@ -305,7 +321,8 @@ final class AskInstantSendIntegrationTests: XCTestCase {
         XCTAssertEqual(PanelChord.chord(modifiers: .command, characters: "\r"), .commandReturn)
         XCTAssertEqual(PanelChord.chord(modifiers: [.command, .capsLock], characters: "\u{3}"), .commandReturn, "Enter, Caps Lock on")
         XCTAssertNil(PanelChord.chord(modifiers: [.command, .shift], characters: "\r"))
-        XCTAssertNil(PanelChord.chord(modifiers: [.command, .option], characters: "\r"))
+        XCTAssertEqual(PanelChord.chord(modifiers: [.command, .option], characters: "\r"), .commandOptionReturn,
+                       "filing: an alias into a held folder row, never ask mode")
         XCTAssertNil(PanelChord.chord(modifiers: [], characters: "\r"))
 
         let send = try XCTUnwrap(h.instantSend)

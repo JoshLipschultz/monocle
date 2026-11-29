@@ -111,6 +111,15 @@ final class IndexBridge: FileIndexConsumer, @unchecked Sendable {
         return ops
     }
 
+    /// The catalogue change for an item Monocle itself just filed (Move to…), applied at once so
+    /// the item is found at its new place on the next keystroke (`FilesProvider.applyMove`). The
+    /// kit's own report of the move follows from FSEvents and lands on the same entry; if the
+    /// destination is not indexed the entry leaves the catalogue, as the kit would report.
+    static func moveOperation(entry: UInt32, newParent: UInt32?, name: String) -> FileOp {
+        guard let newParent else { return .remove(entry: entry) }
+        return .rename(entry: entry, parent: newParent, name: name, matchName: matchName(name, isRoot: false))
+    }
+
     static func kind(_ kind: EntryKind) -> UInt8 {
         switch kind {
         case .file: return FileCatalog.fileKind

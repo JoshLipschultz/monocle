@@ -10,7 +10,7 @@ import MonocleCore
 //   list filters it with the launcher's own matcher, and Return performs the row.
 // - `SubjectTargets`, a `SubjectTargetProvider` for ordinary result rows while a subject is live:
 //   Return (Command-digit, a click) on an app opens the subject with it, on Claude (the app or an
-//   AI row) hands it to Claude, on a folder offers Move Here and Copy Here (each asks first), and
+//   AI row) hands it to Claude, on a folder offers Move, Copy and Make Alias (each asks first; ⌘/⌥/⌘⌥Return at once), and
 //   on an engine row searches the engine for selected text. The launcher asks it only while it
 //   holds a subject; a row it declines shows a notice and runs nothing.
 
@@ -91,30 +91,6 @@ enum SendTargets {
         }
     }
 
-    /// Move to “Folder”… and Copy to “Folder”…, each asking first. Shown as a list of their own
-    /// after a folder was chosen, so Return on a folder never moves anything by itself. The titles
-    /// name the folder: once its row is gone, nothing else on screen says where the items go.
-    static func moveOrCopy(_ files: [SubjectFile], into folder: URL, name: String,
-                           transfer: any FileTransferring) -> [Action] {
-        let folderName = folder.lastPathComponent
-        let parents = Set(files.map { $0.url.deletingLastPathComponent().standardizedFileURL.path })
-        let from = parents.count == 1 ? URL(fileURLWithPath: parents.first!).lastPathComponent : nil
-        func make(copy: Bool) -> Action {
-            let verb = copy ? "Copy" : "Move"
-            let detail = copy ? "The original stays where it is." : (from.map { "It will no longer be in \u{201C}\($0)\u{201D}." } ?? "")
-            return Action(id: ActionID(rawValue: copy ? "instantSend.copyHere" : "instantSend.moveHere"),
-                          title: "\(verb) to \u{201C}\(folderName)\u{201D}", subtitle: "\(verb) \(name) to \u{201C}\(folderName)\u{201D}",
-                          icon: .symbol(copy ? "plus.square.on.square" : "folder"),
-                          needsConfirmation: true, confirmationMessage: "\(verb) \(name) to \u{201C}\(folderName)\u{201D}?",
-                          confirmationDetail: detail, confirmationButton: verb) { _ in
-                if let problem = transfer.problem(moving: files, into: folder) { return .failed(problem) }
-                transfer.transfer(files, into: folder, copy: copy)
-                return .dismiss
-            }
-        }
-        return [make(copy: false), make(copy: true)]
-    }
-
     /// Whether `folder` can receive the files at all: not one of them, not inside one of them.
     static func canReceive(_ folder: URL, _ files: [SubjectFile]) -> Bool {
         let target = folder.standardizedFileURL.path
@@ -131,13 +107,20 @@ enum SendTargets {
         return files.allSatisfy { $0.url.deletingLastPathComponent().standardizedFileURL.path == target }
     }
 
+    /// A folder as a destination: Return lists Move, Copy and Make Alias (`FileFiling`, each asks
+    /// first, so Return on a folder never files anything by itself); ⌘Return moves at once,
+    /// ⌥Return copies and ⌘⌥Return makes an alias, the held keys being the deliberate choice.
     static func folderTarget(_ folder: URL, files: [SubjectFile], name: String, id: ActionID, isDefault: Bool,
-                             countsAsPick: Bool, transfer: any FileTransferring) -> Action {
-        let list = moveOrCopy(files, into: folder, name: name, transfer: transfer)
-        return Action(id: id, title: folder.lastPathComponent, subtitle: "Move or copy \(name) here",
+                             countsAsPick: Bool, filing: FileFiling) -> Action {
+        let urls = files.map(\.url)
+        return Action(id: id, title: folder.lastPathComponent, subtitle: "Move, copy or make an alias of \(name) here",
                       icon: .fileIcon(path: folder.path), isDefault: isDefault, countsAsPick: countsAsPick,
-                      opensList: true) { _ in
-            .showActions(title: "\(name) to \u{201C}\(folder.lastPathComponent)\u{201D}", actions: list)
+                      opensList: true) { context in
+            if let operation = FileFiling.operation(for: context.modifiers) {
+                return filing.perform(operation, urls, into: folder, host: context.host, updates: context.updateNotice)
+            }
+            return .showActions(title: "\(name) to \u{201C}\(folder.lastPathComponent)\u{201D}",
+                                actions: filing.actions(files: urls, into: folder, name: name))
         }
     }
 
@@ -227,7 +210,7 @@ final class SubjectActions: ActionProvider {
         for folder in folders where SendTargets.canReceive(folder, files) && !SendTargets.allAlreadyIn(folder, files) {
             list.append(SendTargets.folderTarget(folder, files: files, name: name,
                                                  id: ActionID(rawValue: "instantSend.folder:" + folder.path),
-                                                 isDefault: false, countsAsPick: false, transfer: environment.transfer))
+                                                 isDefault: false, countsAsPick: false, filing: environment.filing))
         }
         return list
     }
@@ -389,11 +372,11 @@ final class SubjectTargets: SubjectTargetProvider {
             return open
         case (.folder, .files(let files)):
             // Not into one of the items, nor into the folder they are all in already (the
-            // transfer would refuse after the user confirmed: the row says it cannot go there).
+            // filing would refuse after the user confirmed: the row says it cannot go there).
             guard let folder = row.payload.fileURL, folder.isFileURL, SendTargets.canReceive(folder, files),
                   !SendTargets.allAlreadyIn(folder, files) else { return nil }
             var move = SendTargets.folderTarget(folder, files: files, name: name, id: "instantSend.sendTo:folder", isDefault: true,
-                                                countsAsPick: true, transfer: environment.transfer)
+                                                countsAsPick: true, filing: environment.filing)
             move.title = "Move or Copy \(name) Here"
             return move
         default:

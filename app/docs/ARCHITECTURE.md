@@ -383,6 +383,24 @@ NSWorkspace, FileManager and the pasteboard; tests pass `RecordingActionHost`
 (in MonocleCore), set `runningApplications` / `applicationsToOpen` /
 `trashSucceeds`, and compare its `effects`.
 
+**Filing** (Move to…, Copy to…, Make Alias in…; SPEC 24). `FileFiling` (MonocleCore, because
+MonocleActions' Tab rows and MonocleSelection's folder targets both use it and feature modules do
+not link one another) builds the rows, the destination list (`FolderIndex.folderItems()`, published
+by MonocleFiles, recent destinations first from `Ranker.recentPicks(forQuery: "monocle.dest")`),
+the Replace / Keep Both / Stop list and the notices. The disk work goes through the host's
+`filingState(of:in:)`, `moveItems(_:to:progress:)`, `copyItems(_:to:progress:)`, `makeAlias` and `undoFiling`,
+whose defaults answer "unsupported". `FilingCore` is the one FileManager implementation: the app's
+host runs it with the real Trash, `TempDirActionHost` (MonocleTestSupport) with a trash folder of its
+own in a temporary directory, so tests file real files without touching the user's. A move then
+calls `FolderIndex.applyMove(from:to:)`, so the file is found at its new place on the next keystroke.
+`ActionContext.modifiers` carries ⌘/⌥/⌘⌥ held with Return (`LauncherController.sendSelection(modifiers:)`).
+Work that goes on after `perform` returned (a large copy, a move to another disk) reports through
+`ActionContext.updateNotice`: the launcher replaces that action's own notice while it still shows
+(matched by a per-run serial), and keeps a late failure for the next show. Three generic `Action`
+hooks serve the destination list: `distinguisher` (drawn only when titles collide on screen),
+`sentence` (the header while the row is selected) and `browse` (Right arrow opens its list; Left
+arrow leaves it). A destination is learned in the completion path only, so a failure or Stop teaches nothing.
+
 **Outcomes.**
 
 | Outcome | The launcher then |

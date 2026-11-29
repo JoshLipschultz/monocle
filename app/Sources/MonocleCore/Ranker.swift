@@ -76,6 +76,15 @@ public protocol Ranker: AnyObject {
     func forget(itemID: ItemID, query: String?)
     /// Whether anything is remembered for this item under this query (the Forget action shows only then).
     func hasMemory(of itemID: ItemID, query: String) -> Bool
+    /// The items picked under exactly `query`, most recently picked first, at most `limit`.
+    /// For lists that remember choices under a key of their own rather than typed text (Move
+    /// to…'s recent destinations, 'monocle.dest'). Not for the keystroke: it may allocate.
+    func recentPicks(forQuery query: String, limit: Int) -> [ItemID]
+}
+
+public extension Ranker {
+    /// A ranker that learns nothing remembers nothing.
+    func recentPicks(forQuery query: String, limit: Int) -> [ItemID] { [] }
 }
 
 /// What a learning ranker may keep of a pick, for the rows whose text is private to their

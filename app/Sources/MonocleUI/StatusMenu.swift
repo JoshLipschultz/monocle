@@ -342,6 +342,40 @@ public final class SystemActionHost: ActionHost {
         if error != nil { Log.line("show info failed") }
     }
 
+    // Filing (Move to…, Copy to…, Make Alias in…): FileManager through `FilingCore`, with the
+    // real Trash for a replaced item and for undoing a copy or an alias.
+    private let filing = FilingCore { url in
+        var trashed: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+        // Without where it went, an Undo could not bring it back: a Replace stops here instead.
+        guard let place = trashed as URL? else { throw CocoaError(.fileNoSuchFile) }
+        return place
+    }
+
+    public func filingState(of sources: [URL], in folder: URL) -> FilingState? { filing.state(of: sources, in: folder) }
+    public func moveItems(_ items: [FilingItem], to folder: URL,
+                          progress: @escaping @MainActor @Sendable (FilingProgress) -> Void) -> FilingResult {
+        logged(filing.move(items, to: folder, progress: progress))
+    }
+    public func copyItems(_ items: [FilingItem], to folder: URL,
+                          progress: @escaping @MainActor @Sendable (FilingProgress) -> Void) -> FilingResult {
+        logged(filing.copy(items, to: folder, progress: progress))
+    }
+    public func makeAlias(_ items: [FilingItem], in folder: URL) -> FilingResult { logged(filing.file(.alias, items, into: folder)) }
+    public func undoFiling(_ record: FilingRecord) -> FilingFailure? {
+        let failure = filing.undo(record)
+        if failure != nil { Log.line("filing: undo failed") }
+        return failure
+    }
+
+    /// Notes a failure in the log without its names (`Log.line` never holds names from the user's folders).
+    private func logged(_ result: FilingResult) -> FilingResult {
+        if case .failed(let failure) = result {
+            Log.line("filing: failed (\(failure.logLabel))")
+        }
+        return result
+    }
+
     /// An error for the log: its domain and code only. Foundation's descriptions of file errors
     /// name the item, and the log never holds names from the user's folders (`Log.line`).
     nonisolated static func describe(_ error: any Error) -> String {

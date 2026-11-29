@@ -100,7 +100,8 @@ final class ActionIntegrationTests: XCTestCase {
         let url = file.payload.fileURL!
         let list = h.actions(for: file)
         assertWellFormed(list, "file")
-        XCTAssertEqual(ids(list).prefix(8), ["open", "showInFinder", "openWith", "quickLook", "copyPath", "copyFile", "copyName", "getInfo"])
+        XCTAssertEqual(ids(list).prefix(11), ["open", "showInFinder", "filing.moveTo", "filing.copyTo", "filing.aliasIn",
+                                              "openWith", "quickLook", "copyPath", "copyFile", "copyName", "getInfo"])
         XCTAssertEqual(list.last?.id, "trash", "Move to Trash stays last although MonocleAI registered after MonocleActions")
         let claude = list.filter { $0.title == "Send to Claude" }
         XCTAssertEqual(claude.count, 1)
@@ -236,7 +237,8 @@ final class ActionIntegrationTests: XCTestCase {
     func testCopyActionsBehaveAlikeAcrossModules() throws {
         var copies: [(String, MonocleCore.Action, Item, String)] = []
         func collect(_ item: Item, _ query: String = "") {
-            for action in h.actions(for: item, query: query) where action.title.hasPrefix("Copy") {
+            // Copy to… files a copy into a folder (a list, then a notice), not onto the clipboard.
+            for action in h.actions(for: item, query: query) where action.title.hasPrefix("Copy") && action.id != FileFiling.copyToID {
                 copies.append((item.title, action, item, query))
             }
         }

@@ -44,6 +44,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         var actions: [Action]
         /// Where the selection was when a deeper level was opened.
         var selected = 0
+        /// Opened by Right arrow on a row (`Action.browse`): Left arrow goes back out of it.
+        var browsed = false
     }
     private var levels: [ActionLevel] = []
     private var allActions: [Action] { levels.last?.actions ?? [] }
@@ -112,8 +114,16 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         var depth: Int
         /// When the undo stops being offered (`clock`).
         var undoDeadline: Date?
+        /// Which run of an action showed it (`noticeSerial`): a later report from that action's
+        /// background work (`ActionContext.updateNotice`) replaces only its own notice.
+        var serial = 0
     }
     private var noticeState: NoticeState?
+    /// Counts the actions run, so each one's later reports find its own notice.
+    private var noticeSerial = 0
+    /// A failure reported by background work after its notice had gone (typed over, the panel
+    /// hidden): shown the next time the panel shows, so a failed copy is never only in the log.
+    private var missedFailure: (notice: ActionNotice, title: String, item: Item, position: Int)?
     /// The notice showing now, or nil.
     public var notice: ActionNotice? { noticeState?.notice }
     /// Takes the undo row away when its time is up. A test passes its own and fires it by hand.
@@ -413,6 +423,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             }
         }
         if state.mode == .results { LauncherController.nameSharedTitles(&out, items: results, range: viewport.visibleRange) }
+        if state.mode == .actions {
+            LauncherController.distinguishSharedTitles(&out, actions: shownActions, range: viewport.visibleRange)
+        }
         if state.mode == .results { ask.decorate(&out, items: results, range: viewport.visibleRange) }  // ASK HOOK: ⌘↩ and ›
         return out
     }
@@ -454,6 +467,18 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// Two visible rows with the same title tell themselves apart by their folders (SPEC 19: "shown
     /// only when two results share a name"): a row that has no secondary text and is on disk gets
     /// its parent folder name. At most 9 rows, so the pairwise check costs nothing.
+    /// Action rows that share a title on screen (two destination folders named 'Invoices') show
+    /// their `Action.distinguisher` dimmed, as result rows show the parent folder; a title that
+    /// is alone shows none.
+    static func distinguishSharedTitles(_ rows: inout [RowModel], actions: [Action], range: Range<Int>) {
+        guard rows.count > 1 else { return }
+        for i in rows.indices where rows[i].subtitle.isEmpty {
+            guard let other = actions[range.lowerBound + i].distinguisher,
+                  rows.indices.contains(where: { $0 != i && rows[$0].title == rows[i].title }) else { continue }
+            rows[i].subtitle = other
+        }
+    }
+
     static func nameSharedTitles(_ rows: inout [RowModel], items: [Candidate], range: Range<Int>) {
         guard rows.count > 1 else { return }
         for i in rows.indices where rows[i].subtitle.isEmpty {
@@ -627,7 +652,12 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             if content.hasMarkedText { return .field }
             if noResultsLineIsDue { return LauncherController.noResultsHeader(typed: typed, icons: icons) }
             guard let item = actionItem else { return .item(HeaderItem(icon: nil, name: "", typed: typed)) }
-            return .item(headerItem(for: item, name: shownTitle(of: item), typed: typed, notice: headerNotice))
+            let notice = headerNotice
+            // A row that names the whole sentence it carries out ('Report.pdf → Move to →
+            // Invoices') heads the list while it is selected.
+            let sentence = notice == nil && shownActions.indices.contains(state.actions.selected)
+                ? shownActions[state.actions.selected].sentence : nil
+            return .item(headerItem(for: item, name: sentence ?? shownTitle(of: item), typed: typed, notice: notice))
         case .results:
             // A success over the results names the item it was about, whatever text mode the
             // query would show (a calculation's field).
@@ -804,10 +834,34 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
            !textView.hasMarkedText(), textView.selectedRange().length == 0,
            textView.selectedRange().location == (textView.string as NSString).length {
             let into = commandSelector == #selector(NSResponder.moveRight(_:))
+            if state.mode == .actions, into ? browseIntoAction() : browseOutOfAction() { return true }
             if into ? browseIntoSelection() : browseUp() { return true }
         }
+        // Option-Return (the field editor's newline-ignoring Return): copy into a held folder row.
+        if commandSelector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)),
+           NSApp?.currentEvent?.modifierFlags.intersection([.command, .option, .control, .shift]) == .option,
+           sendSelection(modifiers: .option) { return true }
         guard let key = LauncherController.key(for: commandSelector) else { return false }
         handle(key)
+        return true
+    }
+
+    /// Right arrow on an action row that browses (`Action.browse`: a destination's subfolders):
+    /// its list, one level deeper. False when the row does not, or has nothing inside.
+    @discardableResult
+    public func browseIntoAction() -> Bool {
+        guard state.mode == .actions, !ask.isActive, let item = actionItem, noticeState.map({ $0.depth != levels.count }) ?? true,
+              shownActions.indices.contains(state.actions.selected), let browse = shownActions[state.actions.selected].browse,
+              case .showActions(let title, let list) = browse(context(for: item)), !list.isEmpty else { return false }
+        push(ActionLevel(title: title, actions: list, browsed: true))
+        return true
+    }
+
+    /// Left arrow in a list Right arrow opened: back to the list it was opened from.
+    @discardableResult
+    public func browseOutOfAction() -> Bool {
+        guard state.mode == .actions, !ask.isActive, levels.count > 1, levels.last?.browsed == true else { return false }
+        closeActions()
         return true
     }
 
@@ -1031,8 +1085,28 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
 
     // MARK: Actions
 
-    private func context(for item: Item, listing: Bool = false) -> ActionContext {
-        ActionContext(item: item, query: effectiveQuery, host: actionHost, listing: listing)
+    private func context(for item: Item, listing: Bool = false, updates: NoticeUpdate? = nil) -> ActionContext {
+        ActionContext(item: item, query: effectiveQuery, host: actionHost, listing: listing, modifiers: returnModifiers,
+                      updateNotice: updates)
+    }
+
+    /// The keys held with the Return being handled (`sendSelection(modifiers:)`); empty otherwise.
+    private var returnModifiers: ActionModifiers = []
+
+    /// ⌘Return, ⌥Return or ⌘⌥Return with files held and a folder row selected: moves, copies or
+    /// makes an alias there at once (SPEC 24, `FileFiling.operation(for:)`), the keys being the
+    /// deliberate choice the confirmation would otherwise ask for. False (nothing done) anywhere
+    /// else, so the key keeps its usual meaning (⌘Return: ask mode).
+    @discardableResult
+    public func sendSelection(modifiers: ActionModifiers) -> Bool {
+        // Never in ask mode: the row under the prompt is not what ⌘Return is aimed at there.
+        guard subject != nil, !ask.isActive, state.mode == .results, state.scope == nil, FileFiling.operation(for: modifiers) != nil,
+              results.indices.contains(state.results.selected), results[state.results.selected].item.kind == .folder
+        else { return false }
+        returnModifiers = modifiers
+        defer { returnModifiers = [] }
+        runDefault(row: state.results.selected)
+        return true
     }
 
     private func runDefault(row: Int) {
@@ -1156,7 +1230,12 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             }
             guard confirm(action, item) else { return }
         }
-        let outcome = action.perform(context(for: item))
+        noticeSerial += 1
+        let serial = noticeSerial
+        let title = action.title
+        let outcome = action.perform(context(for: item, updates: { [weak self] notice in
+            self?.laterNotice(notice, serial: serial, title: title, item: item, position: position)
+        }))
         // Whatever notice showed was about an earlier action: a new outcome takes it down.
         if outcome.notice == nil { clearNotice() }
         switch outcome {
@@ -1198,15 +1277,38 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             if state.mode == .results { actionItem = item; actionRow = position; levels = [] }
             push(ActionLevel(title: title, actions: list))
         case .failed, .notice:
-            if let notice = outcome.notice { show(notice, from: action, on: item, position: position) }
+            if let notice = outcome.notice { show(notice, title: title, on: item, position: position, serial: serial) }
         }
+    }
+
+    /// A later report from an action's background work (`ActionContext.updateNotice`). While
+    /// that action's notice is what shows, the report takes its place: a progress line in the
+    /// header ('Copying 3 of 7 · 42%'), then the end, a success with its Undo or a failure. Once
+    /// it has gone (typed over, another list opened, the panel hidden), a failure waits for the
+    /// next show (`missedFailure`) and a success is not shown late: an Undo appearing out of
+    /// nowhere over something else would surprise.
+    private func laterNotice(_ notice: ActionNotice, serial: Int, title: String, item: Item, position: Int) {
+        // A notice over the results is about its row: once another row is selected, Return there
+        // must not meet an Undo pushed in under it.
+        guard let n = noticeState, n.serial == serial, levels.count == n.depth,
+              n.depth > 0 || selectedItem?.id == n.item.id else {
+            if notice.style == .failure { missedFailure = (notice, title, item, position) }
+            return
+        }
+        if n.depth == 0, notice.style == n.notice.style, notice.undo == nil, notice.fix == nil {
+            // A new progress line: only the header's message changes.
+            noticeState?.notice = notice
+            redraw()
+            return
+        }
+        show(notice, title: title, on: item, position: position, serial: serial)
     }
 
     /// Shows an action's notice (SPEC 24). A failure goes on top of whatever list showed, so
     /// Escape returns to it: its fix as the one row, or without one the message itself, and the
     /// row shakes. A success is the end of the work: the results come back up to date, under
     /// the message and, with an undo, an undo row on offer for `ActionNotice.undoWindow`.
-    private func show(_ notice: ActionNotice, from action: Action, on item: Item, position: Int) {
+    private func show(_ notice: ActionNotice, title: String, on item: Item, position: Int, serial: Int) {
         clearNotice()
         let symbol = ItemIcon.symbol(notice.symbol ?? notice.defaultSymbol)
         switch notice.style {
@@ -1215,8 +1317,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             let row = notice.fix ?? Action(id: LauncherController.noticeID, title: notice.message,
                                            subtitle: "Return or Escape goes back", icon: symbol,
                                            countsAsPick: false) { _ in .keepOpen }
-            noticeState = NoticeState(notice: notice, item: item, position: position, depth: levels.count + 1)
-            push(ActionLevel(title: action.title, actions: [row]))
+            noticeState = NoticeState(notice: notice, item: item, position: position, depth: levels.count + 1, serial: serial)
+            push(ActionLevel(title: title, actions: [row]))
             content.list.shake(slot: 0)
         case .success:
             leaveActions()
@@ -1224,7 +1326,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             // The undo, or else a follow-up ("Copy Result"), is the one row; without either the
             // message shows over the results.
             guard var row = notice.undo ?? notice.fix else {
-                noticeState = NoticeState(notice: notice, item: item, position: position, depth: 0)
+                noticeState = NoticeState(notice: notice, item: item, position: position, depth: 0, serial: serial)
                 redraw()
                 return
             }
@@ -1235,11 +1337,12 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
                 deadline = clock.now().addingTimeInterval(window)
                 cancelUndoExpiry = scheduleUndoExpiry(window) { [weak self] in self?.undoExpired() }
             }
-            noticeState = NoticeState(notice: notice, item: item, position: position, depth: 1, undoDeadline: deadline)
+            noticeState = NoticeState(notice: notice, item: item, position: position, depth: 1, undoDeadline: deadline,
+                                      serial: serial)
             actionItem = item
             actionRow = position
             levels = []
-            push(ActionLevel(title: action.title, actions: [row]))
+            push(ActionLevel(title: title, actions: [row]))
         }
     }
 
@@ -1306,6 +1409,12 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// (running apps, mounted disks) take it as the cue to look again, in the background.
     public func launcherDidShow() {
         pipeline.launcherDidShow()
+        // Not over a subject just picked up: that show is about the subject; the failure waits.
+        if subject == nil, let missed = missedFailure {
+            missedFailure = nil
+            noticeSerial += 1
+            show(missed.notice, title: missed.title, on: missed.item, position: missed.position, serial: noticeSerial)
+        }
     }
 
     private func requestHide() {

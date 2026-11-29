@@ -19,13 +19,16 @@ final class InstantSendLauncherTests: XCTestCase {
     private var rig: HoldRig!
     private var icons: IconCache!
     private let host = RecordingActionHost()
-    private let transfer = RecordingTransfer()
+    /// The files filed through the host, as (operation, sources, folder).
+    private var filed: [(FilingOperation, [URL], URL)] {
+        host.effects.compactMap { if case .file(let op, let items, let folder) = $0 { return (op, items.map(\.source), folder) }; return nil }
+    }
 
     private func build(theme: Theme, finder: SelectionReadResult = .files([Fixture.report]),
                        frontmost: SourceApp = Fixture.finder) throws {
         storage = TemporaryStorage.make()
         registrar = ModuleRegistrar(storage: storage, settings: SettingsStore(storage: storage))
-        let environment = makeEnvironment(transfer: transfer, folders: FixedFolders([Fixture.desk, Fixture.projects, Fixture.invoices]))
+        let environment = makeEnvironment(folders: FixedFolders([Fixture.desk, Fixture.projects, Fixture.invoices]))
         InstantSendModule.register(in: registrar, environment: environment)
         let send = try XCTUnwrap(registrar.service(InstantSend.self))
         registrar.add(provider: DestinationRows([DestinationRows.app(Fixture.viewer), DestinationRows.app(Fixture.reader),
@@ -120,12 +123,50 @@ final class InstantSendLauncherTests: XCTestCase {
         launcher.type("proj")
         XCTAssertEqual(launcher.selectedItem?.title, "Projects")
         launcher.handle(.returnKey)
-        XCTAssertEqual(launcher.mode, .actions, "choosing the folder offers Move Here and Copy Here")
-        XCTAssertTrue(transfer.moves.isEmpty)
+        XCTAssertEqual(launcher.mode, .actions, "choosing the folder offers Move, Copy and Make Alias")
+        XCTAssertTrue(filed.isEmpty)
         try snapshot("instant-send-folder-choice-system-light.png")
         launcher.handle(.returnKey)
         XCTAssertEqual(asked, ["Move \u{201C}Report.pdf\u{201D} to \u{201C}Projects\u{201D}?"])
-        XCTAssertEqual(transfer.moves, [RecordingTransfer.Move(files: [Fixture.report], folder: Fixture.projects, copy: false)])
+        XCTAssertEqual(filed.map(\.0), [.move])
+        XCTAssertEqual(filed.first?.1, [Fixture.report])
+        XCTAssertEqual(filed.first?.2, Fixture.projects)
+        // The move says so and offers its Undo; Command-Z puts it back.
+        XCTAssertEqual(launcher.notice?.message, "Moved to Projects")
+        XCTAssertTrue(launcher.offersUndo)
+        XCTAssertTrue(launcher.undoNotice())
+        XCTAssertEqual(host.effects.last, .undoFiling(FilingRecord(operation: .move, folder: Fixture.projects, items: [
+            FiledItem(source: Fixture.report, result: Fixture.projects.appendingPathComponent("Report.pdf"))])))
+    }
+
+    func testCommandReturnOnAFolderMovesAtOnceAndOptionCopies() async throws {
+        try build(theme: try theme("System Light"))
+        await rig.hold()
+        await warm()
+        var asked = 0
+        launcher.confirm = { _, _ in asked += 1; return true }
+        launcher.type("sam")
+        XCTAssertFalse(launcher.sendSelection(modifiers: .command), "an app row keeps ⌘Return for ask mode")
+        launcher.type("proj")
+        XCTAssertFalse(launcher.sendSelection(modifiers: .shift), "no filing for other keys")
+        XCTAssertTrue(launcher.sendSelection(modifiers: .command))
+        XCTAssertEqual(asked, 0, "the held keys are the choice: no list, no question")
+        XCTAssertEqual(filed.map(\.0), [.move])
+        XCTAssertEqual(launcher.notice?.message, "Moved to Projects")
+        launcher.type("proj")
+        XCTAssertTrue(launcher.sendSelection(modifiers: .option))
+        XCTAssertFalse(launcher.sendSelection(modifiers: .command), "the Undo row shows: no folder row is selected")
+        launcher.type("proj")
+        XCTAssertTrue(launcher.sendSelection(modifiers: [.command, .option]))
+        XCTAssertEqual(filed.map(\.0), [.move, .copy, .alias])
+    }
+
+    func testWithoutASubjectModifiedReturnDoesNothing() async throws {
+        try build(theme: try theme("System Light"))
+        await warm()
+        launcher.type("proj")
+        XCTAssertFalse(launcher.sendSelection(modifiers: .command))
+        XCTAssertTrue(filed.isEmpty)
     }
 
     func testTheSubjectsActionListInEveryTheme() async throws {

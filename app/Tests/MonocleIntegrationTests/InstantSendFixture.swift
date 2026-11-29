@@ -10,11 +10,6 @@ import SelectionKit
 /// permission or lists a folder; Claude "is installed" at the harness's made-up path.
 @MainActor
 enum InstantSendFixture {
-    final class Transfer: FileTransferring {
-        var moves: [(files: [URL], folder: URL, copy: Bool)] = []
-        func problem(moving files: [SubjectFile], into folder: URL) -> String? { nil }
-        func transfer(_ files: [SubjectFile], into folder: URL, copy: Bool) { moves.append((files.map(\.url), folder, copy)) }
-    }
     final class Folders: FolderDestinationSource {
         func folders() -> [URL] { [URL(fileURLWithPath: "/Fixtures/Projects", isDirectory: true)] }
     }
@@ -24,7 +19,7 @@ enum InstantSendFixture {
     }
 
     static func register(in registrar: ModuleRegistrar) -> InstantSend? {
-        let environment = InstantSendEnvironment(transfer: Transfer(), folders: Folders(),
+        let environment = InstantSendEnvironment(folders: Folders(),
                                                  claudeApplication: { AppHarness.claudeApp }, engines: { [] },
                                                  permissions: Permissions())
         InstantSendModule.register(in: registrar, environment: environment)

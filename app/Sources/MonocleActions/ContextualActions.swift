@@ -40,17 +40,21 @@ public final class ContextualActions: ActionProvider {
     private let catalogue: ActionsKit.ActionRegistry
     private let terminalApplication: @MainActor () -> URL?
     private let home: String
+    private let filing: FileFiling?
 
     /// - Parameters:
     ///   - terminalApplication: the application Open in Terminal hands the folder to, asked each
     ///     time a folder's list is built; nil hides the action.
     ///   - home: the home folder, for "~" in subtitles and in the Browse Into text.
+    ///   - filing: Move to…, Copy to… and Make Alias in… (SPEC 24), listed after Show in Finder on
+    ///     files and folders that are there; nil leaves them out.
     public init(catalogue: ActionsKit.ActionRegistry = .standard(),
                 terminalApplication: @escaping @MainActor () -> URL? = { nil },
-                home: String = NSHomeDirectory()) {
+                home: String = NSHomeDirectory(), filing: FileFiling? = nil) {
         self.catalogue = catalogue
         self.terminalApplication = terminalApplication
         self.home = home
+        self.filing = filing
     }
 
     // MARK: Listing
@@ -73,6 +77,12 @@ public final class ContextualActions: ActionProvider {
         // row (Copy Path) stand in for Return. Keep Open as the default; it says what is wrong.
         if ownsKind, defaultID == nil, let open = catalogue.action(StandardActions.openID, for: kind) {
             list.insert(adapt(open, state: state, isDefault: true, terminal: terminal, host: context.host), at: 0)
+        }
+        // Filing, right after Show in Finder (the place the item is in, then where it can go).
+        // The rows only open the destination list: nothing is asked of the index until then.
+        if ownsKind, state.exists, let filing {
+            let at = list.firstIndex { $0.id == .showInFinder }.map { $0 + 1 } ?? list.count
+            list.insert(contentsOf: filing.rowActions(for: context.item), at: at)
         }
         // Tab on a file lists the other applications that open it right in the list ("Open with
         // Pixelmator"), as LaunchBar does, instead of behind Open With…. Only when the list is

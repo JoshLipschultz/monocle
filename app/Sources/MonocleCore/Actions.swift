@@ -55,11 +55,35 @@ public protocol ActionHost: AnyObject {
     func showInfo(_ url: URL)
     /// The ranker in use, for actions such as Forget.
     var ranker: any Ranker { get }
+
+    // Filing (Move to…, Copy to…, Make Alias in…; `FileFiling`). Each files every item or none,
+    // and an item marked `replacesExisting` sends the one in its way to the Trash first.
+    /// The items and the folder as they are now, asked once before filing; nil: no filing here.
+    func filingState(of sources: [URL], in folder: URL) -> FilingState?
+    /// A move to another disk (a copy and a delete) runs off the main thread: it answers
+    /// `.started` and reports to `progress`.
+    func moveItems(_ items: [FilingItem], to folder: URL,
+                   progress: @escaping @MainActor @Sendable (FilingProgress) -> Void) -> FilingResult
+    /// A large copy may run off the main thread: it answers `.started` and reports to `progress`.
+    func copyItems(_ items: [FilingItem], to folder: URL,
+                   progress: @escaping @MainActor @Sendable (FilingProgress) -> Void) -> FilingResult
+    /// Finder aliases (bookmark files) to each item.
+    func makeAlias(_ items: [FilingItem], in folder: URL) -> FilingResult
+    /// Puts a filing back (the notice's Undo); nil when it was put back.
+    func undoFiling(_ record: FilingRecord) -> FilingFailure?
 }
 
 public extension ActionHost {
     var isQuickLookShown: Bool { false }
     func closeQuickLook() {}
+    /// Hosts without filing (test doubles that predate it) say so; `FileFiling` shows a failure.
+    func filingState(of sources: [URL], in folder: URL) -> FilingState? { nil }
+    func moveItems(_ items: [FilingItem], to folder: URL,
+                   progress: @escaping @MainActor @Sendable (FilingProgress) -> Void) -> FilingResult { .failed(.unsupported) }
+    func copyItems(_ items: [FilingItem], to folder: URL,
+                   progress: @escaping @MainActor @Sendable (FilingProgress) -> Void) -> FilingResult { .failed(.unsupported) }
+    func makeAlias(_ items: [FilingItem], in folder: URL) -> FilingResult { .failed(.unsupported) }
+    func undoFiling(_ record: FilingRecord) -> FilingFailure? { .unsupported }
 }
 
 /// An `ActionHost` that only writes down what it was asked to do. For tests in
@@ -80,6 +104,8 @@ public final class RecordingActionHost: ActionHost {
         case hide(URL)
         case forceQuit(URL)
         case showInfo(URL)
+        case file(FilingOperation, [FilingItem], into: URL)
+        case undoFiling(FilingRecord)
     }
     public var effects: [Effect] = []
     public var ranker: any Ranker
@@ -114,6 +140,35 @@ public final class RecordingActionHost: ActionHost {
     public func hideApplication(at url: URL) { effects.append(.hide(url)) }
     public func forceQuitApplication(at url: URL) { effects.append(.forceQuit(url)) }
     public func showInfo(_ url: URL) { effects.append(.showInfo(url)) }
+
+    // Filing is written down and reported done, with each item at `folder/name`; nothing moves.
+    /// What `filingState(of:in:)` answers; nil: every item there, the folder writable and empty.
+    public var filingStateAnswer: FilingState?
+    /// What every filing call answers instead of success, when set.
+    public var filingFailure: FilingFailure?
+
+    public func filingState(of sources: [URL], in folder: URL) -> FilingState? { filingStateAnswer ?? FilingState() }
+    public func moveItems(_ items: [FilingItem], to folder: URL,
+                          progress: @escaping @MainActor @Sendable (FilingProgress) -> Void) -> FilingResult {
+        recordFiling(.move, items, folder)
+    }
+    public func copyItems(_ items: [FilingItem], to folder: URL,
+                          progress: @escaping @MainActor @Sendable (FilingProgress) -> Void) -> FilingResult {
+        recordFiling(.copy, items, folder)
+    }
+    public func makeAlias(_ items: [FilingItem], in folder: URL) -> FilingResult { recordFiling(.alias, items, folder) }
+    public func undoFiling(_ record: FilingRecord) -> FilingFailure? {
+        effects.append(.undoFiling(record))
+        return filingFailure
+    }
+
+    private func recordFiling(_ operation: FilingOperation, _ items: [FilingItem], _ folder: URL) -> FilingResult {
+        effects.append(.file(operation, items, into: folder))
+        if let filingFailure { return .failed(filingFailure) }
+        return .done(FilingRecord(operation: operation, folder: folder, items: items.map {
+            FiledItem(source: $0.source, result: folder.appendingPathComponent($0.name))
+        }))
+    }
 }
 
 /// What the launcher does after an action ran.
@@ -232,13 +287,27 @@ public struct ActionContext {
     /// The list is being built to be SHOWN (Tab), not to find what Return runs. Providers may then
     /// add rows that cost a lookup, such as the applications that open a file (listed inline).
     public let listing: Bool
-    public init(item: Item, query: String, host: any ActionHost, listing: Bool = false) {
+    /// The modifier keys held with Return (Instant Send's ⌘Return moves into a folder at once).
+    /// Empty for an ordinary Return, a click and the Tab list.
+    public let modifiers: ActionModifiers
+    /// For work that ends after `perform` returned (a large copy): replaces the notice this
+    /// action's outcome showed, for a progress line ('Copying 3 of 7 · 42%') and then the end
+    /// (a success with its Undo, or a failure). nil where no launcher shows notices (tests, the
+    /// list being built).
+    public let updateNotice: NoticeUpdate?
+    public init(item: Item, query: String, host: any ActionHost, listing: Bool = false, modifiers: ActionModifiers = [],
+                updateNotice: NoticeUpdate? = nil) {
         self.item = item
         self.query = query
         self.host = host
         self.listing = listing
+        self.modifiers = modifiers
+        self.updateNotice = updateNotice
     }
 }
+
+/// How an action's work that goes on in the background reports to its notice (`ActionContext.updateNotice`).
+public typealias NoticeUpdate = @MainActor (ActionNotice) -> Void
 
 /// One entry of the action list. Return runs the item's DEFAULT action; Tab
 /// lists them all with the default first (SPEC 4).
@@ -278,6 +347,15 @@ public struct Action: Identifiable, Sendable {
     /// Return shows a further list (Open With…, Search With…, a folder's Move or Copy) or goes
     /// into the item (Browse Into): the row ends in a chevron, as a menu item with a submenu does (SPEC 19).
     public var opensList: Bool
+    /// Drawn dimmed beside the title only when another row of the list has the same title
+    /// (a destination folder's parent: two 'Invoices' are told apart, one alone is not).
+    public var distinguisher: String?
+    /// The header's line while the row is selected: the whole sentence Return carries out
+    /// ('Report.pdf → Move to → Invoices'). nil: the item's name, as for any row.
+    public var sentence: String?
+    /// Right arrow on the row: a list of its own, as a folder row browses into its contents
+    /// (a destination's subfolders). nil: Right arrow moves the caret.
+    public var browse: (@MainActor @Sendable (ActionContext) -> ActionOutcome)?
     public var perform: @MainActor @Sendable (ActionContext) -> ActionOutcome
 
     public init(id: ActionID, title: String, subtitle: String = "", icon: ItemIcon = .none,

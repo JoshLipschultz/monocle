@@ -109,3 +109,74 @@ public final class FixtureProvider: Provider {
         return Candidate(item: makeItem(id.key), score: score, tieBreak: TieBreak.value(provider: engine.priority(of: slot) ?? 0))
     }
 }
+
+/// An `ActionHost` that files for real, with FileManager, inside temporary folders the test
+/// made, and records everything else as `RecordingActionHost` does. The Trash is a folder of its
+/// own (`trashFolder`), never the user's: each item sent there is written down in `trashed`.
+@MainActor
+public final class TempDirActionHost: ActionHost {
+    public let recording: RecordingActionHost
+    public let trashFolder: URL
+    /// The items sent to the Trash, in order: where each was.
+    public var trashed: [URL] { trashLog.urls }
+    private let trashLog = TrashLog()
+    private let core: FilingCore
+
+    final class TrashLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _urls: [URL] = []
+        var urls: [URL] { lock.lock(); defer { lock.unlock() }; return _urls }
+        func add(_ url: URL) { lock.lock(); _urls.append(url); lock.unlock() }
+    }
+
+    /// - Parameters:
+    ///   - backgroundCopyBytes, backgroundCopyEntries: copies above these run off the main thread.
+    ///   - sameVolume: whether a move is a rename; temporary folders share a disk, so a test of
+    ///     a move to another disk says no here.
+    public init(trashFolder: URL, backgroundCopyBytes: Int64 = FilingCore.backgroundCopyBytes,
+                backgroundCopyEntries: Int = FilingCore.backgroundCopyEntries,
+                sameVolume: @escaping FilingCore.SameVolume = FilingCore.onSameVolume) {
+        recording = RecordingActionHost()
+        self.trashFolder = trashFolder
+        try? FileManager.default.createDirectory(at: trashFolder, withIntermediateDirectories: true)
+        let log = trashLog
+        core = FilingCore(backgroundCopyBytes: backgroundCopyBytes, backgroundCopyEntries: backgroundCopyEntries,
+                          sameVolume: sameVolume) { url in
+            log.add(url)
+            let place = trashFolder.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: place)
+            return place
+        }
+    }
+
+    public var ranker: any Ranker {
+        get { recording.ranker }
+        set { recording.ranker = newValue }
+    }
+    public func open(_ url: URL) { recording.open(url) }
+    public func open(_ url: URL, withApplicationAt appURL: URL) { recording.open(url, withApplicationAt: appURL) }
+    public func openURL(_ url: URL) { recording.openURL(url) }
+    public func reveal(_ url: URL) { recording.reveal(url) }
+    public func copyToPasteboard(_ string: String) { recording.copyToPasteboard(string) }
+    public func copyFile(_ url: URL) { recording.copyFile(url) }
+    public func quickLook(_ url: URL) { recording.quickLook(url) }
+    @discardableResult public func moveToTrash(_ url: URL) -> Bool { recording.moveToTrash(url) }
+    public func isApplicationRunning(at url: URL) -> Bool { false }
+    public func applications(toOpen url: URL) -> [URL] { [] }
+    public func quitApplication(at url: URL) { recording.quitApplication(at: url) }
+    public func hideApplication(at url: URL) { recording.hideApplication(at: url) }
+    public func forceQuitApplication(at url: URL) { recording.forceQuitApplication(at: url) }
+    public func showInfo(_ url: URL) { recording.showInfo(url) }
+
+    public func filingState(of sources: [URL], in folder: URL) -> FilingState? { core.state(of: sources, in: folder) }
+    public func moveItems(_ items: [FilingItem], to folder: URL,
+                          progress: @escaping @MainActor @Sendable (FilingProgress) -> Void) -> FilingResult {
+        core.move(items, to: folder, progress: progress)
+    }
+    public func copyItems(_ items: [FilingItem], to folder: URL,
+                          progress: @escaping @MainActor @Sendable (FilingProgress) -> Void) -> FilingResult {
+        core.copy(items, to: folder, progress: progress)
+    }
+    public func makeAlias(_ items: [FilingItem], in folder: URL) -> FilingResult { core.file(.alias, items, into: folder) }
+    public func undoFiling(_ record: FilingRecord) -> FilingFailure? { core.undo(record) }
+}

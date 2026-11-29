@@ -59,13 +59,16 @@ final class InstantSendTargetsTests: XCTestCase {
     private var send: InstantSend!
     private var live: LauncherSubject?
     private let host = RecordingActionHost()
-    private let transfer = RecordingTransfer()
+    /// The files filed through the host, as (operation, item names, folder).
+    private var filed: [(FilingOperation, [String], URL)] {
+        host.effects.compactMap { if case .file(let op, let items, let folder) = $0 { return (op, items.map(\.name), folder) }; return nil }
+    }
     private let folders = FixedFolders([Fixture.desk, Fixture.projects, Fixture.invoices])
 
     override func setUp() async throws {
         storage = TemporaryStorage.make()
         registrar = ModuleRegistrar(storage: storage, settings: SettingsStore(storage: storage))
-        InstantSendModule.register(in: registrar, environment: makeEnvironment(transfer: transfer, folders: folders))
+        InstantSendModule.register(in: registrar, environment: makeEnvironment(folders: folders))
         registrar.add(actions: OwnerActions(), for: [.app, .file, .folder])
         InstantSendTargetsModule.register(in: registrar)
         send = try XCTUnwrap(registrar.service(InstantSend.self))
@@ -212,32 +215,61 @@ final class InstantSendTargetsTests: XCTestCase {
         XCTAssertNil(send(to: DestinationRows.app(Fixture.viewer)))
     }
 
-    func testReturnOnAFolderMovesOrCopiesAfterAConfirmation() throws {
+    func testReturnOnAFolderMovesCopiesOrMakesAnAliasAfterAConfirmation() throws {
         pickUp([Fixture.report])
         let folder = DestinationRows.folder(Fixture.projects)
         let action = try XCTUnwrap(send(to: folder))
         XCTAssertEqual(action.title, "Move or Copy \u{201C}Report.pdf\u{201D} Here")
         guard case .showActions(let title, let choices)? = run(action, on: folder) else { return XCTFail("a choice first") }
         XCTAssertEqual(title, "\u{201C}Report.pdf\u{201D} to \u{201C}Projects\u{201D}")
-        XCTAssertEqual(choices.map(\.title), ["Move to \u{201C}Projects\u{201D}", "Copy to \u{201C}Projects\u{201D}"])
+        XCTAssertEqual(choices.map(\.title), ["Move to \u{201C}Projects\u{201D}", "Copy to \u{201C}Projects\u{201D}",
+                                              "Make Alias in \u{201C}Projects\u{201D}"])
         XCTAssertTrue(choices.allSatisfy(\.needsConfirmation), "nothing moves without the alert")
         XCTAssertEqual(choices[0].confirmationMessage, "Move \u{201C}Report.pdf\u{201D} to \u{201C}Projects\u{201D}?")
         XCTAssertEqual(choices[0].confirmationDetail, "It will no longer be in \u{201C}Desk\u{201D}.")
         XCTAssertEqual(choices[0].confirmationButton, "Move")
-        XCTAssertTrue(transfer.moves.isEmpty, "choosing the folder moved nothing")
-        XCTAssertEqual(run(choices[0], on: folder), .dismiss)
-        XCTAssertEqual(run(choices[1], on: folder), .dismiss)
-        XCTAssertEqual(transfer.moves, [RecordingTransfer.Move(files: [Fixture.report], folder: Fixture.projects, copy: false),
-                                        RecordingTransfer.Move(files: [Fixture.report], folder: Fixture.projects, copy: true)])
+        XCTAssertEqual(choices[2].confirmationMessage, "Make an alias of \u{201C}Report.pdf\u{201D} in \u{201C}Projects\u{201D}?")
+        XCTAssertTrue(filed.isEmpty, "choosing the folder moved nothing")
+        guard case .notice(let moved)? = run(choices[0], on: folder) else { return XCTFail("a notice") }
+        XCTAssertEqual(moved.message, "Moved to Projects")
+        XCTAssertEqual(moved.undo?.title, "Undo Move")
+        _ = run(choices[1], on: folder)
+        _ = run(choices[2], on: folder)
+        XCTAssertEqual(filed.map(\.0), [.move, .copy, .alias])
+        XCTAssertEqual(filed.map(\.1), [["Report.pdf"], ["Report.pdf"], ["Report.pdf alias"]])
+        XCTAssertEqual(Set(filed.map(\.2)), [Fixture.projects])
     }
 
-    func testAMoveThatWouldReplaceSomethingIsRefused() throws {
+    func testCommandOptionReturnOnAFolderFilesAtOnce() throws {
         pickUp([Fixture.report])
-        transfer.problem = "\u{201C}Projects\u{201D} already has an item named \u{201C}Report.pdf\u{201D}"
+        let folder = DestinationRows.folder(Fixture.projects)
+        for (modifiers, operation) in [(ActionModifiers.command, FilingOperation.move), (.option, .copy), ([.command, .option], .alias)] {
+            let context = ActionContext(item: folder, query: "", host: host, modifiers: modifiers)
+            let action = try XCTUnwrap(registrar.actions.sendAction(subject: try XCTUnwrap(live).item, to: context))
+            guard case .notice(let notice) = action.perform(context) else { return XCTFail("filed at once, no list") }
+            XCTAssertEqual(notice.style, .success)
+            XCTAssertEqual(filed.last?.0, operation)
+        }
+        XCTAssertEqual(filed.count, 3)
+        // Shift alone is no choice: the list, as for Return.
+        let context = ActionContext(item: folder, query: "", host: host, modifiers: .shift)
+        guard case .showActions? = registrar.actions.sendAction(subject: try XCTUnwrap(live).item, to: context)?.perform(context)
+        else { return XCTFail("the list") }
+    }
+
+    func testAMoveOntoATakenNameAsksReplaceKeepBothOrStop() throws {
+        pickUp([Fixture.report])
+        host.filingStateAnswer = FilingState(namesInFolder: ["Report.pdf"])
         let folder = DestinationRows.folder(Fixture.projects)
         guard case .showActions(_, let choices)? = run(send(to: folder), on: folder) else { return XCTFail() }
-        XCTAssertEqual(run(choices[0], on: folder), .failed("\u{201C}Projects\u{201D} already has an item named \u{201C}Report.pdf\u{201D}"))
-        XCTAssertTrue(transfer.moves.isEmpty)
+        guard case .showActions(let title, let clash)? = run(choices[0], on: folder) else { return XCTFail("the clash list") }
+        XCTAssertEqual(title, "\u{201C}Report.pdf\u{201D} is already in \u{201C}Projects\u{201D}")
+        XCTAssertEqual(clash.map(\.title), ["Replace \u{201C}Report.pdf\u{201D}", "Keep Both", "Stop"])
+        XCTAssertTrue(filed.isEmpty)
+        XCTAssertEqual(run(clash[2], on: folder), .keepOpen, "Stop files nothing")
+        XCTAssertTrue(filed.isEmpty)
+        _ = run(clash[1], on: folder)
+        XCTAssertEqual(filed.last?.1, ["Report 2.pdf"])
     }
 
     func testAFolderCannotGoIntoItself() {
@@ -283,7 +315,8 @@ final class InstantSendTargetsTests: XCTestCase {
         let folder = try XCTUnwrap(hits.first.map { actions[$0.id] })
         XCTAssertEqual(folder.title, "Projects")
         guard case .showActions(_, let choices)? = run(folder, on: subject.item) else { return XCTFail() }
-        XCTAssertEqual(choices.map(\.title), ["Move to \u{201C}Projects\u{201D}", "Copy to \u{201C}Projects\u{201D}"])
+        XCTAssertEqual(choices.map(\.title), ["Move to \u{201C}Projects\u{201D}", "Copy to \u{201C}Projects\u{201D}",
+                                              "Make Alias in \u{201C}Projects\u{201D}"])
     }
 
     func testSeveralItemsHaveTheirOwnActions() throws {

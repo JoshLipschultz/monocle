@@ -115,6 +115,9 @@ public enum PanelChord: Equatable {
     /// Command-Return (or Command-Enter): ask mode (SPEC 15) enters with the typed text, or hands
     /// the prompt over in it (`AskMode.commandReturn`).
     case commandReturn
+    /// Option-Command-Return: with files held, make an alias in the selected folder at once
+    /// (`LauncherController.sendSelection(modifiers:)`, SPEC 24).
+    case commandOptionReturn
     /// Command-Y: Quick Look on the selected file, as in Finder.
     case quickLook
     /// Command-Z while a success notice offers its Undo (SPEC 24): runs it. At any other time
@@ -132,6 +135,7 @@ public enum PanelChord: Equatable {
         if mods == [.command, .option], chars.lowercased() == "i" { return .indexAndKeywords }
         if mods == .command, chars.count == 1, let digit = Int(chars), (1...9).contains(digit) { return .commandDigit(digit) }
         if AskMode.isCommandReturn(modifiers: mods, characters: chars) { return .commandReturn }
+        if mods == [.command, .option], chars == "\r" || chars == "\u{3}" { return .commandOptionReturn }
         if mods == .command, chars.lowercased() == "y" { return .quickLook }
         switch WindowChord.chord(modifiers: modifiers, characters: chars) {
         case .close?, .quit?: return .closePanel

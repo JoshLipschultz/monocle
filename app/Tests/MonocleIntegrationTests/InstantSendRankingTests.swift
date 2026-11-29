@@ -26,7 +26,7 @@ final class InstantSendRankingTests: XCTestCase {
         send.session.liveSubject = { [weak c] in c?.subject }
         let registrar = h.registrar
         let environment = InstantSendEnvironment(
-            transfer: send.environment.transfer, folders: send.environment.folders,
+            filing: send.environment.filing, folders: send.environment.folders,
             claudeApplication: { AppHarness.claudeApp },
             engines: { registrar.service(SearchEngineSettingsSource.self)?.engines ?? [] },
             permissions: send.environment.permissions)

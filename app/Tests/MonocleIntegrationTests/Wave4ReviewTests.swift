@@ -38,7 +38,7 @@ final class Wave4ReviewTests: XCTestCase {
     private func addEngineTargets(_ send: InstantSend) {
         let registrar = h.registrar
         let environment = InstantSendEnvironment(
-            transfer: send.environment.transfer, folders: send.environment.folders,
+            filing: send.environment.filing, folders: send.environment.folders,
             claudeApplication: { AppHarness.claudeApp },
             engines: { registrar.service(SearchEngineSettingsSource.self)?.engines ?? [] },
             permissions: send.environment.permissions)
@@ -165,7 +165,8 @@ final class Wave4ReviewTests: XCTestCase {
         c.handle(.returnKey)
         XCTAssertEqual(c.mode, .actions)
         // Integrator: retitled from "Move Here" / "Copy Here" to name the folder (the fix this test asks for).
-        XCTAssertEqual(c.shownActions.map(\.title), ["Move to \u{201C}Recipes\u{201D}", "Copy to \u{201C}Recipes\u{201D}"])
+        XCTAssertEqual(c.shownActions.map(\.title), ["Move to \u{201C}Recipes\u{201D}", "Copy to \u{201C}Recipes\u{201D}",
+                                                    "Make Alias in \u{201C}Recipes\u{201D}"])
         var onScreen = c.shownActions.map(\.title)
         switch c.content.header {
         case .item(let header): onScreen += [header.name, header.typed]

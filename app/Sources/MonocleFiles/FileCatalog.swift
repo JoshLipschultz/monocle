@@ -285,6 +285,11 @@ struct FileCatalog: Sendable {
         }
     }
 
+    /// Calls `body` for each live folder (not a package), in entry order.
+    func forEachFolder(_ body: (UInt32) -> Void) {
+        for e in kinds.indices where kinds[e] == FileCatalog.folderKind { body(UInt32(e)) }
+    }
+
     // MARK: Counting off the main thread
 
     /// The folder links alone, frozen as they are now, for counting a subtree on another

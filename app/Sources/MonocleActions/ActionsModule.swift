@@ -7,7 +7,8 @@ import ActionsKit
 /// ActionsKit's; `ContextualActions` maps them onto MonocleCore's `Action` and `ActionHost`.
 ///
 /// - Files: Open (default), Show in Finder, Open With…, Quick Look, Copy Path, Copy, Copy Name,
-///   Get Info, Move to Trash (asks first).
+///   Get Info, Move to Trash (asks first). After Show in Finder: Move to…, Copy to… and Make
+///   Alias in… (`FileFiling`), for folders too.
 /// - Folders: Open (default), Browse Into (`BrowseQuery`), Show in Finder, Open With…,
 ///   Quick Look, Open in Terminal, Copy Path, Copy, Copy Name, Get Info, Move to Trash.
 /// - Apps, after MonocleApps' Open and Show in Finder: Get Info, Copy Bundle Identifier,
@@ -56,7 +57,11 @@ public enum ActionsModule: MonocleModule {
         let settings = registrar.settings
         func options() -> Options { settings.settings.moduleSettings(moduleName, as: Options.self) ?? Options() }
 
-        let provider = ContextualActions(terminalApplication: { options().resolvedTerminal { exists($0) } }, home: home)
+        // The destinations are the file index's folders, looked up when a list is shown.
+        let filing = FileFiling(index: { [weak registrar] in registrar?.service(FolderIndex.self) },
+                                now: { [clock = registrar.clock] in clock.now() })
+        let provider = ContextualActions(terminalApplication: { options().resolvedTerminal { exists($0) } }, home: home,
+                                         filing: filing)
         registrar.add(actions: provider, for: [.file, .folder, .app])
 
         // The page's one setting is about folder rows, which come from the file index. Until a

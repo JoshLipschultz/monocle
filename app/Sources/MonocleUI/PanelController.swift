@@ -317,7 +317,12 @@ public final class PanelController: NSObject, NSWindowDelegate {
             // nothing more; when ask mode does not take it (a scope, selected text held) it goes on
             // to the field as Return.
             if event.isARepeat { return true }
+            // With files held on a folder row, ⌘Return moves them there at once (SPEC 24).
+            if launcher.sendSelection(modifiers: .command) { return true }
             return launcher.ask.commandReturn()
+        case .commandOptionReturn:
+            if event.isARepeat { return true }
+            return launcher.sendSelection(modifiers: [.command, .option])
         case .quickLook:
             if event.isARepeat { return true }
             launcher.quickLookSelection()

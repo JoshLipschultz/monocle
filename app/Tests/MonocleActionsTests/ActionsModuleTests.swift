@@ -449,7 +449,8 @@ final class ActionsModuleTests: XCTestCase {
 
         let file = try makeFile()
         XCTAssertEqual(ids(registrar.actions.actions(for: context(file))),
-                       ["open", "showInFinder", "openWith", "quickLook", "copyPath", "copyFile", "copyName", "getInfo", "trash"])
+                       ["open", "showInFinder", "filing.moveTo", "filing.copyTo", "filing.aliasIn",
+                        "openWith", "quickLook", "copyPath", "copyFile", "copyName", "getInfo", "trash"])
         XCTAssertEqual(registrar.actions.defaultAction(for: context(file))?.id, .open)
 
         let app = try makeApp()

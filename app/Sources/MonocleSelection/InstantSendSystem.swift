@@ -6,15 +6,17 @@ import SelectionKitSystem
 
 // The only file that builds the real pieces: SelectionKitSystem's readers (Finder through an
 // Apple Event, selected text through Accessibility), the NSWorkspace frontmost app, the
-// permission prompts, Launch Services lookups and FileManager moves. Nothing here runs in a test:
-// `InstantSendModule.register(in:environment:)` and `InstantSendController.init` take fakes.
+// permission prompts and Launch Services lookups (files are filed through the action host).
+// Nothing here runs in a test: `InstantSendModule.register(in:environment:)` and
+// `InstantSendController.init` take fakes.
 
 /// The real environment and controller.
 @MainActor
 public enum InstantSendSystem {
     static func environment(registrar: ModuleRegistrar) -> InstantSendEnvironment {
         InstantSendEnvironment(
-            transfer: FileManagerTransfer(),
+            filing: FileFiling(index: { [weak registrar] in registrar?.service(FolderIndex.self) },
+                               now: { [clock = registrar.clock] in clock.now() }),
             folders: IndexedFolderDestinations(registrar: registrar),
             claudeApplication: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: HandoffApp.claude.bundleIdentifier) },
             engines: { registrar.service(SearchEngineSettingsSource.self)?.engines ?? [] },
@@ -32,47 +34,6 @@ public enum InstantSendSystem {
                                   let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
                                   return v?.isDirectory == true && v?.isPackage != true
                               })
-    }
-}
-
-/// Moves and copies with FileManager. Never replaces anything: a name already taken in the folder
-/// is refused before any file moves. The work runs on a utility queue (a copy to another disk
-/// can take a while); a failure from there on is written to the log.
-@MainActor
-final class FileManagerTransfer: FileTransferring {
-    private static let queue = DispatchQueue(label: "app.monocle.instant-send.transfer", qos: .userInitiated)
-
-    func problem(moving files: [SubjectFile], into folder: URL) -> String? {
-        let fm = FileManager.default
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else {
-            return "\u{201C}\(folder.lastPathComponent)\u{201D} is not there any more"
-        }
-        var names = Set<String>()
-        for f in files {
-            guard fm.fileExists(atPath: f.url.path) else { return "\u{201C}\(f.name)\u{201D} is not there any more" }
-            let target = folder.appendingPathComponent(f.name)
-            if fm.fileExists(atPath: target.path) || !names.insert(f.name).inserted {
-                return "\u{201C}\(folder.lastPathComponent)\u{201D} already has an item named \u{201C}\(f.name)\u{201D}"
-            }
-        }
-        return nil
-    }
-
-    func transfer(_ files: [SubjectFile], into folder: URL, copy: Bool) {
-        let urls = files.map(\.url)
-        Self.queue.async {
-            let fm = FileManager.default
-            for url in urls {
-                let target = folder.appendingPathComponent(url.lastPathComponent)
-                do {
-                    if copy { try fm.copyItem(at: url, to: target) } else { try fm.moveItem(at: url, to: target) }
-                } catch {
-                    let code = (error as NSError).code
-                    Log.line("instant send: \(copy ? "copy" : "move") of one item failed (Cocoa error \(code))")
-                }
-            }
-        }
     }
 }
 

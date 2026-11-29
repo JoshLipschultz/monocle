@@ -14,7 +14,7 @@ import MonocleCore
 /// short time-boxed slices with a pause between them, so a key press never waits behind more
 /// than one slice.
 @MainActor
-public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSource {
+public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSource, FolderIndex {
     public static let providerID: ProviderID = "files"
     public let id = FilesProvider.providerID
 
@@ -562,6 +562,50 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
         guard !query.text.isEmpty, let entry = catalog.entry(forPath: id.key),
               let score = catalog.score(query.text, entry: entry), let item = makeItem(entry) else { return nil }
         return Candidate(item: item, score: score, tieBreak: tieBreak(entry))
+    }
+
+    // MARK: Filing (FolderIndex)
+
+    /// Every indexed folder as its row, from memory: Move to…'s destinations. Asked when that
+    /// list is shown, never on a keystroke.
+    public func folderItems() -> [IndexedFolder] {
+        guard isActive else { return [] }
+        var out: [IndexedFolder] = []
+        catalog.forEachFolder { entry in
+            // The row's key is its path (`makeItem`): no second join, no URL arithmetic.
+            if let item = makeItem(entry) { out.append(IndexedFolder(item: item, path: item.id.key)) }
+        }
+        return out
+    }
+
+    /// The indexed folder at `url` as its row: the folder a filing went to, learned as a
+    /// destination. nil for a folder the index does not hold.
+    public func folderItem(at url: URL) -> Item? {
+        guard isActive, let entry = indexedEntry(url.path), catalog.kind(of: entry) == FileCatalog.folderKind else { return nil }
+        return makeItem(entry)
+    }
+
+    /// Monocle just moved an item: the catalogue follows at once (`IndexBridge.moveOperation`),
+    /// so a query on the next keystroke finds it at `destination`.
+    public func applyMove(from source: URL, to destination: URL) {
+        guard isActive, let entry = indexedEntry(source.path), !catalog.isRoot(entry) else { return }
+        // A Replace sent the item that was at the destination to the Trash: its entry goes now,
+        // so the path is never listed twice while the file-system events are on their way.
+        if let replaced = indexedEntry(destination.path), replaced != entry, !catalog.isRoot(replaced) {
+            _ = catalog.apply(.remove(entry: replaced))
+        }
+        let parent = indexedEntry(destination.deletingLastPathComponent().path)
+        let op = IndexBridge.moveOperation(entry: entry, newParent: parent.flatMap { catalog.kind(of: $0) == FileCatalog.folderKind ? $0 : nil },
+                                           name: destination.lastPathComponent)
+        if catalog.apply(op) { host?.indexDidChange(id) }
+    }
+
+    /// The entry at a path as the file system gave it, or as it reads with links resolved (the
+    /// index spells paths canonically: /private/var, not /var).
+    private func indexedEntry(_ path: String) -> UInt32? {
+        if let entry = catalog.entry(forPath: path) { return entry }
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        return resolved == path ? nil : catalog.entry(forPath: resolved)
     }
 
     // MARK: Browse Into

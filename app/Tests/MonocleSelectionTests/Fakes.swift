@@ -166,17 +166,6 @@ final class FakePermissions: PermissionChecking, Sendable {
     }
 }
 
-/// Records moves and copies; refuses with `problem` when set.
-@MainActor final class RecordingTransfer: FileTransferring {
-    struct Move: Equatable { var files: [URL]; var folder: URL; var copy: Bool }
-    var moves: [Move] = []
-    var problem: String?
-    func problem(moving files: [SubjectFile], into folder: URL) -> String? { problem }
-    func transfer(_ files: [SubjectFile], into folder: URL, copy: Bool) {
-        moves.append(Move(files: files.map(\.url), folder: folder, copy: copy))
-    }
-}
-
 @MainActor final class FixedFolders: FolderDestinationSource {
     var list: [URL]
     private(set) var asked = 0
@@ -205,10 +194,10 @@ enum Fixture {
 }
 
 @MainActor
-func makeEnvironment(transfer: RecordingTransfer = RecordingTransfer(), folders: FixedFolders = FixedFolders([]),
+func makeEnvironment(folders: FixedFolders = FixedFolders([]),
                      claude: URL? = Fixture.claude, engines: [SearchEngineRow] = [Fixture.engine],
                      permissions: FakePermissions = FakePermissions()) -> InstantSendEnvironment {
-    InstantSendEnvironment(transfer: transfer, folders: folders, claudeApplication: { claude }, engines: { engines },
+    InstantSendEnvironment(folders: folders, claudeApplication: { claude }, engines: { engines },
                            permissions: permissions)
 }
 

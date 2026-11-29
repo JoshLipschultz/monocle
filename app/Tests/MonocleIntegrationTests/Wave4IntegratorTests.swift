@@ -129,7 +129,7 @@ final class Wave4IntegratorTests: XCTestCase {
     }
 
     /// Return on the folder the files are already in offers nothing to confirm: the row says the
-    /// subject cannot go there (the real transfer would refuse after the alert).
+    /// subject cannot go there (filing would refuse after the alert).
     func testTheFolderTheFilesAreInIsNotADestination() throws {
         let send = try XCTUnwrap(h.instantSend)
         let report = URL(fileURLWithPath: "/Fixtures/Home/Documents/Report.pdf")

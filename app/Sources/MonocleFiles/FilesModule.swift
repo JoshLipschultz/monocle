@@ -39,6 +39,8 @@ public enum FilesModule: MonocleModule {
         registrar.add(provider: provider)
         registrar.provide(IndexStatusSource.self, provider)
         registrar.provide(ExcludedFolderSource.self, provider)
+        // Move to…'s destinations, and the catalogue following a move at once (SPEC 24).
+        registrar.provide(FolderIndex.self, provider)
         // "Exclude from Index…" on folder rows (SPEC 22); Open and the rest are MonocleActions'.
         registrar.add(actions: ExcludeFolderActions(provider: provider), for: [.folder])
         return provider

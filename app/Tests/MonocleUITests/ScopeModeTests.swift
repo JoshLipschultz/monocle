@@ -446,6 +446,8 @@ final class PanelChordTests: XCTestCase {
         XCTAssertEqual(chord([.command, .numericPad], "3"), .commandDigit(3))
         XCTAssertNil(chord(.command, "0"))
         XCTAssertNil(chord([.command, .option], "1"))
+        XCTAssertEqual(chord([.command, .option], "\r"), .commandOptionReturn, "an alias into a held folder row")
+        XCTAssertNil(chord([.command, .option, .shift], "\r"))
         XCTAssertEqual(chord(.command, "w"), .closePanel)
         XCTAssertEqual(chord([.command, .capsLock], "Q"), .closePanel)
         XCTAssertNil(chord(.command, "m"), "the panel cannot be minimised")

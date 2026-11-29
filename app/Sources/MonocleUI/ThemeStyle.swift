@@ -9,7 +9,12 @@ import MonocleCore
 /// of its own keeps it.
 public enum PanelMaterial: String, Sendable, Equatable, CaseIterable {
     case glass
+    /// Liquid Glass's clear style: far more of the desktop shows through.
+    case clearGlass
     case vibrancy
+
+    /// Liquid Glass of either style.
+    public var isGlass: Bool { self != .vibrancy }
 
     /// Glass, as SPEC 18 says, unless its show latency is found to miss SPEC 3 row 1.
     public static let standard = PanelMaterial.glass
@@ -20,6 +25,7 @@ public enum PanelMaterial: String, Sendable, Equatable, CaseIterable {
     public init(_ setting: PanelMaterialSetting) {
         switch setting {
         case .glass: self = .glass
+        case .clearGlass: self = .clearGlass
         case .vibrancy: self = .vibrancy
         }
     }
@@ -74,6 +80,14 @@ public struct ThemeStyle {
     public let iconPlaceholder: CGImage?
     public let backdrop: Backdrop
     public let material: PanelMaterial
+    /// Liquid Glass's style for a glass backdrop: clear for `.clearGlass`, regular otherwise.
+    public var glassStyle: NSGlassEffectView.Style { material == .clearGlass ? .clear : .regular }
+    /// The dimming over clear glass that keeps text legible over a busy desktop: a light veil
+    /// in the light themes, a dark one in the dark themes. Regular glass takes no tint.
+    public var glassTint: NSColor? {
+        guard material == .clearGlass else { return nil }
+        return theme.isDark ? NSColor(white: 0, alpha: 0.28) : NSColor(white: 1, alpha: 0.32)
+    }
     /// The header's item name, its placeholder name ("Monocle", "No Results") and the typed text
     /// in small capitals (SPEC 19).
     public let headerFont: NSFont
@@ -149,7 +163,7 @@ public struct ThemeStyle {
         headerText = rgba(t.search.text).cgColor
         switch t.material?.lowercased() {
         case nil: backdrop = .opaque
-        case "glass": backdrop = material == .glass ? .glass : .material(PanelMaterial.vibrancyMaterial)
+        case "glass": backdrop = material.isGlass ? .glass : .material(PanelMaterial.vibrancyMaterial)
         case "menu": backdrop = .material(.menu)
         case "sidebar": backdrop = .material(.sidebar)
         case "underwindowbackground": backdrop = .material(.underWindowBackground)

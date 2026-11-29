@@ -250,6 +250,67 @@ final class LearnedRanker: Ranker {
     /// form is the keyword itself, the same key a plain text would have ("quit"), so nothing is
     /// learned for it or applied to it: only usage counts. (Otherwise Safari picked twice under
     /// "quit " would be pinned to row 0 of "quit " and of the plain word, whichever app is in front.)
+    /// Whether what was typed plausibly names the item, so a pick under it is worth learning.
+    /// A pick is learned for its text only when the text, with any keyword in front taken off,
+    /// is a fuzzy match on the item's name (`fuzzyNames`). A path typed to browse ("~/Desktop/")
+    /// never is: it finds a folder's contents, not this one row. Otherwise only the use counts,
+    /// so the recent items still show it. Not on the keystroke path: once per pick.
+    func textNames(_ raw: String, _ item: Item) -> Bool {
+        if raw == FileFiling.destinationQuery { return true }   // Move to…'s own key, not typed text
+        let trimmed = raw.drop { $0.isWhitespace }
+        if trimmed.hasPrefix("~/") || trimmed.hasPrefix("/") || trimmed == "~" { return false }
+        if LearnedRanker.fuzzyNames(String(trimmed), item.title) { return true }
+        for k in keywords() where !k.prefix.isEmpty {
+            if let rest = QueryRouter.strip(k, from: raw), LearnedRanker.fuzzyNames(rest, item.title) { return true }
+        }
+        return false
+    }
+
+    /// The typed letters and digits, together anywhere in `title` ("no" Keynote), or in order with
+    /// gaps, the first of them at the start of a word: "ch" Chess, "gc" Google Chrome, "chrm" Chrome, "dscf" DSCF0001.JPG, "annual report"
+    /// Annual Report 2024.pdf. Case, accents, spaces and punctuation do not count. A word starts
+    /// at the beginning, after a space or punctuation, at a capital after a small letter
+    /// ("ChatGPT"), and where letters turn to digits or back ("DSCF0001").
+    static func fuzzyNames(_ text: String, _ title: String) -> Bool {
+        let fold: (String) -> [Character] = {
+            Array($0.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil))
+        }
+        let typed = fold(text).filter { $0.isLetter || $0.isNumber }
+        guard !typed.isEmpty else { return false }
+        let original = Array(title)
+        let name = fold(title)
+        guard name.count == original.count else { return fold(title).filter { $0.isLetter || $0.isNumber }.starts(with: typed) }
+        var starts: [Int] = []
+        var letters: [Int] = []   // indexes of the letters and digits, in order
+        for i in name.indices where name[i].isLetter || name[i].isNumber {
+            let prev: Character? = i > 0 ? original[i - 1] : nil
+            let isStart: Bool = {
+                guard let prev else { return true }
+                if !(prev.isLetter || prev.isNumber) { return true }
+                if prev.isLowercase && original[i].isUppercase { return true }
+                return prev.isNumber != original[i].isNumber
+            }()
+            if isStart { starts.append(letters.count) }
+            letters.append(i)
+        }
+        let compact = letters.map { name[$0] }
+        if compact.count >= typed.count {
+            for s in 0...(compact.count - typed.count) where compact[s] == typed[0] {
+                if Array(compact[s..<(s + typed.count)]) == typed { return true }
+            }
+        }
+        for s in starts where name[letters[s]] == typed[0] {
+            var k = 1
+            var j = s + 1
+            while k < typed.count, j < letters.count {
+                if name[letters[j]] == typed[k] { k += 1 }
+                j += 1
+            }
+            if k == typed.count { return true }
+        }
+        return false
+    }
+
     func isBareKeyword(_ raw: String) -> Bool {
         // Cheap test first: a bare keyword ends in its space, or is a short sign ("=", ":", "~/").
         guard let last = raw.last, last.isWhitespace || raw.count <= 2 else { return false }
@@ -350,6 +411,7 @@ final class LearnedRanker: Ranker {
         let kept = retention(event.item)
         guard kept != .nothing else { return }
         let usageOnly = kept == .usageOnly || event.fromRecents || isBareKeyword(event.query) || LearnedRanker.learnsUsageOnly(event.item)
+            || !textNames(event.query, event.item)
         store.recordPick(query: usageOnly ? "" : event.query, itemID: stored)
         // A title made of private text is not kept either (it would name the row on the Learning page).
         if kept == .textAndItem { titles[stored] = event.item.title }

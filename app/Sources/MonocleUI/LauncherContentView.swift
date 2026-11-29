@@ -324,8 +324,8 @@ public final class LauncherContentView: NSView {
                 body.removeFromSuperview()
                 g.contentView = body
             }
-            g.style = .regular
-            g.tintColor = nil
+            g.style = style.glassStyle
+            g.tintColor = style.glassTint
             g.cornerRadius = style.theme.window.cornerRadius
             g.appearance = style.appearance
         case .material(let m):

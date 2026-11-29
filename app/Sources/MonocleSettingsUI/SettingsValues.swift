@@ -9,6 +9,7 @@ extension PanelMaterialSetting {
     var title: String {
         switch self {
         case .glass: return "Glass"
+        case .clearGlass: return "Clear Glass"
         case .vibrancy: return "Vibrancy"
         }
     }

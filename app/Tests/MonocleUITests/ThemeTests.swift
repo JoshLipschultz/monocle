@@ -53,7 +53,19 @@ final class ThemeTests: XCTestCase {
             XCTAssertEqual(ThemeStyle(t).backdrop, .glass, "glass is the standard")
             XCTAssertEqual(ThemeStyle(t, material: .glass).backdrop, .glass)
             XCTAssertEqual(ThemeStyle(t, material: .vibrancy).backdrop, .material(PanelMaterial.vibrancyMaterial))
+            // Clear glass: the same glass backdrop in its clear style, with a dimming veil.
+            let clear = ThemeStyle(t, material: .clearGlass)
+            XCTAssertEqual(clear.backdrop, .glass)
+            XCTAssertEqual(clear.glassStyle, .clear)
+            let veil = try XCTUnwrap(clear.glassTint?.usingColorSpace(.genericGray))
+            XCTAssertEqual(veil.whiteComponent, t.isDark ? 0 : 1, "dark veil on dark, light on light")
+            XCTAssertEqual(ThemeStyle(t, material: .glass).glassStyle, .regular)
+            XCTAssertNil(ThemeStyle(t, material: .glass).glassTint)
         }
+        XCTAssertEqual(ThemeStyle(try XCTUnwrap(store.find("Claude Dark")), material: .clearGlass).backdrop, .opaque)
+        XCTAssertEqual(PanelMaterial(PanelMaterialSetting.clearGlass), .clearGlass)
+        let stored = try JSONDecoder().decode(Settings.self, from: Data(#"{"panelMaterial": "ClearGlass"}"#.utf8))
+        XCTAssertEqual(stored.panelMaterial, .clearGlass)
         // A brand theme is opaque whatever the choice.
         let dark = try XCTUnwrap(store.find("Claude Dark"))
         XCTAssertEqual(ThemeStyle(dark, material: .vibrancy).backdrop, .opaque)

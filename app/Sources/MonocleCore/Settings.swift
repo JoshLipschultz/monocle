@@ -219,10 +219,12 @@ public struct KeywordOverride: Codable, Equatable, Sendable {
 }
 
 /// What the System themes' panel is made of (SPEC 18, "Material: both"): Liquid Glass or classic
-/// vibrancy. Stored as "glass" or "vibrancy" under `panelMaterial`; MonocleUI turns it into views
-/// (`PanelMaterial`).
+/// vibrancy. Stored as "glass", "clearglass" or "vibrancy" under `panelMaterial`; MonocleUI turns
+/// it into views (`PanelMaterial`). Clear glass is Liquid Glass's see-through style, with a light
+/// dimming so the text stays legible over a busy desktop.
 public enum PanelMaterialSetting: String, Codable, CaseIterable, Sendable {
     case glass
+    case clearGlass = "clearglass"
     case vibrancy
 
     /// Glass, as SPEC 18 says, unless its show latency is found to miss SPEC 3 row 1.
@@ -417,7 +419,7 @@ public struct Settings: Codable, Equatable, Sendable {
         }
         if let raw = read(.panelMaterial, String.self, into: &problems) {
             storedPanelMaterial = PanelMaterialSetting(rawValue: raw.lowercased())
-            if storedPanelMaterial == nil { problems.append("panelMaterial: \"\(raw)\" is not \"glass\" or \"vibrancy\"; using glass") }
+            if storedPanelMaterial == nil { problems.append("panelMaterial: \"\(raw)\" is not \"glass\", \"clearglass\" or \"vibrancy\"; using glass") }
         }
         storedShowRowShortcuts = read(.showRowShortcuts, Bool.self, into: &problems)
         storedInstantSendText = read(.instantSendText, Bool.self, into: &problems)

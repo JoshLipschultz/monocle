@@ -261,12 +261,12 @@ final class LearningModuleTests: XCTestCase {
         let apps = FixtureProvider(id: "many", kind: .app, names: [])
         for i in 0..<45 {
             rig.clock.advance(seconds: 1)
-            rig.ranker.recordPick(PickEvent(query: "q\(i)", item: apps.makeItem("Item \(i)"), position: 1, topItemID: nil,
+            rig.ranker.recordPick(PickEvent(query: "it\(i)", item: apps.makeItem("Item \(i)"), position: 1, topItemID: nil,
                                             actionID: .open, date: rig.clock.now()))
         }
         let fields = rig.pane.fields()
         XCTAssertEqual(fields.count, 1 + 20 + 1 + 1)
-        XCTAssertEqual(fields[1].label, "q44 → Item 44")
+        XCTAssertEqual(fields[1].label, "it44 → Item 44")
         XCTAssertEqual(fields[21].get(), .string("And 26 older picks."))
         XCTAssertEqual(fields[22].id, "reset")
     }

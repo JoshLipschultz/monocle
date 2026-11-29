@@ -19,10 +19,14 @@ public struct StatusMenuModel {
     /// There is a window for the index and the keywords: "Index & Keywords…" (Option-Command-I)
     /// is offered.
     public var hasIndexManagement: Bool
+    /// "Relaunch to Update (build 214)" while the bundle on disk is newer than the running app
+    /// (`UpdateCoordinator.menuTitle`); nil hides the item.
+    public var updateTitle: String?
 
     public init(launcherShortcut: (key: String, modifiers: NSEvent.ModifierFlags)? = nil, themeNames: [String],
                 currentTheme: String, moduleCommands: [String] = [], moduleCommandStates: [Bool?] = [],
-                problems: [String] = [], hasIndexManagement: Bool = false) {
+                problems: [String] = [], hasIndexManagement: Bool = false, updateTitle: String? = nil) {
+        self.updateTitle = updateTitle
         self.launcherShortcut = launcherShortcut
         self.themeNames = themeNames
         self.currentTheme = currentTheme
@@ -38,7 +42,8 @@ public struct StatusMenuModel {
 /// Top to bottom: Show Launcher (with the shortcut), any problem lines, then Theme, Settings…
 /// (Command-comma), Index & Keywords… (Option-Command-I, when a settings window can show it),
 /// Rescan Apps and Files, the modules' commands,
-/// About Monocle and Quit Monocle. Holding Option turns the rescan into Show Timing Summary, which is for
+/// About Monocle (with Relaunch to Update under it while a newer build is on disk) and Quit
+/// Monocle. Holding Option turns the rescan into Show Timing Summary, which is for
 /// measuring, not for every day (`Monocle --timing-report` prints the same).
 @MainActor
 public final class StatusMenuController: NSObject, NSMenuDelegate {
@@ -60,6 +65,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
     public var onShowTimingSummary: () -> Void = {}
     public var onModuleCommand: (Int) -> Void = { _ in }
     public var onAbout: () -> Void = {}
+    public var onRelaunchToUpdate: () -> Void = {}
     public var onQuit: () -> Void = {}
     private var statusItem: NSStatusItem?
 
@@ -143,6 +149,8 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
         // P12: the order of Apple's status menus. About first; Show Launcher (and any problem under
         // it); the modules' switches; Theme, Settings…, Index & Keywords… and Rescan together; Quit last.
         _ = command("About Monocle", #selector(about))
+        // Where a Mac app's "Check for Updates…" goes: under About.
+        if let update = m.updateTitle { _ = command(update, #selector(relaunchToUpdate)) }
         menu.addItem(.separator())
         let show = command("Show Launcher", #selector(showLauncher))
         if let shortcut = m.launcherShortcut {
@@ -195,6 +203,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
         if let name = sender.representedObject as? String { onPickTheme(name) }
     }
     @objc private func settings() { onSettings() }
+    @objc private func relaunchToUpdate() { onRelaunchToUpdate() }
     @objc private func manageIndex() { onManageIndex() }
     @objc private func reindex() { onReindex() }
     @objc private func timing() { onShowTimingSummary() }

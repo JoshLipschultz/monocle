@@ -278,6 +278,10 @@ public struct Settings: Codable, Equatable, Sendable {
     private var storedPanelMaterial: PanelMaterialSetting?
     private var storedShowRowShortcuts: Bool?
     private var storedInstantSendText: Bool?
+    /// Which What's New section was last shown or passed over (SPEC 24, E): `WhatsNew.fingerprint`
+    /// of the bundled file's newest section. A bundle whose section differs shows its line once;
+    /// rebuilds that leave WHATSNEW.md alone do not. nil until first set; written only once set.
+    public var lastSeenWhatsNew: String?
 
     /// Why saved values were ignored, if any were. Not stored.
     public var problems: [String] = []
@@ -301,6 +305,7 @@ public struct Settings: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case hotkey, themeName, indexedFolders, exclusions, visibleRowCount, modules, keywordOverrides
         case panelMaterial, showRowShortcuts, instantSendText
+        case lastSeenWhatsNew
     }
     private struct AnyKey: CodingKey {
         var stringValue: String
@@ -325,6 +330,7 @@ public struct Settings: Codable, Equatable, Sendable {
         if let v = storedPanelMaterial { try c.encode(v, forKey: AnyKey(stringValue: CodingKeys.panelMaterial.rawValue)) }
         if let v = storedShowRowShortcuts { try c.encode(v, forKey: AnyKey(stringValue: CodingKeys.showRowShortcuts.rawValue)) }
         if let v = storedInstantSendText { try c.encode(v, forKey: AnyKey(stringValue: CodingKeys.instantSendText.rawValue)) }
+        if let v = lastSeenWhatsNew { try c.encode(v, forKey: AnyKey(stringValue: CodingKeys.lastSeenWhatsNew.rawValue)) }
     }
 
     public init(from decoder: Decoder) throws {
@@ -366,6 +372,7 @@ public struct Settings: Codable, Equatable, Sendable {
         }
         storedShowRowShortcuts = read(.showRowShortcuts, Bool.self, into: &problems)
         storedInstantSendText = read(.instantSendText, Bool.self, into: &problems)
+        lastSeenWhatsNew = read(.lastSeenWhatsNew, String.self, into: &problems)
         self.problems = problems
         let known = Set(CodingKeys.allCases.map(\.rawValue))
         let all = try decoder.container(keyedBy: AnyKey.self)
@@ -381,6 +388,7 @@ public struct Settings: Codable, Equatable, Sendable {
             && a.keywordOverrides == b.keywordOverrides && a.unknownKeys == b.unknownKeys
             && a.storedPanelMaterial == b.storedPanelMaterial && a.storedShowRowShortcuts == b.storedShowRowShortcuts
             && a.storedInstantSendText == b.storedInstantSendText
+            && a.lastSeenWhatsNew == b.lastSeenWhatsNew
     }
 
     /// `indexedFolders` with "~" expanded against `home`.

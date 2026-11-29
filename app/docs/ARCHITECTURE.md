@@ -1305,6 +1305,21 @@ Not verified (needs a person at the keyboard, or was deliberately not run):
 - Icon rendering through NSWorkspace, FSEvents on the real application folders,
   behaviour on a second display with another scale, the window shadow.
 - Signing: `scripts/make_app.sh --no-sign` was run; the signing branch was not.
+  Its identity choice is tested through `--print-identity` with a fake `security`,
+  its build counter through `--next-build-number` in a temp file;
+  `make_signing_identity.sh` only through `--dry-run` (wave 6, SPEC 24). The
+  staging folder and the final rename (`build/.staging/Monocle.app` → `build/`)
+  have not run. Copy a build into dist/ whole, so a running Monocle never offers a
+  half-copied bundle: `ditto build/Monocle.app dist/.Monocle.app.new && rm -rf
+  dist/Monocle.app && mv dist/.Monocle.app.new dist/Monocle.app`.
+- Wave 6 infrastructure (SPEC 24, E): the rewritten ⌥-key reaching the field
+  editor as a plain letter, a type-ahead replay on a real panel, and the
+  relaunch helper (`DetachedRelauncher`: wait for the pid, `open -n`) have not
+  run. Tests cover the decisions (`FirstKeyNormalizer`, `TypeAheadBuffer`), the
+  panel's filter on synthetic events, the helper's arguments and environment,
+  the update monitor over temp bundles (signature, executable, settle time), the
+  idle header's update line, the menu item and the What's New line. Dead keys
+  (⌥e) typed in the window go through the input manager and are untested.
 
 ## 12. Decisions on what v1 leaves out
 

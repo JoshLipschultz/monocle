@@ -651,7 +651,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
                 if let item = selectedItem, LauncherController.explainerKinds.contains(item.kind) {
                     return .item(headerItem(for: item, name: LauncherController.explainerHeaderTitle, typed: ""))
                 }
-                return .item(HeaderItem(icon: nil, name: LauncherController.idleTitle, isPlaceholder: true))
+                if announcement != nil { announcementWasDrawn = true }
+                return .item(HeaderItem(icon: nil, name: LauncherController.idleTitle, isPlaceholder: true,
+                                        notice: announcement.map { HeaderNotice(message: $0, isFailure: false) }))
             }
             if let item = selectedItem { return .item(headerItem(for: item, name: shownTitle(of: item), typed: typed)) }
             if noResultsLineIsDue { return LauncherController.noResultsHeader(typed: typed, icons: icons) }
@@ -994,6 +996,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// "Send" badge, the field is empty and typing searches for where to send it. Whatever the
     /// launcher showed before is dropped. The caller puts the panel on screen.
     public func present(subject: LauncherSubject) {
+        // The hold took over a show whose idle header was up for a moment at most: its line has
+        // not been seen, and comes again next time.
+        announcementWasDrawn = false
         reset()
         self.subject = subject
         // Rows that take selected text as their query rank first for an abbreviation (SPEC 20).
@@ -1300,6 +1305,26 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         cancelUndoExpiry = nil
     }
 
+    // MARK: Announcement (SPEC 24, E)
+
+    /// A line under the idle "Monocle" for the rest of this show ("New: …" after an update, or
+    /// that a newer build is ready), dimmed as a success notice is. Set by the app as the panel
+    /// shows; `reset` takes it away.
+    public private(set) var announcement: String?
+    /// The idle header drew `announcement` during this show (and no hold took the panel over
+    /// after, `present(subject:)`). A flag only: the render path does no more than set it.
+    private var announcementWasDrawn = false
+    /// On hide (`reset`), with the announcement the idle header showed this time, so the app can
+    /// count a What's New line as seen only once it really was.
+    public var onAnnouncementShown: ((String) -> Void)?
+
+    public func announce(_ line: String?) {
+        guard line != announcement else { return }
+        announcement = line
+        announcementWasDrawn = false
+        redraw()
+    }
+
     // MARK: Show, hide and reset
 
     /// The panel was just put on screen. Providers that depend on the state of the machine
@@ -1316,6 +1341,9 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     public func reset() {
         ask.reset()  // ASK HOOK: hiding ends ask mode and forgets its prompt and chips
         clearNotice()
+        if announcementWasDrawn, let announcement { onAnnouncementShown?(announcement) }
+        announcement = nil
+        announcementWasDrawn = false
         cancelSettle?()
         cancelSettle = nil
         settled = false

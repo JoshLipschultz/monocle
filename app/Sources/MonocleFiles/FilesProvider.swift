@@ -546,6 +546,35 @@ public final class FilesProvider: Provider, IndexStatusSource, ExcludedFolderSou
         }
     }
 
+    // MARK: Text that found nothing (SPEC 24)
+
+    /// The one honest reason why nothing was found, from state already in memory: file search is
+    /// off; a chosen folder is not readable (macOS refused it); or the index is still being built.
+    /// Asked once the text has stood without a real result, never on a keystroke.
+    public func noMatchRows(for query: Query, into results: inout [Candidate]) {
+        guard let reason = noMatchReason() else { return }
+        results.append(Candidate(item: reason, score: 0))
+    }
+
+    func noMatchReason() -> Item? {
+        func row(_ key: String, _ title: String, _ subtitle: String, _ symbol: String) -> Item {
+            Item(id: ItemID(provider: id, key: key), kind: .noMatchReason, title: title, subtitle: subtitle, icon: .symbol(symbol))
+        }
+        guard isEnabled else {
+            return row(FilesNoMatch.offKey, FilesNoMatch.offTitle, FilesNoMatch.offStep, "doc.text.magnifyingglass")
+        }
+        guard isActive else { return nil }
+        if let denied = folderStates.first(where: { $0.status.accessDenied }) {
+            return row(FilesNoMatch.deniedKey, FilesNoMatch.deniedTitle(FilesText.parentName(denied.status.path)),
+                       FilesNoMatch.deniedStep, "lock")
+        }
+        if status.isIndexing {
+            return row(FilesNoMatch.indexingKey, FilesNoMatch.indexingTitle,
+                       FilesNoMatch.indexingStep(catalog.count, locale: environment.locale), "hourglass")
+        }
+        return nil
+    }
+
     public func item(for id: ItemID) -> Item? {
         guard isActive, id.provider == self.id, let entry = catalog.entry(forPath: id.key) else { return nil }
         return makeItem(entry)

@@ -301,7 +301,7 @@ final class LearnedRanker: Ranker {
         guard stored.utf8.count <= tuning.maxItemIDBytes else { return }
         let kept = retention(event.item)
         guard kept != .nothing else { return }
-        let usageOnly = kept == .usageOnly || isBareKeyword(event.query) || LearnedRanker.learnsUsageOnly(event.item)
+        let usageOnly = kept == .usageOnly || event.fromRecents || isBareKeyword(event.query) || LearnedRanker.learnsUsageOnly(event.item)
         store.recordPick(query: usageOnly ? "" : event.query, itemID: stored)
         // A title made of private text is not kept either (it would name the row on the Learning page).
         if kept == .textAndItem { titles[stored] = event.item.title }
@@ -331,6 +331,14 @@ final class LearnedRanker: Ranker {
         if removed { changed() }
     }
 
+    /// Forgets only that `itemID` was used ("Remove from Recents"): it leaves the recent items,
+    /// and the picks made for what was typed stay, so "saf" still finds Safari.
+    func forgetUse(of itemID: ItemID) {
+        guard let store, let stored = known[ItemRef(itemID)] else { return }
+        store.forgetUsage(itemID: stored)
+        changed()
+    }
+
     /// `hasMemory` for a row whose kind is known: a kind that takes no boost from neighbouring
     /// texts (`neighbourBoostedKinds`) has memory only of what was picked for exactly this text,
     /// so Forget is not offered on a row that nothing lifts.
@@ -355,6 +363,30 @@ final class LearnedRanker: Ranker {
         let x = a.unicodeScalars, y = b.unicodeScalars
         let (short, long) = x.count <= y.count ? (x, y) : (y, x)
         return long.count - short.count <= distance && long.starts(with: short)
+    }
+
+    /// The items used most recently, newest first (the recent items on the empty field, SPEC
+    /// 24), from the use the store already keeps. Nothing while learning is switched off: what
+    /// was learned is then not applied anywhere. At hide time only.
+    /// How many recent ids "Remove from Recents" looks through: more than the panel lists, as
+    /// some are skipped there (gone, or the same engine twice).
+    static let recentIDsChecked = 24
+
+    func recentItemIDs(limit: Int) -> [ItemID] {
+        guard isEnabled, let store, limit > 0 else { return [] }
+        let used = store.usage().sorted {
+            if $0.lastUsed != $1.lastUsed { return $0.lastUsed > $1.lastUsed }
+            return $0.itemID < $1.itemID
+        }
+        var out: [ItemID] = []
+        out.reserveCapacity(min(limit, used.count))
+        for u in used {
+            // Usage forgotten (`forgetUse`) while a pick keeps the item: not used, not recent.
+            guard u.score > 0, let id = itemIDs[u.itemID] else { continue }
+            out.append(id)
+            if out.count == limit { break }
+        }
+        return out
     }
 
     // MARK: For the settings page

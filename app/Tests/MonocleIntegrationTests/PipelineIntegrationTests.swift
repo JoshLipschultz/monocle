@@ -293,7 +293,7 @@ final class PipelineIntegrationTests: XCTestCase {
         XCTAssertEqual(h.rows("quit sl").first?.item.title, "Slack")
         let slack = try XCTUnwrap(h.rows("quit sl").first).item
         let actions = h.actions(for: slack, query: "quit sl")
-        XCTAssertEqual(actions.map(\.title), ["Quit", "Switch To", "Hide", "Show in Finder", "Force Quit"])
+        XCTAssertEqual(actions.map(\.title), ["Quit", "Switch To", "Hide", "Show in Finder", "Assign Abbreviation\u{2026}", "Force Quit"])
         XCTAssertEqual(actions[0].perform(ActionContext(item: slack, query: "quit sl", host: h.actionHost)), .dismiss)
         XCTAssertEqual(h.appControl.calls, ["terminate Slack"], "recorded by the fake control: nothing was quit")
         XCTAssertEqual(h.rows("running ").first?.item.kind, RunningAppsProvider.appKind)

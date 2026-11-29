@@ -106,7 +106,7 @@ public struct LauncherState: Equatable, Sendable {
         case .home: return active.moveToStart() ? .redraw : .none
         case .end: return active.moveToEnd() ? .redraw : .none
         case .returnKey:
-            guard !active.isEmpty else { return .none }
+            guard !active.isEmpty, active.hasSelection else { return .none }
             return mode == .results ? .runDefault(row: results.selected) : .runAction(index: actions.selected)
         case .commandDigit(let n):
             guard (1...9).contains(n), let index = active.index(forSlot: n - 1) else { return .none }
@@ -115,7 +115,7 @@ public struct LauncherState: Equatable, Sendable {
         case .tab:
             // Tab toggles: on a result it opens the actions, in the actions it goes back (SPEC 23).
             if mode == .actions { return .backToResults }
-            guard mode == .results, !results.isEmpty else { return .none }
+            guard mode == .results, !results.isEmpty, results.hasSelection else { return .none }
             return .openActions(row: results.selected)
         case .backTab:
             return mode == .actions ? .closeActions : .none

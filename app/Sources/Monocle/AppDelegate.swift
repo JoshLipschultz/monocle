@@ -80,6 +80,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                       actionHost: SystemActionHost(ranker: ranker), recorder: recorder, clock: clock)
         icons.prewarm([LauncherController.noResultsIcon])     // after the controller has set the icon size
         launcher.ask.handoff = registrar.service(AskHandoff.self)  // ASK HOOK: ask mode (MonocleUI/AskMode.swift)
+        launcher.keepInput = settings.settings.keepInput                // SPEC 24: kept input, recent items
+        launcher.showsRecentItems = settings.settings.showRecentItems
         panel = PanelController(launcher: launcher, theme: currentTheme, recorder: recorder)
         // The General tab's options (SPEC 18, 19); each re-applies the theme only if it differs from the default.
         panel.showsRowShortcuts = settings.settings.showRowShortcuts
@@ -95,6 +97,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         providerHost.onPrewarm = { icons.prewarm($0) }
         // Start handlers (stores of modules without a provider), then the providers.
         registrar.startAll(host: providerHost)
+        // The learning store has loaded: the recent items, first made from nothing, are made again.
+        launcher.refreshRecentItems()
 
         wireHotkey()
         registerHotkey(settings.settings.hotkey)
@@ -201,6 +205,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if old.visibleRowCount != new.visibleRowCount { launcher.setVisibleRows(new.visibleRowCount) }
         if old.panelMaterial != new.panelMaterial { panel.panelMaterial = PanelMaterial(new.panelMaterial) }
         if old.showRowShortcuts != new.showRowShortcuts { panel.showsRowShortcuts = new.showRowShortcuts }
+        if old.keepInput != new.keepInput { launcher.keepInput = new.keepInput }
+        if old.showRecentItems != new.showRecentItems { launcher.showsRecentItems = new.showRecentItems }
         // `instantSendText` needs nothing here: Instant Send reads it at each hold.
     }
 

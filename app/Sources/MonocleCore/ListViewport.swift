@@ -12,6 +12,10 @@ public struct ListViewport: Equatable, Sendable {
     public private(set) var selected = 0
     /// Index of the first visible row.
     public private(set) var top = 0
+    /// A row is selected. False for a list shown with nothing selected yet (the recent items on
+    /// the empty field, SPEC 24): Return and Tab then do nothing, Down selects the first row, and
+    /// `selected` is 0 only as the place the selection will start from.
+    public private(set) var hasSelection = true
 
     public init(visibleRows: Int) { self.visibleRows = max(1, visibleRows) }
 
@@ -43,6 +47,14 @@ public struct ListViewport: Equatable, Sendable {
         self.count = max(0, count)
         selected = 0
         top = 0
+        hasSelection = true
+    }
+
+    /// A new list at its top with nothing selected (`hasSelection` false) until a key, a click
+    /// or the pointer picks a row.
+    public mutating func resetUnselected(count: Int) {
+        reset(count: count)
+        hasSelection = false
     }
 
     /// The list grew or shrank under the user (late results): keep the selection and window where they are if possible.
@@ -75,28 +87,37 @@ public struct ListViewport: Equatable, Sendable {
     @discardableResult
     public mutating func select(_ index: Int) -> Bool {
         guard count > 0 else { return false }
-        let before = (selected, top)
+        let before = (selected, top, hasSelection)
         selected = min(max(0, index), count - 1)
+        hasSelection = true
         reveal()
-        return before != (selected, top)
+        return before != (selected, top, hasSelection)
     }
 
     /// Selects a row that is on screen without scrolling (a click, Command-digit). Falls back to `select` otherwise.
     @discardableResult
     public mutating func selectVisible(_ index: Int) -> Bool {
         guard visibleRange.contains(index) else { return select(index) }
-        let changed = selected != index
+        let changed = selected != index || !hasSelection
         selected = index
+        hasSelection = true
         return changed
     }
 
     /// Up/Down. No wrap: Down on the last row does nothing.
     @discardableResult
-    public mutating func move(by delta: Int) -> Bool { select(selected + delta) }
+    /// Without a selection, Down selects the first row and Up does nothing.
+    public mutating func move(by delta: Int) -> Bool {
+        guard hasSelection else { return delta > 0 ? select(0) : false }
+        return select(selected + delta)
+    }
 
     /// Page Up/Down: one window less one row, so a row carries over.
     @discardableResult
-    public mutating func page(by pages: Int) -> Bool { select(selected + pages * max(1, visibleRows - 1)) }
+    public mutating func page(by pages: Int) -> Bool {
+        guard hasSelection else { return pages > 0 ? select(0) : false }
+        return select(selected + pages * max(1, visibleRows - 1))
+    }
 
     @discardableResult public mutating func moveToStart() -> Bool { select(0) }
     @discardableResult public mutating func moveToEnd() -> Bool { select(count - 1) }

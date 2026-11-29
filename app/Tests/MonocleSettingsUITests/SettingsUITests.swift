@@ -284,6 +284,22 @@ final class HotkeyRecorderTests: XCTestCase {
         XCTAssertEqual(GeneralPaneModel.hotkeyHelp, "Click to record a new shortcut.")
     }
 
+    /// Settings > General > Search field (SPEC 24): keep what was typed, and the recent items.
+    func testKeepInputAndRecentItemsAreWrittenToTheStore() throws {
+        let (vc, store, _, _, storage) = rig()
+        defer { TemporaryStorage.remove(storage) }
+        XCTAssertEqual(vc.keepInput, .thirtySeconds, "the default")
+        XCTAssertTrue(vc.showRecentItems, "on by default")
+        XCTAssertEqual(KeepInputSetting.allCases.map(GeneralPaneModel.title(of:)),
+                       ["Never", "For 30 seconds", "For 2 minutes", "Always"])
+        vc.setKeepInput(.always)
+        vc.setShowRecentItems(false)
+        XCTAssertEqual(store.settings.keepInput, .always)
+        XCTAssertFalse(store.settings.showRecentItems)
+        store.update { $0.keepInput = .never }
+        XCTAssertEqual(vc.keepInput, .never, "the page follows the store")
+    }
+
     func testThemeRowsAndLogin() throws {
         let (vc, store, _, login, storage) = rig()
         defer { TemporaryStorage.remove(storage) }

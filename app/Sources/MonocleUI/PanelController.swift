@@ -198,6 +198,7 @@ public final class PanelController: NSObject, NSWindowDelegate {
         let interval = Signposts.signposter.beginInterval("HotkeyToShown")
         // Back mid-fade: the fade ends here (with its reset) instead of holding the show up.
         hideFade.finishNow(fadingWindow)
+        launcher.willShow()      // kept input, or the empty state if its time is up (SPEC 24)
         positionPanel()
         panel.orderFrontRegardless()
         panel.makeKey()

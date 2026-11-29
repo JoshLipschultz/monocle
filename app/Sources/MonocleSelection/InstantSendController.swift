@@ -16,6 +16,12 @@ public protocol InstantSendPanel: AnyObject {
     func clearSubject()
     /// The explainer row appeared or went: the launcher asks `InstantSendNoticeProvider` again.
     func noticesChanged()
+    /// A hold that could not read says why in the launcher (`LauncherController.present(notice:)`).
+    func present(notice: ActionNotice)
+}
+
+public extension InstantSendPanel {
+    func present(notice: ActionNotice) {}
 }
 
 /// Press and hold the shortcut to act on what is selected (SPEC 20), over SelectionKit.
@@ -46,6 +52,8 @@ public final class InstantSendController {
     private let panel: any InstantSendPanel
     private let readsText: @MainActor () -> Bool
     private let isDirectory: @Sendable (URL) -> Bool
+    /// A Finder denial seen before (SPEC 24): a later hold that gets no answer still says why.
+    public let finderDenial: FinderDenialMemory
 
     /// The app that was frontmost when the key went down; kept only until the press ends.
     private var pressApp: SourceApp?
@@ -62,9 +70,11 @@ public final class InstantSendController {
     public init(coordinator: SelectionCoordinator, frontmost: any FrontmostAppProviding, panel: any InstantSendPanel,
                 session: InstantSendSession, notices: InstantSendNoticeProvider,
                 readsText: @escaping @MainActor () -> Bool, isDirectory: @escaping @Sendable (URL) -> Bool,
+                finderDenial: FinderDenialMemory = FinderDenialMemory(),
                 holdConfiguration: HoldConfiguration = HoldConfiguration(), clock: any HoldClock = SystemUptimeClock(),
                 scheduler: any HoldScheduler = MainQueueHoldScheduler()) {
         self.coordinator = coordinator
+        self.finderDenial = finderDenial
         self.frontmost = frontmost
         self.panel = panel
         self.session = session
@@ -202,6 +212,14 @@ public final class InstantSendController {
         }
         readTask = nil
         log("instant send: \(InstantSendController.describe(outcome.status))")
+        let fromFinder = outcome.source?.hasBundleID(SelectionConfiguration.finderBundleID) ?? false
+        switch outcome.status {
+        case .read, .nothingSelected:
+            // Finder answered: whatever it refused before, it allows now.
+            if fromFinder { finderDenial.clear() }
+        default:
+            break
+        }
         switch outcome.status {
         case .read:
             guard let made = InstantSendSubjects.make(item: outcome.item, displayTitle: outcome.displayTitle,
@@ -209,8 +227,19 @@ public final class InstantSendController {
             session.begin(made.subject, made.contents)
             panel.present(subject: made.subject)
         case .permissionNeeded(let permission, let status):
-            notices.show(PermissionNotice(permission: permission, status: status))
+            let explainer = PermissionNotice(permission: permission, status: status)
+            if permission == .finderAutomation, !explainer.asksTheSystem {
+                // Refused: only System Settings can change it. Said as a failure with its fix,
+                // not an empty launcher, and remembered for holds that get no answer at all.
+                finderDenial.record()
+                panel.present(notice: FinderDenialMemory.notice())
+                return
+            }
+            notices.show(explainer)
             panel.noticesChanged()
+        case .timedOut where fromFinder && finderDenial.isRemembered:
+            // No answer, and macOS refused the last time: the likeliest reason, said honestly.
+            panel.present(notice: FinderDenialMemory.notice())
         default:
             // Nothing selected, timed out, skipped (Monocle itself, a password manager, text
             // reading off): the launcher stays as it is.

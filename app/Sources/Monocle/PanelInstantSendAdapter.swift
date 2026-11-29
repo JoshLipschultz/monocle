@@ -14,4 +14,5 @@ final class PanelInstantSendAdapter: InstantSendPanel {
     func present(subject: LauncherSubject) { panel.launcher.present(subject: subject) }
     func clearSubject() { panel.launcher.clearSubject() }
     func noticesChanged() { panel.launcher.indexChanged(InstantSendIDs.provider) }
+    func present(notice: ActionNotice) { panel.launcher.present(notice: notice) }
 }

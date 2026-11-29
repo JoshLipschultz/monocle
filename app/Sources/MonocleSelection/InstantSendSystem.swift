@@ -31,7 +31,7 @@ public enum InstantSendSystem {
                                   // A folder as Finder shows it: a directory that is not a package.
                                   let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
                                   return v?.isDirectory == true && v?.isPackage != true
-                              })
+                              }, finderDenial: send.finderDenial)
     }
 }
 

@@ -112,7 +112,8 @@ public final class ContextualActions: ActionProvider {
             losesData: isForceQuit,
             // Browsing is navigation, not a choice of this folder over the others.
             countsAsPick: action.id != StandardActions.browseIntoID,
-            opensList: action.id == StandardActions.openWithID || action.id == StandardActions.browseIntoID
+            opensList: action.id == StandardActions.openWithID || action.id == StandardActions.browseIntoID,
+            searchWords: StandardActions.searchWords[action.id] ?? []
         ) { [self] context in
             run(action, kind: kind, url: url, context: context)
         }

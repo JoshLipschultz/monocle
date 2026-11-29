@@ -107,3 +107,45 @@ final class NoticeActions: ActionProvider {
         }]
     }
 }
+
+/// Whether macOS refused Monocle Finder's selection (Automation denied, -1743), remembered in
+/// memory and in `Settings.instantSend.lastFinderDenial` so a later hold that gets no answer
+/// still says why instead of opening an empty launcher (SPEC 24). Cleared when a Finder read
+/// succeeds. Read and written at hold time only.
+@MainActor
+public final class FinderDenialMemory {
+    private let settings: SettingsStore?
+    private let clock: any MonocleClock
+    public private(set) var isRemembered: Bool
+
+    /// Without a store the flag lives in memory only (tests, a host without settings).
+    public init(settings: SettingsStore? = nil, clock: any MonocleClock = SystemClock()) {
+        self.settings = settings
+        self.clock = clock
+        isRemembered = settings?.settings.instantSend.lastFinderDenial != nil
+    }
+
+    func record() {
+        isRemembered = true
+        let now = clock.now()
+        settings?.update { $0.instantSend.lastFinderDenial = now }
+    }
+
+    func clear() {
+        guard isRemembered else { return }
+        isRemembered = false
+        settings?.update { $0.instantSend.lastFinderDenial = nil }
+    }
+
+    /// What the hold shows instead of an empty launcher: one line in red and the row that fixes
+    /// it, Privacy & Security > Automation (only System Settings can undo a "Don't Allow").
+    static func notice() -> ActionNotice {
+        let pane = PermissionNotice(permission: .finderAutomation, status: .denied).settingsPane
+        return .failure("Monocle can\u{2019}t read Finder\u{2019}s selection", symbol: "hand.raised",
+                        fix: Action(id: "instantSend.allowFinder", title: "Allow in Privacy & Security\u{2026}",
+                                    icon: .symbol("gearshape"), countsAsPick: false) { ctx in
+                            ctx.host.openURL(pane)
+                            return .dismiss
+                        })
+    }
+}

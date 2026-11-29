@@ -115,10 +115,12 @@ final class MixedSnapshotTests: XCTestCase {
         XCTAssertEqual(c.results.first?.item.kind, RunningAppsProvider.appKind)
 
         // Text that finds nothing at all still ends with the web search: Return is never dead.
+        // Under it, once the text has stood, Claude's Ask row (SPEC 24; file search is on and
+        // indexed here, so there is no reason row).
         c.type("zzzzqq")
         try await shot("19-web-search-fallback")
         XCTAssertFalse(c.showsNoResults)
-        XCTAssertEqual(c.results.map(\.item.title), ["Search Google for “zzzzqq”"])
+        XCTAssertEqual(c.results.map(\.item.title), ["Search Google for “zzzzqq”", "Ask Claude: zzzzqq"])
         // Short numbers and a number with a unit are not searched for (a sum or a conversion
         // being typed must not flash a web search), so they are what still finds nothing: the
         // header says so (SPEC 19), with no rows. ("90210", four digits or more, is searched.)
@@ -286,7 +288,7 @@ final class MixedSnapshotTests: XCTestCase {
         c.type("quit sl")
         c.handle(.tab)
         try await shot("14-actions-running-app")
-        XCTAssertEqual(c.shownActions.map(\.title), ["Quit", "Switch To", "Hide", "Show in Finder", "Force Quit"])
+        XCTAssertEqual(c.shownActions.map(\.title), ["Quit", "Switch To", "Hide", "Show in Finder", "Assign Abbreviation\u{2026}", "Force Quit"])
         c.handle(.escape)
 
         // Emoji: the skin tones as a further list, each tone drawn.

@@ -41,6 +41,10 @@ public enum FilesModule: MonocleModule {
         registrar.provide(ExcludedFolderSource.self, provider)
         // "Exclude from Index…" on folder rows (SPEC 22); Open and the rest are MonocleActions'.
         registrar.add(actions: ExcludeFolderActions(provider: provider), for: [.folder])
+        // Return on "Files aren’t searched" and "<Folder> isn’t readable" (SPEC 24).
+        registrar.add(actions: NoMatchReasonActions(showFolders: { [weak registrar] in
+            registrar?.settingsPresenter?.showIndexAndKeywords(page: .folders)
+        }), for: [.noMatchReason])
         return provider
     }
 }

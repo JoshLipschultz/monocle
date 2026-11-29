@@ -58,6 +58,8 @@ final class GeneralPaneModel {
     private(set) var material = ExtraSettings.defaultPanelMaterial
     private(set) var showRowShortcuts = false
     private(set) var instantSendText = false
+    private(set) var keepInput = KeepInputSetting.standard
+    private(set) var showRecentItems = true
     private(set) var opensAtLogin = false
     private(set) var canChangeLogin = true
     private(set) var loginNote = ""
@@ -117,6 +119,8 @@ final class GeneralPaneModel {
         material = ExtraSettings.panelMaterial(in: settings)
         showRowShortcuts = ExtraSettings.showRowShortcuts(in: settings)
         instantSendText = ExtraSettings.instantSendText(in: settings)
+        keepInput = settings.keepInput
+        showRecentItems = settings.showRecentItems
         if !hotkeyNoteIsProblem { hotkeyNote = restingHotkeyNote }
     }
 
@@ -186,6 +190,35 @@ final class GeneralPaneModel {
     func setInstantSendText(_ on: Bool) {
         guard on != ExtraSettings.instantSendText(in: services.store.settings) else { return }
         services.store.update { ExtraSettings.setInstantSendText(on, in: &$0) }
+        refresh()
+    }
+
+    // MARK: The empty field (SPEC 24)
+
+    static let keepInputTitle = "Keep what you typed"
+    static let keepInputDetail = "Opening Monocle again soon shows it selected: Return repeats it, typing replaces it."
+    static let recentItemsTitle = "Show recent items when nothing is typed"
+    static let recentItemsDetail = "Your last few picks, to arrow down to."
+
+    /// The pop-up's wording for each choice.
+    static func title(of choice: KeepInputSetting) -> String {
+        switch choice {
+        case .never: return "Never"
+        case .thirtySeconds: return "For 30 seconds"
+        case .twoMinutes: return "For 2 minutes"
+        case .always: return "Always"
+        }
+    }
+
+    func setKeepInput(_ choice: KeepInputSetting) {
+        guard choice != services.store.settings.keepInput else { return }
+        services.store.update { $0.keepInput = choice }
+        refresh()
+    }
+
+    func setShowRecentItems(_ on: Bool) {
+        guard on != services.store.settings.showRecentItems else { return }
+        services.store.update { $0.showRecentItems = on }
         refresh()
     }
 
@@ -266,6 +299,18 @@ struct GeneralPaneView: View {
                 }
                 Toggle(isOn: Binding(get: { model.showRowShortcuts }, set: { model.setShowRowShortcuts($0) })) {
                     RowLabel(title: "Show ⌘-number hints", detail: GeneralPaneModel.rowShortcutsDetail)
+                }
+                .settingsSwitch()
+            }
+
+            Section("Search field") {
+                Picker(selection: Binding(get: { model.keepInput }, set: { model.setKeepInput($0) })) {
+                    ForEach(KeepInputSetting.allCases, id: \.self) { Text(GeneralPaneModel.title(of: $0)).tag($0) }
+                } label: {
+                    RowLabel(title: GeneralPaneModel.keepInputTitle, detail: GeneralPaneModel.keepInputDetail)
+                }
+                Toggle(isOn: Binding(get: { model.showRecentItems }, set: { model.setShowRecentItems($0) })) {
+                    RowLabel(title: GeneralPaneModel.recentItemsTitle, detail: GeneralPaneModel.recentItemsDetail)
                 }
                 .settingsSwitch()
             }

@@ -10,9 +10,12 @@ public final class InstantSend {
     public let session = InstantSendSession()
     public let notices = InstantSendNoticeProvider()
     public let environment: InstantSendEnvironment
+    /// Whether macOS refused Finder's selection last time (`Settings.instantSend`).
+    public let finderDenial: FinderDenialMemory
 
-    public init(environment: InstantSendEnvironment) {
+    public init(environment: InstantSendEnvironment, finderDenial: FinderDenialMemory = FinderDenialMemory()) {
         self.environment = environment
+        self.finderDenial = finderDenial
     }
 }
 
@@ -28,7 +31,8 @@ public enum InstantSendModule: MonocleModule {
 
     /// With the machine's side replaced (tests).
     @MainActor public static func register(in registrar: ModuleRegistrar, environment: InstantSendEnvironment) {
-        let send = InstantSend(environment: environment)
+        let send = InstantSend(environment: environment,
+                               finderDenial: FinderDenialMemory(settings: registrar.settings, clock: registrar.clock))
         registrar.provide(InstantSend.self, send)
         registrar.add(provider: send.notices)
         registrar.setKindRank(0, for: InstantSendIDs.noticeKind)

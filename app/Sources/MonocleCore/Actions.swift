@@ -9,6 +9,8 @@ public struct ActionID: Hashable, Codable, Sendable, RawRepresentable, Expressib
     public static let open: ActionID = "open"
     public static let showInFinder: ActionID = "showInFinder"
     public static let forget: ActionID = "forget"
+    /// "Assign Abbreviation…" / "Abbreviation: ff" (SPEC 24).
+    public static let assignAbbreviation: ActionID = "assignAbbreviation"
 }
 
 /// The side effects an action may cause, behind a protocol so tests record
@@ -232,11 +234,15 @@ public struct ActionContext {
     /// The list is being built to be SHOWN (Tab), not to find what Return runs. Providers may then
     /// add rows that cost a lookup, such as the applications that open a file (listed inline).
     public let listing: Bool
-    public init(item: Item, query: String, host: any ActionHost, listing: Bool = false) {
+    /// What is typed in the action list's field, for an action that takes it (`Action.takesText`:
+    /// an abbreviation being assigned). Empty for every other action.
+    public let input: String
+    public init(item: Item, query: String, host: any ActionHost, listing: Bool = false, input: String = "") {
         self.item = item
         self.query = query
         self.host = host
         self.listing = listing
+        self.input = input
     }
 }
 
@@ -278,13 +284,26 @@ public struct Action: Identifiable, Sendable {
     /// Return shows a further list (Open With…, Search With…, a folder's Move or Copy) or goes
     /// into the item (Browse Into): the row ends in a chevron, as a menu item with a submenu does (SPEC 19).
     public var opensList: Bool
+    /// More words the action list finds it by ("delete" for Move to Trash); the title is what
+    /// is drawn. Typed text that matches the title or any of them lists the action.
+    public var searchWords: [String]
+    /// The action list's field is this action's input, not a filter (`ActionContext.input`):
+    /// typing never hides it, and Return hands it what was typed. For a list made of it alone.
+    public var takesText: Bool
+    /// For an action that takes text: what the field starts with, all of it selected so typing
+    /// replaces it and Return keeps it (Change… on an abbreviation starts with the current one).
+    public var initialInput: String
     public var perform: @MainActor @Sendable (ActionContext) -> ActionOutcome
 
     public init(id: ActionID, title: String, subtitle: String = "", icon: ItemIcon = .none,
                 isDefault: Bool = false, needsConfirmation: Bool = false, confirmationMessage: String? = nil,
                 confirmationDetail: String? = nil, confirmationButton: String? = nil, isDestructive: Bool = false,
                 losesData: Bool = false, countsAsPick: Bool = true, opensList: Bool = false,
+                searchWords: [String] = [], takesText: Bool = false, initialInput: String = "",
                 perform: @escaping @MainActor @Sendable (ActionContext) -> ActionOutcome) {
+        self.searchWords = searchWords
+        self.takesText = takesText
+        self.initialInput = initialInput
         self.id = id
         self.title = title
         self.subtitle = subtitle

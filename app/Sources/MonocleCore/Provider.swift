@@ -163,6 +163,9 @@ public enum TieBreak {
 
 /// Tiers that override the score.
 public enum PinLevel {
+    /// Rows for text that found nothing real (`Provider.noMatchRows`: Ask Claude, the reason
+    /// row): under the fallback searches. Set by the pipeline, never by a provider.
+    public static let noMatch: Int32 = -200
     /// "Search the web for ...": always below real matches.
     public static let fallback: Int32 = -100
     public static let none: Int32 = 0
@@ -174,8 +177,14 @@ public enum PinLevel {
     public static let subjectQuery: Int32 = 50
     /// An inline answer the provider is sure about (2+2 = 4): above ordinary matches.
     public static let answer: Int32 = 100
-    /// A learned pick for exactly this query (the ranker's override): above everything.
+    /// A learned pick for exactly this query (the ranker's override): above everything learned.
     public static let learned: Int32 = 200
+    /// The item whose hand-assigned abbreviation the text is exactly (SPEC 24): above a learned
+    /// pick, since the user said so in as many words. (The design also asked for it under inline
+    /// answers, but a learned pick already stands above them; instead no abbreviation may be text
+    /// the calculator reads as a sum, `KeywordCatalog.validateAbbreviation`, and the clash check
+    /// keeps keywords and abbreviations apart.) Set by the pipeline, never by a provider.
+    public static let abbreviation: Int32 = 300
 }
 
 /// Scores for providers that do not run the engine.
@@ -283,9 +292,24 @@ public protocol Provider: AnyObject {
     /// `MatchEngine` overrides it with `engine.score(query.text, slot:)`, so an
     /// item beyond the top 50 comes back too.
     func candidate(for id: ItemID, query: Query) -> Candidate?
+    /// Rows for text that found nothing real: no row above the fallback searches (SPEC 24,
+    /// "helpful No Results"). Asked by `QueryPipeline.addNoMatchRows` once the text has stood,
+    /// never on a keystroke, and only outside a scope or an exclusive keyword. Answer from
+    /// state already in memory (a flag, a count): one row that helps (Ask Claude), or one
+    /// `ItemKind.noMatchReason` row that says honestly why ("Files aren’t searched"). The
+    /// pipeline places them under everything else and keeps at most one reason. Default: none.
+    func noMatchRows(for query: Query, into results: inout [Candidate])
+    /// The row a recently used item shows as among the recent items on the empty field (SPEC 24),
+    /// or nil when it is gone or is not something to come back to. Asked at hide time for a few
+    /// ids the ranker names. A row whose title carries text typed for it (a web search, an Ask
+    /// row) must answer with a row that does not (the engine itself), or nil. Default:
+    /// `item(for:)`.
+    func recentItem(for id: ItemID) -> Item?
 }
 
 public extension Provider {
+    func noMatchRows(for query: Query, into results: inout [Candidate]) {}
+    func recentItem(for id: ItemID) -> Item? { item(for: id) }
     var keywords: [ProviderKeyword] { [] }
     var status: ProviderStatus { ProviderStatus() }
     func start(host: any ProviderHost) {}

@@ -298,6 +298,27 @@ final class WebSearchProvider: Provider, KeywordEditingProvider, PickRetention {
         id.provider == self.id ? lastRows[id]?.item : nil
     }
 
+    /// A search used recently is listed as its engine ("Wikipedia", "Search Wikipedia"), never
+    /// with the terms it was made with (SPEC 24): from any of the engine's ids ("keyword:",
+    /// "fallback:", "engine:", "recent:"). nil for an engine that is gone or has no keyword, and
+    /// for an address.
+    func recentItem(for id: ItemID) -> Item? {
+        guard id.provider == self.id else { return nil }
+        let key = id.key
+        let engineID: String
+        if key.hasPrefix(WebSearchProvider.recentPrefix) {
+            engineID = String(key.dropFirst(WebSearchProvider.recentPrefix.count).prefix { $0 != ":" })
+        } else if let colon = key.firstIndex(of: ":") {
+            engineID = String(key[key.index(after: colon)...])
+        } else {
+            return nil
+        }
+        guard let engine = model.active.engine(id: engineID), let keyword = model.keywordByEngine[engineID] else { return nil }
+        return Item(id: ItemID(provider: self.id, key: "engine:" + engineID), kind: .webSearch, title: engine.name,
+                    subtitle: "Search \(engine.name)", icon: model.icon(engineID: engineID),
+                    scopeEntry: ScopeEntry(provider: self.id, keyword: keyword))
+    }
+
     /// What a row issued for the latest query is (the engine, the search terms).
     func row(for item: Item) -> Row? {
         guard item.id.provider == id, let row = lastRows[item.id], row.item == item else { return nil }

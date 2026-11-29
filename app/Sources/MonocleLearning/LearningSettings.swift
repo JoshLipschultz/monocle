@@ -15,7 +15,7 @@ final class LearningSettingsPage {
     /// What Forget Everything asks. What was learned cannot be got back, so the alert is critical.
     static let resetQuestion = SettingsConfirmation(
         message: "Forget everything Monocle has learned?",
-        detail: "Every learned pick, and how often each item was used, will be forgotten. You can’t undo this.",
+        detail: "Every learned pick, and how often each item was used, will be forgotten. Abbreviations you assigned are kept. You can’t undo this.",
         button: "Forget Everything", losesData: true)
 
     private let ranker: LearnedRanker
@@ -121,7 +121,7 @@ final class LearningSettingsPage {
         // The label repeats the button's title, so the settings window leaves the label column
         // empty. The window asks before `set` runs (`SettingsField.confirmation`).
         fields.append(SettingsField(id: "reset", label: LearningSettingsPage.resetTitle,
-                                    help: "Forgets every learned pick and how often each item was used.",
+                                    help: "Forgets every learned pick and how often each item was used. Abbreviations you assigned are kept; remove them in Index & Keywords > Keywords.",
                                     kind: .button(title: LearningSettingsPage.resetTitle),
                                     confirmation: LearningSettingsPage.resetQuestion,
                                     get: { .null },

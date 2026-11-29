@@ -412,7 +412,8 @@ final class LearningPipelineTests: XCTestCase {
         XCTAssertEqual(row.pin, PinLevel.none)
         XCTAssertEqual(rig.ranker.learnedItemIDs(for: rig.pipeline.query), [])
         XCTAssertFalse(rig.ranker.hasMemory(of: cats, query: "w c"))
-        XCTAssertEqual(rig.registrar.actions.actions(for: row.item, query: "w c", host: rig.host).map(\.id), [])
+        XCTAssertEqual(rig.registrar.actions.actions(for: row.item, query: "w c", host: rig.host).map(\.id), [.assignAbbreviation],
+                       "no Forget; an abbreviation can still be assigned")
         XCTAssertGreaterThanOrEqual(row.tieBreak, TieBreak.usageStep, "usage is about the item, not the text")
 
         // A pick made under the keyword is remembered under its own text like any other.

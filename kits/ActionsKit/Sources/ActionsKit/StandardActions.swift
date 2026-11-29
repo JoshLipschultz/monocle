@@ -29,6 +29,19 @@ public enum StandardActions {
     public static let hideID: ActionID = "hide"
     public static let copyBundleIdentifierID: ActionID = "copyBundleIdentifier"
 
+    /// The words the launcher's action list also finds an action by, beyond its title ("delete"
+    /// lists Move to Trash, "reveal" Show in Finder). A small set on purpose: `keywords` is wider
+    /// and made for a host matcher of its own; these are what one letter more should not drown.
+    public static let searchWords: [ActionID: [String]] = [
+        trashID: ["delete", "remove", "bin"],
+        revealID: ["reveal", "finder", "show", "locate"],
+        copyPathID: ["path"],
+        getInfoID: ["info", "inspector"],
+        quickLookID: ["preview", "peek"],
+        openInTerminalID: ["shell"],
+        claudeCodeID: ["cc", "claude"],
+    ]
+
     // MARK: Installation
 
     /// Register the three built-in catalogues and their default rules

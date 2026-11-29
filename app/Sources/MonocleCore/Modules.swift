@@ -286,8 +286,15 @@ public final class ModuleRegistrar {
     public private(set) var registeredModules: [String] = []
     /// Every keyword the registered providers declare, with the user's changes, and the way to
     /// change them (the Keywords page of the Index & Keywords window).
-    public private(set) lazy var keywordCatalog = KeywordCatalog(providers: { [unowned self] in self.providers },
-                                                                  settings: settings)
+    public private(set) lazy var keywordCatalog: KeywordCatalog = {
+        let catalog = KeywordCatalog(providers: { [unowned self] in self.providers }, settings: settings, abbreviations: abbreviations)
+        // Looked up when an abbreviation is checked, by which time the calculator has registered.
+        catalog.readsAsMaths = { [unowned self] in self.service(MathsDetecting.self)?.readsAsMaths($0) ?? false }
+        return catalog
+    }()
+    /// The hand-assigned abbreviations (SPEC 24), in `<storage>/abbreviations.json`: read by the
+    /// pipeline on each keystroke, changed through `keywordCatalog`.
+    public private(set) lazy var abbreviations = AbbreviationStore(file: AbbreviationStore.file(in: storage))
     private var services: [ObjectIdentifier: Any] = [:]
     private var reindexHandlers: [@MainActor () -> Void] = []
     private var startHandlers: [@MainActor () -> Void] = []
@@ -378,6 +385,9 @@ public final class ModuleRegistrar {
         for (kind, rank) in kindRanks { pipeline.kindRank[kind] = rank }
         // The user's renamed and switched-off keywords, now and whenever they change.
         pipeline.followKeywordOverrides(of: settings)
+        pipeline.abbreviations = abbreviations
+        // Text on its way to a sum gets no "nothing found" rows (SPEC 24).
+        if let maths = service(MathsDetecting.self) { pipeline.readsAsMaths = { maths.readsAsMaths($0) } }
         return pipeline
     }
 

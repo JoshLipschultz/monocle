@@ -79,7 +79,12 @@ public enum WebSearchModule: MonocleModule {
                                                    matchesAsPrefix: !keyword.requiresSpace))
                 }
             }
-            return FeatureKeywords(claimed: claimed, released: released)
+            // An engine may not take a hand-assigned abbreviation (SPEC 24; the catalog checks
+            // the other way).
+            let abbreviations = (registrar?.abbreviations.entries ?? []).map {
+                ReservedKeyword(keyword: AbbreviationStore.fold($0.text), owner: "the abbreviation for \($0.title)")
+            }
+            return FeatureKeywords(claimed: claimed, released: released, abbreviations: abbreviations)
         }, now: { [weak registrar] in registrar?.clock.now() ?? Date() },
         readDisabled: { [weak registrar] in WebSearchModule.disabledEngines(in: registrar?.settings.settings) },
         writeDisabled: { [weak registrar] ids in

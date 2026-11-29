@@ -13,6 +13,10 @@ struct FeatureKeywords: Equatable {
     /// Words a feature declares but the user renamed it from or switched off (lowercased): no
     /// longer taken, even when `WebSearchModel.featureDefaults` lists them.
     var released: Set<String> = []
+    /// The hand-assigned abbreviations (SPEC 24), each the whole text as an engine's keyword
+    /// typed alone would be: an engine being added or edited may not take one. Checked at edit
+    /// time only, never part of `reserved`, so the keystroke path and the table are as before.
+    var abbreviations: [ReservedKeyword] = []
 }
 
 /// Before `load()` the shipped table answers, with no disk access: `register(in:)` must not read
@@ -66,6 +70,8 @@ final class WebSearchModel {
     private(set) var reserved = WebSearchModel.launcherKeywords
     /// The other features' keywords with their names, for clash messages ("“clip” is already used by Clipboard History.").
     private(set) var features: [ReservedKeyword] = []
+    /// `FeatureKeywords.abbreviations` as last read, for `keywordClashes`.
+    private var abbreviations: [ReservedKeyword] = []
     /// Engines whose keyword belongs to the launcher or another module: no keyword row for them.
     private(set) var blockedEngineIDs: Set<String> = []
     /// One per engine that can be reached by its keyword, in table order, each with its scope.
@@ -182,6 +188,7 @@ final class WebSearchModel {
     func readOtherKeywords() {
         let now = otherKeywords()
         features = now.claimed
+        abbreviations = now.abbreviations
         reserved = WebSearchModel.reserved(now)
     }
 
@@ -381,7 +388,7 @@ final class WebSearchModel {
         let store = load()
         readOtherKeywords()
         return SearchValidation.keywordClashes(for: keyword, engineID: engineID, engines: store.table.engines,
-                                               reserved: features, builtIn: reserved)
+                                               reserved: features + abbreviations, builtIn: reserved)
     }
 }
 

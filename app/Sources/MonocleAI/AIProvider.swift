@@ -211,6 +211,23 @@ final class AIProvider: Provider {
         return false
     }
 
+    /// Text that found nothing (SPEC 24): Claude's Ask row, whatever the text reads like, when
+    /// Claude is installed and Ask rows are on. Tab on it enters ask mode, as on any Ask row.
+    func noMatchRows(for query: Query, into results: inout [Candidate]) {
+        guard environment.options.askFallback, query.keyword == nil, Self.hasVisibleContent(query.text) else { return }
+        for action in HandoffCatalog.actions(for: .text, availability: environment.availability,
+                                             includeUnconfirmed: environment.options.showUnconfirmedRoutes)
+        where action.app == .claude {
+            let item = askItem(action, text: query.text)
+            lastAskItems[item.id] = item
+            results.append(Candidate(item: item, score: 0))
+            return
+        }
+    }
+
+    /// An Ask row is never a recent item (its title is the prompt); a command row is.
+    func recentItem(for id: ItemID) -> Item? { commands.first { $0.id == id } }
+
     func item(for id: ItemID) -> Item? {
         guard id.provider == self.id else { return nil }
         // An ask row carries the typed text, so only the one last issued can be given back.

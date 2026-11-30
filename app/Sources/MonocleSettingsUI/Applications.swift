@@ -1,5 +1,6 @@
 import AppKit
 import MonocleCore
+import MonocleUI
 import UniformTypeIdentifiers
 
 /// An application as a settings page shows it.
@@ -114,6 +115,10 @@ final class AlertConfirmer: SettingsConfirmer {
 struct ModuleFieldServices {
     var applications: any ApplicationCatalog
     var confirmer: any SettingsConfirmer
+    /// The app's shortcuts, paused while a `.hotkey` field records. nil (tests): nothing to pause.
+    var hotkey: @MainActor () -> (any HotkeyStatusSource)? = { nil }
+    /// A key's name on the current layout, for a `.hotkey` field.
+    var keyName: @MainActor (Int) -> String = { KeyNames.currentLayout($0) }
 
     /// Touches nothing on the machine: no application is looked up, nothing can be chosen, and a
     /// button that asks first is refused. What tests and off-screen pictures get by default.

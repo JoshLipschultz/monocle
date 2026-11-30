@@ -23,6 +23,7 @@ final class GeneralPaneModel {
     }
 
     static let hotkeyHelp = "Click to record a new shortcut."
+    static let clipboardChordMessage = "That shortcut opens Clipboard History. Choose another one."
 
     /// The first thing a new user needs to know (see `Services.showsWelcome`).
     static func welcomeLine(shortcut: String) -> String {
@@ -71,6 +72,15 @@ final class GeneralPaneModel {
         recorder.onRecordingChange = { [weak self] recording in self?.recordingChanged(recording) }
         recorder.onCommit = { [weak self] chord in self?.commit(chord) }
         recorder.onMessage = { [weak self] message in self?.showHotkeyMessage(message, isProblem: message != nil) }
+        // The two Monocle shortcuts may not share a chord: the Clipboard History one as saved
+        // (also while the history is off or another app holds it, so nothing is registered) and
+        // as it works now.
+        let hotkey = services.hotkey
+        let store = services.store
+        recorder.refuse = { chord in
+            chord == store.settings.clipboardHotkey || chord == hotkey?.clipboardHotkeyChord
+                ? GeneralPaneModel.clipboardChordMessage : nil
+        }
         refresh()
         showHotkeyMessage(nil, isProblem: false)
         refreshLogin(error: nil)

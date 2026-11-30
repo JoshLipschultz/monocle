@@ -117,6 +117,13 @@ public struct SettingsField: Identifiable {
         case applicationList
         /// Read-only text. Value: `.string`.
         case info
+        /// A global shortcut, drawn as the shortcut recorder of Settings > General with a clear
+        /// button. Value: a `HotkeyChord` encoded as JSON (`JSONValue(encoding:)`), or `.null` for
+        /// none (the clear button writes `.null`). While it records, every Monocle shortcut is
+        /// paused (`HotkeyStatusSource.suspend()`), so the chord being typed reaches it.
+        /// `SettingsField.refuse` says why a chord cannot be used; `help` is drawn red while
+        /// `SettingsField.isProblem` is true.
+        case hotkey
     }
     public var id: String
     public var label: String
@@ -132,12 +139,19 @@ public struct SettingsField: Identifiable {
     /// For a `.table`: the columns whose cells are one of fixed choices (a template's Assistant),
     /// drawn as pop-up menus. A new row starts on each column's first choice.
     public var choiceColumns: [Int: [String]]
+    /// For a `.hotkey`: why a recorded chord cannot be used, in a sentence, or nil to take it.
+    public var refuse: (@MainActor (HotkeyChord) -> String?)?
+    /// `help` says what went wrong (drawn red), for a `.hotkey` that could not be registered.
+    public var isProblem: Bool
     public var get: @MainActor () -> JSONValue
     public var set: @MainActor (JSONValue) -> Void
 
     public init(id: String, label: String, help: String = "", kind: Kind, confirmation: SettingsConfirmation? = nil,
                 multilineColumns: Set<Int> = [], choiceColumns: [Int: [String]] = [:],
+                refuse: (@MainActor (HotkeyChord) -> String?)? = nil, isProblem: Bool = false,
                 get: @escaping @MainActor () -> JSONValue, set: @escaping @MainActor (JSONValue) -> Void = { _ in }) {
+        self.refuse = refuse
+        self.isProblem = isProblem
         self.id = id
         self.label = label
         self.help = help
@@ -274,7 +288,32 @@ public protocol HotkeyStatusSource: AnyObject {
     /// chord (otherwise pressing the current chord would toggle the launcher).
     func suspend()
     /// Registers the chord that was active before `suspend()` again. Harmless without a `suspend`.
+    /// Both pause and restore every Monocle shortcut, the Clipboard History one included, so
+    /// either recorder hears either chord.
     func resume()
+    /// The Clipboard History shortcut that is registered (or paused while a recorder listens), if any.
+    var clipboardHotkeyChord: HotkeyChord? { get }
+    /// What is wrong with the Clipboard History shortcut, in plain words: it could not be
+    /// registered, or it is also a system shortcut. nil when it is fine, off or not wanted.
+    var clipboardHotkeyProblem: String? { get }
+}
+
+public extension HotkeyStatusSource {
+    var clipboardHotkeyChord: HotkeyChord? { nil }
+    var clipboardHotkeyProblem: String? { nil }
+}
+
+/// The clipboard history as the app's second shortcut needs it. Registered by MonocleClipboard.
+@MainActor
+public protocol ClipboardHistorySource: AnyObject {
+    /// The history is on (Settings > Features > Clipboard History). The shortcut is registered only then.
+    var isEnabled: Bool { get }
+    /// The search scope the shortcut opens the launcher in: the clipboard provider alone, as if
+    /// its keyword and a space had been typed, with the field empty for filtering.
+    var scope: SearchScope { get }
+    /// Called when the app's view of the shortcut changed (registered, refused, failed), so the
+    /// settings page can show it.
+    func hotkeyStatusDidChange()
 }
 
 /// Handed to every module at launch: what a module can read, and where it plugs things in.

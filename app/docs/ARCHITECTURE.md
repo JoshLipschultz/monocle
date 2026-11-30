@@ -649,7 +649,7 @@ out `storage`, `settings` (a `SettingsStore`: read, `update`, `observe`) and
 | `setRanker(_:)` | the one ranker (section 6) |
 | `onStart(_:)`, `onStop(_:)` | lifecycle for modules without a provider (the ranker's store, the currency cache): start handlers run once after all modules registered and before the providers start; stop handlers at quit after the providers stopped |
 | `setKindRank(_:for:)` | where a kind you minted stands among equal scores |
-| `add(settingsPane:)` | a page of the settings window, as data: `SettingsField`s of kind `.toggle`, `.text`, `.number`, `.choice`, `.table`, `.button`, `.application`, `.applicationList`, `.info`, each with `get`/`set` closures over `JSONValue`. A button that deletes or resets something sets `confirmation` (a `SettingsConfirmation`: question, what is lost, button name, `losesData`): the window asks with an alert and calls `set` only on a yes. `.application` is one application chosen with an open panel (value: its path, "" for none); `.applicationList` a list with plus and minus (value: bundle identifiers). MonocleSettingsUI renders it: the modules' pages are listed in the sidebar of one tab, Features, in an order of use (`CommandsModel.order`; a toolbar tab each would not fit) |
+| `add(settingsPane:)` | a page of the settings window, as data: `SettingsField`s of kind `.toggle`, `.text`, `.number`, `.choice`, `.table`, `.button`, `.application`, `.applicationList`, `.hotkey`, `.info`, each with `get`/`set` closures over `JSONValue`. A button that deletes or resets something sets `confirmation` (a `SettingsConfirmation`: question, what is lost, button name, `losesData`): the window asks with an alert and calls `set` only on a yes. `.application` is one application chosen with an open panel (value: its path, "" for none); `.applicationList` a list with plus and minus (value: bundle identifiers); `.hotkey` the shortcut recorder with a clear button (value: a `HotkeyChord` as JSON, `.null` for none; `refuse` turns a chord down with a sentence, `isProblem` draws `help` red; every Monocle shortcut is paused while it records). MonocleSettingsUI renders it: the modules' pages are listed in the sidebar of one tab, Features, in an order of use (`CommandsModel.order`; a toolbar tab each would not fit) |
 | `settingsPaneDidChange(_:)` | what your page shows changed by itself (an update finished, a command failed): if the page is on screen it is read again. `observeSettingsPanes` / `removeSettingsPaneObserver` are the settings window's side of it |
 | `add(menuCommand:)` | a status-menu command; `isChecked` makes it an on/off switch with a tick |
 | `setSettingsPresenter(_:)` | the settings window (MonocleSettingsUI) |
@@ -696,7 +696,11 @@ needed, not inside `register`**. Frozen service protocols:
   search and its folders); the last two default to `showSettings()`;
 - provided by the app: `ThemeCatalog`, and `HotkeyStatusSource` (`activeChord`,
   `pressCount`, `statusLine`, `lastFailure`, and `suspend()` / `resume()` for a
-  recorder control; there is no recorder control in MonocleUI).
+  recorder control, which pause and restore both of Monocle's shortcuts;
+  `clipboardHotkeyChord` and `clipboardHotkeyProblem` for the Clipboard History
+  one; there is no recorder control in MonocleUI);
+- provided by MonocleClipboard: `ClipboardHistorySource` (`isEnabled`, the
+  `scope` the Clipboard History shortcut opens and `hotkeyStatusDidChange()`).
 
 ## 8. Storage, settings, timing
 
@@ -706,7 +710,7 @@ needed, not inside `register`**. Frozen service protocols:
   `Modules/<Name>/` for module data.
 - `Settings` (hotkey, theme name, indexed folders, exclusion rules, visible row
   count, **`modules`**, **`keywordOverrides`**, and wave 4's **`panelMaterial`**,
-  **`showRowShortcuts`**, **`instantSendText`**) is JSON with tolerant decoding: a missing or bad key
+  **`showRowShortcuts`**, **`instantSendText`**, and **`clipboardHotkey`**: absent = ⌃⌥⌘V, "none" = cleared) is JSON with tolerant decoding: a missing or bad key
   takes its default and is listed in `problems` (shown in the status menu).
   - The three wave-4 options are typed properties with defaults (`.glass`,
     false, false) that are written to the file only once set, so a file that
@@ -934,6 +938,26 @@ which the six themes now carry (`Theme.header`, `Theme.List.separatorColor` and
   off the main thread (Finder files by Apple Events; other apps' text through
   Accessibility only with `instantSendText` on) and `present(subject:)` shows it.
   Hiding the panel cancels a read under way and drops the subject.
+- **The Clipboard History shortcut** (`Settings.clipboardHotkey`, default
+  ⌃⌥⌘V, "none" when cleared). The same `HotkeyCenter` holds it under a second
+  hot key id (`registerClipboard`, `syncClipboard`), so one Carbon handler
+  serves both and neither can take the other's delivery; Carbon is reached
+  through `HotkeyBackend` (a fake in tests). Its presses go to
+  `onClipboardPress` only, never `onEvent`, `onPress` or `pressCount`, so the
+  hold detector never sees them; it has no fallback chord, is refused when it is
+  the launcher's chord, and is registered only while the history is on (the app
+  calls `syncClipboard` on every settings change). A press runs
+  `PanelController.toggle(scope:)` and nothing else: hidden, the panel shows with
+  `LauncherController.present(scope:)` done before the first frame (the
+  history's scope with the field empty, its first row selected, from the rows
+  already stored); up in another view, it switches in place; up in that scope,
+  it hides. Nothing is read from the pasteboard before the frame: after it (and
+  after an in-place switch) `launcherDidShow` lets the clipboard provider poll,
+  and a copy found by that one look is asked for again and selected as the first
+  row (`presentedAwaitsShowLook`); later copies follow the ordinary rule that the
+  selected row and those above it stay put. Escape there hides in
+  one key, and hiding from it keeps nothing. The scope is made by the module,
+  not declared on the `clip` keyword, so typing "clip " is unchanged.
 - **Material** (SPEC 18). The System themes say `"material": "glass"`;
   `PanelMaterial` (Settings key `panelMaterial`, "glass" or "vibrancy") picks
   `NSGlassEffectView` (the panel's body is its `contentView`, no tint colour) or
@@ -1255,7 +1279,9 @@ Not verified (needs a person at the keyboard, or was deliberately not run):
   `TextWindowController`, and the executable's `main.swift` and `AppDelegate`:
   they compile, and their value logic is tested, but the app was never launched.
 - That Option-Space reaches this app (registration succeeding does not show
-  delivery; the first press is written to the log). That a failed
+  delivery; the first press is written to the log). The same for the Clipboard
+  History chord under its second hot key id, and the recorder in Settings >
+  Features > Clipboard History as drawn. That a failed
   hotkey change really falls back to the previous chord and writes it back.
 - The status menu as drawn: that the shortcut appears beside Show Launcher for
   every chord (it is a real key equivalent, so pressing it while the menu is

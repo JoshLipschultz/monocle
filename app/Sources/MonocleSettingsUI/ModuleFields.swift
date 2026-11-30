@@ -39,6 +39,10 @@ final class ModuleFieldsModel {
     private(set) var tables: [String: [[String]]] = [:]
     /// The selected row of a list, by field id (a bundle identifier, or a table row's index).
     var listSelection: [String: String] = [:]
+    /// What a `.hotkey` field's recorder said last (a refused key), by field id, until it is cleared.
+    private(set) var recorderMessages: [String: String] = [:]
+    /// The recorder of each `.hotkey` field, made the first time it is drawn.
+    @ObservationIgnored private var recorders: [String: HotkeyRecorderControl] = [:]
 
     init(services: ModuleFieldServices = .inert, fields: @escaping () -> [SettingsField]) {
         self.fields = fields
@@ -68,6 +72,33 @@ final class ModuleFieldsModel {
         let new = fields()
         if ModuleFieldsModel.shape(new) != ModuleFieldsModel.shape(currentFields) { rebuild(new) } else { currentFields = new }
         values = Dictionary(new.map { ($0.id, $0.get()) }, uniquingKeysWith: { a, _ in a })
+        for (id, recorder) in recorders where !recorder.isRecording { recorder.setChord(chord(id)) }
+    }
+
+    // MARK: Shortcuts
+
+    /// A `.hotkey` field's chord, or nil for none.
+    func chord(_ id: String) -> HotkeyChord? { value(id).decoded(as: HotkeyChord.self) }
+
+    /// The recorder of a `.hotkey` field: it pauses every Monocle shortcut while it listens,
+    /// writes the chord (or `.null` from its clear button) through the field, and asks the
+    /// field whether a chord is refused.
+    func recorder(_ id: String) -> HotkeyRecorderControl {
+        if let recorder = recorders[id] { return recorder }
+        let recorder = HotkeyRecorderControl(chord: chord(id), clearsTo: nil, keyName: services.keyName)
+        let hotkey = services.hotkey
+        recorder.onRecordingChange = { recording in
+            if recording { hotkey()?.suspend() } else { hotkey()?.resume() }
+        }
+        recorder.onCommit = { [weak self] chord in
+            guard let self, let v = JSONValue(encoding: chord) else { return }
+            self.set(id, v)
+        }
+        recorder.onClear = { [weak self] in self?.set(id, .null) }
+        recorder.onMessage = { [weak self] message in self?.recorderMessages[id] = message }
+        recorder.refuse = { [weak self] chord in self?.field(id)?.refuse?(chord) }
+        recorders[id] = recorder
+        return recorder
     }
 
     func value(_ id: String) -> JSONValue { values[id] ?? .null }
@@ -464,6 +495,15 @@ struct ModuleFieldsSections: View {
 
         case .table(let columns):
             TableRows(model: model, id: field.id, columns: columns)
+
+        case .hotkey:
+            let message = model.recorderMessages[field.id]
+            HStack {
+                RowLabel(title: field.label, detail: message ?? detail, isProblem: message != nil || field.isProblem)
+                Spacer(minLength: 12)
+                RecorderField(control: model.recorder(field.id))
+                    .frame(width: HotkeyRecorderControl.size.width, height: HotkeyRecorderControl.size.height)
+            }
         }
     }
 

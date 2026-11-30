@@ -159,7 +159,10 @@ final class SettingsWindowPresenter: NSObject, SettingsPresenter, NSWindowDelega
         self.launchAtLogin = launchAtLogin
         self.chooser = chooser
         self.openURL = openURL
-        self.fieldServices = fieldServices
+        var services = fieldServices
+        // A `.hotkey` field pauses the app's shortcuts while it records, as the General recorder does.
+        services.hotkey = { [weak registrar] in registrar?.service(HotkeyStatusSource.self) }
+        self.fieldServices = services
     }
 
     static var appVersion: String {

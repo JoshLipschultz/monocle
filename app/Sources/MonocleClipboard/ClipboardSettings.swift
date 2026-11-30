@@ -15,11 +15,45 @@ enum ClipboardSettings {
     static let clearHelp = "Deletes every item, pinned ones included. You can also type “clear clipboard history” in Monocle."
     static let excludedHelp = "Copies made while one of these apps is in front are skipped. The list starts with the usual password managers, whether or not they are installed."
 
-    static func pane(store: ClipboardStore, settings: SettingsStore) -> SettingsPane {
-        SettingsPane(id: ClipboardModule.moduleName, title: title, symbol: symbol) { fields(store: store, settings: settings) }
+    static let hotkeyLabel = "Keyboard shortcut"
+    static let hotkeyHelp = "Opens Monocle in your clipboard history from any app. Press it again to close."
+    static let hotkeyOffHelp = "Works while Monocle keeps a history."
+    /// Cleared: the clear button leaves no shortcut, and this says how to get the default back.
+    static let hotkeyClearedHelp = "No shortcut. Click and press ⌃⌥⌘V to use the usual one again."
+    static let sameAsLauncherMessage = "That shortcut opens the launcher. Choose another one."
+
+    static func pane(store: ClipboardStore, settings: SettingsStore,
+                     hotkey: @escaping @MainActor () -> (any HotkeyStatusSource)? = { nil }) -> SettingsPane {
+        SettingsPane(id: ClipboardModule.moduleName, title: title, symbol: symbol) {
+            fields(store: store, settings: settings, hotkey: hotkey())
+        }
     }
 
-    static func fields(store: ClipboardStore, settings: SettingsStore) -> [SettingsField] {
+    /// The Clipboard History shortcut (`Settings.clipboardHotkey`): the launcher's recorder with
+    /// a clear button that leaves no shortcut. It refuses the launcher's own chord; a chord that
+    /// could not be registered is said in red under the label. While the history is off the
+    /// chord is kept but not registered, and the line says so.
+    static func hotkeyField(settings: SettingsStore, hotkey: (any HotkeyStatusSource)?, enabled: Bool) -> SettingsField {
+        let problem = enabled ? hotkey?.clipboardHotkeyProblem : nil
+        let cleared = settings.settings.clipboardHotkey == nil
+        let resting = cleared ? hotkeyClearedHelp : (enabled ? hotkeyHelp : hotkeyOffHelp)
+        return SettingsField(id: "hotkey", label: hotkeyLabel, help: problem ?? resting,
+                             kind: .hotkey,
+                             // The launcher's saved chord, and the one it works with after a
+                             // launch-time fallback (not written back), which would refuse this one.
+                             refuse: { chord in
+                                 chord == settings.settings.hotkey || chord == hotkey?.activeChord ? sameAsLauncherMessage : nil
+                             },
+                             isProblem: problem != nil,
+                             get: { settings.settings.clipboardHotkey.flatMap { JSONValue(encoding: $0) } ?? .null },
+                             set: { v in
+                                 let chord = v == .null ? nil : v.decoded(as: HotkeyChord.self)
+                                 guard v == .null || chord != nil, chord != settings.settings.clipboardHotkey else { return }
+                                 settings.update { $0.clipboardHotkey = chord }
+                             })
+    }
+
+    static func fields(store: ClipboardStore, settings: SettingsStore, hotkey: (any HotkeyStatusSource)? = nil) -> [SettingsField] {
         func options() -> ClipboardOptions { ClipboardOptions.read(settings.settings) }
         func change(_ edit: (inout ClipboardOptions) -> Void) { ClipboardOptions.change(in: settings, edit) }
 
@@ -27,6 +61,7 @@ enum ClipboardSettings {
             SettingsField(id: "enabled", label: "Keep a history of what you copy", help: enabledHelp, kind: .toggle,
                           get: { .bool(options().enabled) }, set: { v in change { $0.enabled = v.boolValue ?? false } }),
             SettingsField(id: "status", label: "Status", kind: .info, get: { .string(status(store: store, enabled: options().enabled)) }),
+            hotkeyField(settings: settings, hotkey: hotkey, enabled: options().enabled),
             SettingsField(id: "historySize", label: "Items to keep",
                           help: "The oldest items beyond this number are deleted. Pinned items do not count.",
                           kind: .number(min: Double(ClipboardOptions.sizeRange.lowerBound),

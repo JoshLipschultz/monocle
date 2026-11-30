@@ -92,7 +92,9 @@ Swift, or read it from `registrar.storage` at run time.
    - a page of the settings window: `registrar.add(settingsPane:)` (call
      `registrar.settingsPaneDidChange(id)` when what it shows changes by
      itself). An application is chosen with `.application` or
-     `.applicationList`, never typed as a path or a bundle identifier; a button
+     `.applicationList`, never typed as a path or a bundle identifier; a
+     global shortcut with `.hotkey` (the recorder; `refuse` for chords it may
+     not take, `isProblem` when `help` reports a failure); a button
      that deletes or resets something sets `confirmation`, and the window asks
      before your `set` runs. An on/off switch in the status menu:
      `MenuCommand(title:isChecked:run:)`;

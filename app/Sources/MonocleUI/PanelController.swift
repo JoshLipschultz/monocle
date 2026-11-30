@@ -228,17 +228,65 @@ public final class PanelController: NSObject, NSWindowDelegate {
     static func toggleHides(onScreen: Bool, fading: Bool) -> Bool { onScreen && !fading }
 
     public func show(handlerEntry t0: Double = CACurrentMediaTime(), eventAgeMs: Double? = nil, fromHotkey: Bool = true) {
+        show(handlerEntry: t0, eventAgeMs: eventAgeMs, fromHotkey: fromHotkey, modifiers: hotkeyModifiers, scope: nil)
+    }
+
+    /// What a press of a scope's own shortcut (Clipboard History) does.
+    public enum ScopePress: Equatable, Sendable {
+        /// The panel is hidden or fading out: show it in the scope.
+        case show
+        /// The panel is up showing something else: switch to the scope in place.
+        case switchTo
+        /// The panel is up in the scope the shortcut opened (filtered or not): hide it, as the
+        /// launcher's shortcut hides the launcher.
+        case hide
+    }
+
+    static func scopePress(onScreen: Bool, fading: Bool, inScope: Bool) -> ScopePress {
+        guard toggleHides(onScreen: onScreen, fading: fading) else { return .show }
+        return inScope ? .hide : .switchTo
+    }
+
+    /// The Clipboard History shortcut: shows the launcher in `scope` (see `ScopePress`). Its
+    /// chord's modifiers, still held as the first letters are typed, are not applied to them.
+    /// Not Instant Send: a press of this chord is never a hold.
+    @discardableResult
+    public func toggle(scope: SearchScope, handlerEntry: Double, eventAgeMs: Double? = nil,
+                       modifiers: NSEvent.ModifierFlags) -> ScopePress {
+        let press = PanelController.scopePress(onScreen: panel.isVisible, fading: hideFade.isFading,
+                                               inScope: launcher.isPresenting(scope))
+        switch press {
+        case .hide: hide()
+        case .switchTo:
+            // As `show` does for the keyboard: the field takes the keys (ask mode's prompt may
+            // have had them), and the chord's modifiers still held do not alter the first letters.
+            launcher.present(scope: scope)
+            if launcher.content.field.currentEditor() == nil { panel.makeFirstResponder(launcher.content.field) }
+            launcher.content.styleFieldEditor()
+            armFirstKeys(fromHotkey: true, modifiers: modifiers, at: handlerEntry)
+            // As after a show: the history is on screen first, then the providers look again
+            // (a copy made just before the press joins it as the selected first row).
+            CATransaction.flush()
+            launcher.launcherDidShow()
+        case .show: show(handlerEntry: handlerEntry, eventAgeMs: eventAgeMs, fromHotkey: true, modifiers: modifiers, scope: scope)
+        }
+        return press
+    }
+
+    private func show(handlerEntry t0: Double, eventAgeMs: Double?, fromHotkey: Bool, modifiers: NSEvent.ModifierFlags,
+                      scope: SearchScope?) {
         let interval = Signposts.signposter.beginInterval("HotkeyToShown")
         // Back mid-fade: the fade ends here (with its reset) instead of holding the show up.
         hideFade.finishNow(fadingWindow)
-        launcher.willShow()      // kept input, or the empty state if its time is up (SPEC 24)
+        if scope == nil { launcher.willShow() }   // kept input, or the empty state if its time is up (SPEC 24)
         willShow?()              // the app's newer-build check and What's New line, for the header
+        if let scope { launcher.present(scope: scope) }   // over kept input and the idle header
         positionPanel()
         panel.orderFrontRegardless()
         panel.makeKey()
         if launcher.content.field.currentEditor() == nil { panel.makeFirstResponder(launcher.content.field) }
         launcher.content.styleFieldEditor()
-        armFirstKeys(fromHotkey: fromHotkey, at: t0)
+        armFirstKeys(fromHotkey: fromHotkey, modifiers: modifiers, at: t0)
         let t1 = CACurrentMediaTime()
         CATransaction.flush()
         let t2 = CACurrentMediaTime()
@@ -322,9 +370,9 @@ public final class PanelController: NSObject, NSWindowDelegate {
 
     /// After the show: the normalizer is armed for a hotkey press, and the type-ahead buffer
     /// opens only if the field is not taking keys yet, so the usual show leaves both idle.
-    private func armFirstKeys(fromHotkey: Bool, at time: TimeInterval) {
+    private func armFirstKeys(fromHotkey: Bool, modifiers: NSEvent.ModifierFlags, at time: TimeInterval) {
         if fromHotkey {
-            firstKey.arm(hotkeyModifiers: hotkeyModifiers, held: currentModifierFlags(), at: time)
+            firstKey.arm(hotkeyModifiers: modifiers, held: currentModifierFlags(), at: time)
         } else {
             firstKey.disarm()
         }

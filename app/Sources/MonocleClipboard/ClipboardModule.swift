@@ -78,13 +78,44 @@ public enum ClipboardModule: MonocleModule {
             store.apply(options)
         }
 
-        registrar.add(settingsPane: ClipboardSettings.pane(store: store, settings: settings))
+        // The app's second shortcut opens the launcher in the history (Settings.clipboardHotkey).
+        let history = ClipboardHistoryService(settings: settings, store: store, registrar: registrar)
+        registrar.provide(ClipboardHistorySource.self, history)
+        registrar.add(settingsPane: ClipboardSettings.pane(store: store, settings: settings,
+                                                           hotkey: { [weak registrar] in registrar?.service(HotkeyStatusSource.self) }))
         registrar.add(menuCommand: MenuCommand(title: menuCommandTitle,
                                                isChecked: { ClipboardOptions.read(settings.settings).enabled }) {
             ClipboardOptions.change(in: settings) { $0.enabled.toggle() }
         })
         return provider
     }
+}
+
+/// The clipboard history as the app's Clipboard History shortcut needs it.
+@MainActor
+final class ClipboardHistoryService: ClipboardHistorySource {
+    /// The launcher in the history with the field empty: the clipboard provider alone, handed the
+    /// text as if "clip " had been typed before it. Not declared on the keyword, so typing "clip "
+    /// stays as it was (the keyword is not a scope), and switching the keyword off in
+    /// Index & Keywords leaves the shortcut working.
+    nonisolated static let scope = SearchScope(
+        provider: ClipboardProvider.providerID, keyword: ClipboardProvider.keywordList[0],
+        token: ScopeToken(title: "Clipboard History", tile: MonogramTile(colorHex: "#6E6E78", monogram: "Cl"),
+                          placeholder: "Search Clipboard History", entersWhenTyped: false))
+
+    private let settings: SettingsStore
+    private let store: ClipboardStore
+    private weak var registrar: ModuleRegistrar?
+
+    init(settings: SettingsStore, store: ClipboardStore, registrar: ModuleRegistrar?) {
+        self.settings = settings
+        self.store = store
+        self.registrar = registrar
+    }
+
+    var isEnabled: Bool { ClipboardOptions.read(settings.settings).enabled }
+    var scope: SearchScope { ClipboardHistoryService.scope }
+    func hotkeyStatusDidChange() { registrar?.settingsPaneDidChange(ClipboardModule.moduleName) }
 }
 
 /// What the module needs from the machine. Each closure is called only while the history is on.

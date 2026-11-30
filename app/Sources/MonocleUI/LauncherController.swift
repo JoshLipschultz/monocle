@@ -444,6 +444,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
 
     /// Puts the scope's token in the field and `text` after it. The caller runs the query.
     private func enterScope(_ scope: SearchScope, text: String, typedWord: String?) {
+        presentedScope = nil
         state.enterScope(scope)
         scopeTypedWord = typedWord
         suppressedScopeWord = nil
@@ -456,6 +457,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// text; Backspace in the empty field puts back the keyword as typed, without its space, so
     /// one Backspace undoes the space that made the token.
     private func leaveScope(byBackspace: Bool) {
+        presentedScope = nil
         content.setScope(nil)
         content.placeholderText = LauncherController.searchPlaceholder
         var text = itemQuery
@@ -962,6 +964,13 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// the user chose and the list does not jump back to the top.
     public func indexChanged(_ provider: ProviderID? = nil) {
         let changed = provider.map { [$0] } ?? pipeline.providers.map(\.id)
+        // The show's own look found a copy made just before the Clipboard History shortcut:
+        // the scope is asked again and its first row (the newest copy) is selected.
+        if presentedAwaitsShowLook, let presented = presentedScope, state.scope == presented,
+           state.mode == .results, itemQuery.isEmpty, changed.contains(presented.provider) {
+            requery(keeping: nil)
+            return
+        }
         guard state.mode == .results else {
             // The action list is showing: the results are brought up to date when it closes.
             for id in changed where !pendingIndexChanges.contains(id) { pendingIndexChanges.append(id) }
@@ -1197,6 +1206,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     }
 
     public func handle(_ key: LauncherKey) {
+        presentedAwaitsShowLook = false
         // Escape closes the preview first, as in Finder; the launcher stays.
         if key == .escape, actionHost.isQuickLookShown, !ask.isActive {
             actionHost.closeQuickLook()
@@ -1214,6 +1224,10 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
         if subject != nil, state.mode == .results {
             if key == .tab { openSubjectActions(); return }
             if key == .escape, state.scope == nil { clearSubject(); return }
+        }
+        if key == .escape, state.mode == .results, let presented = presentedScope, state.scope == presented {
+            requestHide()
+            return
         }
         let topBefore = state.active.top
         switch state.handle(key) {
@@ -1299,6 +1313,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// Leaves a scope Tab entered, back to the results as they were: the same text, the same row
     /// selected and the same scroll position.
     private func leaveTabScope(_ back: ScopeReturn) {
+        presentedScope = nil
         tabScopeReturn = nil
         state.leaveScope()
         scopeTypedWord = nil
@@ -1317,6 +1332,38 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
             state.results.select(i)
         }
         redraw()
+    }
+
+    // MARK: A scope opened by a shortcut (the Clipboard History shortcut)
+
+    /// The scope `present(scope:)` opened, while it is still the active one: Escape there hides
+    /// the panel (one key, as LaunchBar's list closes), and hiding from it keeps nothing, so the
+    /// launcher's own shortcut opens on the empty field next time.
+    public private(set) var presentedScope: SearchScope?
+
+    /// From `present(scope:)` until the show's own look at the machine (`launcherDidShow`) is
+    /// done: a change in the scope's provider then is a copy made just before the press, taken in
+    /// after the first frame, and it becomes the selected first row. Later changes follow the
+    /// ordinary rule (the selected row and those above it stay put).
+    private var presentedAwaitsShowLook = false
+
+    /// Whether the launcher shows `scope` as `present(scope:)` opened it (whatever was typed in it since).
+    public func isPresenting(_ scope: SearchScope) -> Bool { presentedScope == scope && state.scope == scope }
+
+    /// Opens `scope` with the field empty, as if its keyword and a space had been typed: the
+    /// provider's rows for the empty text, the first selected. Whatever the launcher showed
+    /// before (kept input, an Instant Send subject, a notice, ask mode, an action list) is
+    /// dropped. The caller puts the panel on screen; done before the first frame.
+    public func present(scope: SearchScope) {
+        // Over a show whose idle header was up for a moment at most: its line was not seen.
+        announcementWasDrawn = false
+        let pristine = !keepsInput && subject == nil && state.scope == nil && state.mode == .results && itemQuery.isEmpty
+            && noticeState == nil && !ask.isActive && levels.isEmpty
+        if !pristine { resetToEmpty(remakingRecents: false) }
+        enterScope(scope, text: "", typedWord: nil)
+        presentedScope = scope
+        presentedAwaitsShowLook = true
+        textChanged("", timed: false, mayEnterScope: false)
     }
 
     // MARK: Instant Send (SPEC 20)
@@ -1780,6 +1827,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// (running apps, mounted disks) take it as the cue to look again, in the background.
     public func launcherDidShow() {
         pipeline.launcherDidShow()
+        presentedAwaitsShowLook = false
         // Not over a subject just picked up: that show is about the subject; the failure waits.
         if subject == nil, let missed = missedFailure {
             missedFailure = nil
@@ -1815,7 +1863,7 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// Whether hiding now keeps what was typed for the next show: a setting other than Never,
     /// text in the results, and none of ask mode, an action list or an Instant Send subject.
     private var keepsInputOnHide: Bool {
-        keepInput != .never && !ask.isActive && state.mode == .results && subject == nil
+        keepInput != .never && !ask.isActive && state.mode == .results && subject == nil && presentedScope == nil
             && (state.scope != nil || itemQuery.contains { !$0.isWhitespace })
     }
 
@@ -1886,6 +1934,8 @@ public final class LauncherController: NSObject, NSTextFieldDelegate {
     /// Back to the empty state: hiding without kept input, a new subject, a notice from outside.
     /// `remakingRecents` false: the recent items made at the hide are shown as they are.
     private func resetToEmpty(remakingRecents: Bool = true) {
+        presentedScope = nil
+        presentedAwaitsShowLook = false
         endKeptInput()
         showsKeptInput = false
         historyIndex = nil

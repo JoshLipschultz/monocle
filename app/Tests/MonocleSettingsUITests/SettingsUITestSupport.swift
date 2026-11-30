@@ -17,6 +17,8 @@ final class FakeHotkey: HotkeyStatusSource {
     var pressCount = 0
     var statusLine = ""
     var lastFailure: String?
+    var clipboardHotkeyChord: HotkeyChord?
+    var clipboardHotkeyProblem: String?
     var calls: [String] = []
     func suspend() { calls.append("suspend") }
     func resume() { calls.append("resume") }

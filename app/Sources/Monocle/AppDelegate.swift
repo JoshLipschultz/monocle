@@ -109,6 +109,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         wireHotkey()
         registerHotkey(settings.settings.hotkey)
+        wireClipboardHotkey()
+        syncClipboardHotkey(isChange: false)
 
         settingsObservation = settings.observe { [weak self] old, new in self?.settingsChanged(from: old, to: new) }
         // System-colour tokens follow the accent and contrast settings.
@@ -156,6 +158,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.instantSend?.hotkeyReleased(eventTime: event.eventTime)
             }
         }
+    }
+
+    // MARK: The Clipboard History shortcut
+
+    /// A press of the second shortcut opens the launcher in the clipboard history, or hides it
+    /// from there. Its own callback, never Instant Send's: a plain press, never a hold.
+    private func wireClipboardHotkey() {
+        guard let history = registrar.service(ClipboardHistorySource.self) else { return }
+        hotkey.onClipboardPress = { [weak self] event in
+            guard let self, history.isEnabled else { return }
+            // The launcher's shortcut is down and its hold not yet decided: that press owns the panel.
+            if self.instantSend?.detector.isHolding == true { return }
+            if self.hotkey.clipboardPressCount == 1 { Log.line("clipboard hotkey: first press received") }
+            // Nothing is read from the pasteboard before the first frame: the show's own look
+            // (`launcherDidShow`) takes in a copy made just before the press, and the launcher
+            // selects it as the first row.
+            let chord = self.hotkey.clipboardHotkeyChord
+            self.panel.toggle(scope: history.scope, handlerEntry: event.handlerEntry, eventAgeMs: event.eventAgeMs,
+                              modifiers: FirstKeyNormalizer.flags(carbon: chord?.modifiers ?? 0))
+        }
+    }
+
+    /// Registers the Clipboard History chord while the history is on, releases it while it is
+    /// off, and tells the settings page what happened. Calls Carbon only when the chord asked
+    /// for changes. A failed CHANGE goes back to the chord that was working, in settings.json too.
+    private func syncClipboardHotkey(isChange: Bool) {
+        guard let history = registrar.service(ClipboardHistorySource.self) else { return }
+        let wanted = HotkeyCenter.wantedClipboardChord(setting: settings.settings.clipboardHotkey, historyEnabled: history.isEnabled)
+        guard hotkey.syncClipboard(wanted) else { return }
+        if let reg = hotkey.clipboardRegistration {
+            Log.line("clipboard hotkey: \(reg.summary)")
+            if isChange, let active = reg.active, active != reg.requested {
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.settings.settings.clipboardHotkey == reg.requested,
+                              self.hotkey.clipboardHotkeyChord == active else { return }
+                        self.settings.update { $0.clipboardHotkey = active }
+                    }
+                }
+            }
+        } else {
+            Log.line("clipboard hotkey: none registered")
+        }
+        history.hotkeyStatusDidChange()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -208,6 +254,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func settingsChanged(from old: Settings, to new: Settings) {
         if old.hotkey != new.hotkey, hotkey.activeChord != new.hotkey { registerHotkey(new.hotkey, isChange: true) }
+        // The chord, the history's switch (a module setting) or the launcher's chord may have changed.
+        syncClipboardHotkey(isChange: true)
+        // The recorder and the line under it follow every change, also the write-back after a failed change.
+        if old.hotkey != new.hotkey || old.clipboardHotkey != new.clipboardHotkey {
+            registrar.service(ClipboardHistorySource.self)?.hotkeyStatusDidChange()
+        }
         if old.themeName != new.themeName {
             currentTheme = themes.theme(named: new.themeName)
             panel.apply(theme: currentTheme)

@@ -19,6 +19,11 @@ public struct HotkeyChord: Codable, Equatable, Sendable, CustomStringConvertible
     public static let optionSpace = HotkeyChord(uncheckedKeyCode: spaceKeyCode, modifiers: option)
     /// Tried when the saved chord cannot be registered.
     public static let optionCommandSpace = HotkeyChord(uncheckedKeyCode: spaceKeyCode, modifiers: option | command)
+    /// Control-Option-Command-V (the V key's virtual key code is 9): the Clipboard History
+    /// shortcut's default. LaunchBar documents no default for its "Show Clipboard History"
+    /// shortcut (only ⌘\ for "Select from History", which pastes on release), so Monocle uses a
+    /// chord apps rarely take: three modifiers and V for paste.
+    public static let controlOptionCommandV = HotkeyChord(uncheckedKeyCode: 9, modifiers: control | option | command)
 
     public enum ValidationError: Error, Equatable, CustomStringConvertible {
         case keyCodeOutOfRange(Int)
@@ -72,6 +77,35 @@ public struct HotkeyChord: Codable, Equatable, Sendable, CustomStringConvertible
         if modifiers & HotkeyChord.command != 0 { parts.append("Command") }
         parts.append(keyCode == HotkeyChord.spaceKeyCode ? "Space" : "key \(keyCode)")
         return parts.joined(separator: "-")
+    }
+}
+
+/// A shortcut that may be switched off: a chord, or the string "none" in the file.
+enum OptionalChord: Codable, Equatable, Sendable {
+    case off
+    case chord(HotkeyChord)
+
+    static let noneValue = "none"
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let s = try? c.decode(String.self) {
+            guard s.lowercased() == OptionalChord.noneValue else {
+                throw DecodingError.dataCorrupted(.init(codingPath: c.codingPath,
+                                                        debugDescription: "\"\(s)\" is not a shortcut or \"none\""))
+            }
+            self = .off
+            return
+        }
+        self = .chord(try c.decode(HotkeyChord.self))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .off: try c.encode(OptionalChord.noneValue)
+        case .chord(let chord): try c.encode(chord)
+        }
     }
 }
 
@@ -274,6 +308,21 @@ public struct Settings: Codable, Equatable, Sendable {
     public static let defaultIndexedFolders = ["~/Desktop", "~/Documents", "~/Downloads"]
 
     public var hotkey = HotkeyChord.optionSpace
+    public static let defaultClipboardHotkey = HotkeyChord.controlOptionCommandV
+    /// The second global shortcut, which opens the launcher in the clipboard history (Settings >
+    /// Features > Clipboard History > Keyboard shortcut; registered only while the history is
+    /// on). nil: none, the user cleared it. Written to the file only once set, so a file that
+    /// never mentions it reads as `defaultClipboardHotkey`; "none" in the file is cleared.
+    public var clipboardHotkey: HotkeyChord? {
+        get {
+            switch storedClipboardHotkey {
+            case nil: return Settings.defaultClipboardHotkey
+            case .off?: return nil
+            case .chord(let c)?: return c
+            }
+        }
+        set { storedClipboardHotkey = newValue.map(OptionalChord.chord) ?? OptionalChord.off }
+    }
     /// "System" follows the Mac's appearance and accent colour (SPEC 18); `ThemeStore` resolves it.
     public var themeName = "System"
     /// Folders the file index crawls; "~" is the home folder.
@@ -325,6 +374,7 @@ public struct Settings: Codable, Equatable, Sendable {
     private var storedInstantSendText: Bool?
     private var storedKeepInput: KeepInputSetting?
     private var storedShowRecentItems: Bool?
+    private var storedClipboardHotkey: OptionalChord?
     /// Which What's New section was last shown or passed over (SPEC 24, E): `WhatsNew.fingerprint`
     /// of the bundled file's newest section. A bundle whose section differs shows its line once;
     /// rebuilds that leave WHATSNEW.md alone do not. nil until first set; written only once set.
@@ -354,6 +404,7 @@ public struct Settings: Codable, Equatable, Sendable {
         case panelMaterial, showRowShortcuts, instantSendText
         case keepInput, showRecentItems, instantSend
         case lastSeenWhatsNew
+        case clipboardHotkey
     }
     private struct AnyKey: CodingKey {
         var stringValue: String
@@ -382,6 +433,7 @@ public struct Settings: Codable, Equatable, Sendable {
         if let v = storedShowRecentItems { try c.encode(v, forKey: AnyKey(stringValue: CodingKeys.showRecentItems.rawValue)) }
         if !instantSend.isEmpty { try c.encode(instantSend, forKey: AnyKey(stringValue: CodingKeys.instantSend.rawValue)) }
         if let v = lastSeenWhatsNew { try c.encode(v, forKey: AnyKey(stringValue: CodingKeys.lastSeenWhatsNew.rawValue)) }
+        if let v = storedClipboardHotkey { try c.encode(v, forKey: AnyKey(stringValue: CodingKeys.clipboardHotkey.rawValue)) }
     }
 
     public init(from decoder: Decoder) throws {
@@ -430,6 +482,7 @@ public struct Settings: Codable, Equatable, Sendable {
         storedShowRecentItems = read(.showRecentItems, Bool.self, into: &problems)
         if let v = read(.instantSend, InstantSendRecord.self, into: &problems) { instantSend = v }
         lastSeenWhatsNew = read(.lastSeenWhatsNew, String.self, into: &problems)
+        storedClipboardHotkey = read(.clipboardHotkey, OptionalChord.self, into: &problems)
         self.problems = problems
         let known = Set(CodingKeys.allCases.map(\.rawValue))
         let all = try decoder.container(keyedBy: AnyKey.self)
@@ -446,7 +499,7 @@ public struct Settings: Codable, Equatable, Sendable {
             && a.storedPanelMaterial == b.storedPanelMaterial && a.storedShowRowShortcuts == b.storedShowRowShortcuts
             && a.storedInstantSendText == b.storedInstantSendText && a.storedKeepInput == b.storedKeepInput
             && a.storedShowRecentItems == b.storedShowRecentItems && a.instantSend == b.instantSend
-            && a.lastSeenWhatsNew == b.lastSeenWhatsNew
+            && a.lastSeenWhatsNew == b.lastSeenWhatsNew && a.storedClipboardHotkey == b.storedClipboardHotkey
     }
 
     /// `indexedFolders` with "~" expanded against `home`.

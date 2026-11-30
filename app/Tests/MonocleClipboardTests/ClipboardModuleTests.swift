@@ -741,7 +741,7 @@ final class ClipboardModuleTests: XCTestCase {
         let fields = pane.fields()
         // Round 3: one switch whose help says it all, one status line, the limits, the apps;
         // no button to clear while nothing is kept.
-        XCTAssertEqual(fields.map(\.id), ["enabled", "status", "historySize", "retentionDays", "excludedApps"])
+        XCTAssertEqual(fields.map(\.id), ["enabled", "status", "hotkey", "historySize", "retentionDays", "excludedApps"])
         XCTAssertEqual(fields[0].kind, .toggle)
         XCTAssertEqual(fields[0].get(), .bool(false), "off by default")
         XCTAssertTrue(fields[0].help.contains("on this Mac only"))

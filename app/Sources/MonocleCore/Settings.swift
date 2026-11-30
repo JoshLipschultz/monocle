@@ -21,7 +21,7 @@ public struct HotkeyChord: Codable, Equatable, Sendable, CustomStringConvertible
     public static let optionCommandSpace = HotkeyChord(uncheckedKeyCode: spaceKeyCode, modifiers: option | command)
     /// Command-Backslash (the backslash key's virtual key code is 42): the Clipboard History
     /// shortcut's default, as in LaunchBar (owner, 29 Nov). The first default, Control-Option-
-    /// Command-V, also pasted in the front app on the owner's Mac (another app takes that chord).
+    /// Command-V, also pasted into the selected text box on the owner's Mac (cause not found).
     public static let commandBackslash = HotkeyChord(uncheckedKeyCode: 42, modifiers: command)
 
     public enum ValidationError: Error, Equatable, CustomStringConvertible {

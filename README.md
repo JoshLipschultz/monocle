@@ -23,7 +23,7 @@ It's a personal project built to one bar: it should feel like well-considered na
 - **Actions (Tab):** Open With, Quick Look (Space), Move to… / Copy to… / Make Alias in… with Undo, Show in Finder and more.
 - **Instant Send (hold ⌥Space):** act on the selected text or files in the app you're in: calculate, transform text, Large Type, or send it to Claude or Gemini with prompt templates.
 - **Answers inline:** a calculator, unit and currency conversion, and emoji.
-- **Clipboard history:** pinned items and images, with its own shortcut (⌃⌥⌘V by default) that opens straight into it.
+- **Clipboard history:** pinned items and images, with its own shortcut (⌘\ by default) that opens straight into it.
 - **More sources:** running apps, system commands, System Settings panes, web search, git repositories as projects, and Shortcuts.
 - **Themes:** System Light and System Dark (with Vibrancy or Liquid Glass), plus Claude Light and Claude Dark.
 

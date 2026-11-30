@@ -39,7 +39,7 @@ final class FakeHotkeyBackend: HotkeyBackend {
 
 @MainActor
 final class ClipboardHotkeyTests: XCTestCase {
-    private let clip = HotkeyChord.controlOptionCommandV
+    private let clip = HotkeyChord.commandBackslash
     private let launcherID = HotkeyCenter.launcherID
     private let clipboardID = HotkeyCenter.clipboardID
 
@@ -168,7 +168,7 @@ final class ClipboardHotkeyTests: XCTestCase {
         XCTAssertEqual(reg?.active, clip)
         XCTAssertEqual(b.chords(id: clipboardID), [clip])
         XCTAssertEqual(HotkeyCenter.clipboardProblem(registration: c.clipboardRegistration, display: display),
-                       "⌥⌘Space is in use by another app or by macOS. Clipboard History still opens with ⌃⌥⌘V.")
+                       "⌥⌘Space is in use by another app or by macOS. Clipboard History still opens with ⌘\\.")
         // The app writes the working chord back to the settings; syncing to it changes nothing
         // and the failure stays on record.
         XCTAssertFalse(c.syncClipboard(clip))
@@ -247,6 +247,6 @@ final class ClipboardHotkeyTests: XCTestCase {
     }
 
     func testTheClipboardChordsCarbonModifiersConvertToTheFlagsTheFirstKeyFixIsArmedWith() {
-        XCTAssertEqual(FirstKeyNormalizer.flags(carbon: clip.modifiers), [.control, .option, .command])
+        XCTAssertEqual(FirstKeyNormalizer.flags(carbon: clip.modifiers), [.command])
     }
 }

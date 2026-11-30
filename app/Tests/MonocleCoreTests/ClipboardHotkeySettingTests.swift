@@ -13,15 +13,15 @@ final class ClipboardHotkeySettingTests: XCTestCase {
     }
 
     func testTheDefaultIsControlOptionCommandVAndIsNotWritten() throws {
-        XCTAssertEqual(Settings.defaultClipboardHotkey, .controlOptionCommandV)
-        XCTAssertEqual(HotkeyChord.controlOptionCommandV.keyCode, 9, "the V key")
-        XCTAssertEqual(HotkeyChord.controlOptionCommandV.modifiers, HotkeyChord.control | HotkeyChord.option | HotkeyChord.command)
-        XCTAssertEqual(HotkeyChord.controlOptionCommandV.description, "Control-Option-Command-key 9")
+        XCTAssertEqual(Settings.defaultClipboardHotkey, .commandBackslash)
+        XCTAssertEqual(HotkeyChord.commandBackslash.keyCode, 42, "the backslash key")
+        XCTAssertEqual(HotkeyChord.commandBackslash.modifiers, HotkeyChord.command)
+        XCTAssertEqual(HotkeyChord.commandBackslash.description, "Command-key 42")
         XCTAssertNotEqual(Settings.defaultClipboardHotkey, Settings().hotkey, "never the launcher's default")
-        XCTAssertEqual(Settings().clipboardHotkey, .controlOptionCommandV)
+        XCTAssertEqual(Settings().clipboardHotkey, .commandBackslash)
         XCTAssertNil(try encoded(Settings())["clipboardHotkey"], "a file that never set it does not mention it")
         let old = try decode(#"{"hotkey":{"keyCode":49,"modifiers":2048}}"#)
-        XCTAssertEqual(old.clipboardHotkey, .controlOptionCommandV)
+        XCTAssertEqual(old.clipboardHotkey, .commandBackslash)
         XCTAssertEqual(old.problems, [])
     }
 
@@ -41,16 +41,16 @@ final class ClipboardHotkeySettingTests: XCTestCase {
         XCTAssertEqual(cleared.problems, [])
 
         // Setting the default explicitly is kept as a choice (written), but reads the same.
-        s.clipboardHotkey = .controlOptionCommandV
+        s.clipboardHotkey = .commandBackslash
         XCTAssertNotNil(try encoded(s)["clipboardHotkey"])
-        XCTAssertEqual(try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(s)).clipboardHotkey, .controlOptionCommandV)
+        XCTAssertEqual(try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(s)).clipboardHotkey, .commandBackslash)
     }
 
     func testABadValueTakesTheDefaultAndSaysSo() throws {
         for json in [#"{"clipboardHotkey":"off please"}"#, #"{"clipboardHotkey":{"keyCode":9,"modifiers":0}}"#,
                      #"{"clipboardHotkey":12}"#] {
             let s = try decode(json)
-            XCTAssertEqual(s.clipboardHotkey, .controlOptionCommandV, json)
+            XCTAssertEqual(s.clipboardHotkey, .commandBackslash, json)
             XCTAssertEqual(s.problems.count, 1, json)
             XCTAssertTrue(s.problems[0].hasPrefix("clipboardHotkey:"), s.problems[0])
         }

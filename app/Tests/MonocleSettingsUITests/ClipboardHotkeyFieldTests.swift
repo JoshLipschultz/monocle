@@ -9,7 +9,7 @@ import MonocleTestSupport
 /// refusal of each other's chord.
 @MainActor
 final class ClipboardHotkeyFieldTests: XCTestCase {
-    private let clip = HotkeyChord.controlOptionCommandV
+    private let clip = HotkeyChord.commandBackslash
     private static let vKey = 9
 
     /// A `.hotkey` field over the store, as the clipboard module makes it.
@@ -35,7 +35,7 @@ final class ClipboardHotkeyFieldTests: XCTestCase {
         let recorder = model.recorder("hotkey")
         XCTAssertTrue(model.recorder("hotkey") === recorder, "one recorder per field")
         XCTAssertEqual(recorder.chord, clip)
-        XCTAssertEqual(recorder.displayText, "⌃⌥⌘V")
+        XCTAssertEqual(recorder.displayText, "⌘\\")
         XCTAssertTrue(recorder.showsClearButton, "a chord is set: the button removes it")
 
         recorder.beginRecording()
@@ -80,7 +80,7 @@ final class ClipboardHotkeyFieldTests: XCTestCase {
         let model = GeneralPaneModel(services: .init(store: store, hotkey: hotkey, themes: NamesOnlyCatalog(),
                                                      launchAtLogin: FakeLogin(), keyName: KeyNames.usANSI, themePreview: { _ in nil }))
         model.recorder.beginRecording()
-        model.recorder.handleKey(keyCode: Self.vKey, modifiers: [.control, .option, .command])
+        model.recorder.handleKey(keyCode: 42, modifiers: [.command])
         XCTAssertEqual(model.hotkeyNote, GeneralPaneModel.clipboardChordMessage)
         XCTAssertTrue(model.hotkeyNoteIsProblem)
         XCTAssertEqual(store.settings.hotkey, .optionSpace, "the launcher's chord is not changed")
@@ -89,23 +89,23 @@ final class ClipboardHotkeyFieldTests: XCTestCase {
         // Cleared, the chord is free.
         store.update { $0.clipboardHotkey = nil }
         hotkey.clipboardHotkeyChord = nil
-        model.recorder.handleKey(keyCode: Self.vKey, modifiers: [.control, .option, .command])
+        model.recorder.handleKey(keyCode: 42, modifiers: [.command])
         XCTAssertEqual(store.settings.hotkey, clip)
     }
 
-    /// Nothing registered (history off, or another app holds ⌃⌥⌘V): the saved chord is still
+    /// Nothing registered (history off, or another app holds ⌘\\): the saved chord is still
     /// the Clipboard History one, so the launcher's recorder still refuses it.
     func testTheGeneralRecorderRefusesTheSavedClipboardChordWhileNothingIsRegistered() throws {
         let (storage, store) = makeStore()
         defer { TemporaryStorage.remove(storage) }
         let hotkey = FakeHotkey()
         hotkey.clipboardHotkeyChord = nil          // history off, or the registration failed
-        hotkey.clipboardHotkeyProblem = "⌃⌥⌘V is in use by another app or by macOS. Choose another shortcut."
+        hotkey.clipboardHotkeyProblem = "⌘\\ is in use by another app or by macOS. Choose another shortcut."
         XCTAssertEqual(store.settings.clipboardHotkey, clip, "the default is saved")
         let model = GeneralPaneModel(services: .init(store: store, hotkey: hotkey, themes: NamesOnlyCatalog(),
                                                      launchAtLogin: FakeLogin(), keyName: KeyNames.usANSI, themePreview: { _ in nil }))
         model.recorder.beginRecording()
-        model.recorder.handleKey(keyCode: Self.vKey, modifiers: [.control, .option, .command])
+        model.recorder.handleKey(keyCode: 42, modifiers: [.command])
         XCTAssertEqual(model.hotkeyNote, GeneralPaneModel.clipboardChordMessage)
         XCTAssertEqual(store.settings.hotkey, .optionSpace, "the two settings never become equal")
         XCTAssertNotEqual(store.settings.hotkey, store.settings.clipboardHotkey)
@@ -133,7 +133,7 @@ final class ClipboardHotkeyFieldTests: XCTestCase {
     func testAProblemIsDrawnRed() throws {
         let (storage, store) = makeStore()
         defer { TemporaryStorage.remove(storage) }
-        let model = page(store, hotkey: FakeHotkey(), problem: "⌃⌥⌘V is in use by another app or by macOS. Choose another shortcut.")
+        let model = page(store, hotkey: FakeHotkey(), problem: "⌘\\ is in use by another app or by macOS. Choose another shortcut.")
         let field = try XCTUnwrap(model.field("hotkey"))
         XCTAssertTrue(field.isProblem)
         XCTAssertEqual(model.groups.count, 1, "in the page's shared section, with the other rows")

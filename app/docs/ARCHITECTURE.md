@@ -710,7 +710,7 @@ needed, not inside `register`**. Frozen service protocols:
   `Modules/<Name>/` for module data.
 - `Settings` (hotkey, theme name, indexed folders, exclusion rules, visible row
   count, **`modules`**, **`keywordOverrides`**, and wave 4's **`panelMaterial`**,
-  **`showRowShortcuts`**, **`instantSendText`**, and **`clipboardHotkey`**: absent = ⌃⌥⌘V, "none" = cleared) is JSON with tolerant decoding: a missing or bad key
+  **`showRowShortcuts`**, **`instantSendText`**, and **`clipboardHotkey`**: absent = ⌘\, "none" = cleared) is JSON with tolerant decoding: a missing or bad key
   takes its default and is listed in `problems` (shown in the status menu).
   - The three wave-4 options are typed properties with defaults (`.glass`,
     false, false) that are written to the file only once set, so a file that
@@ -939,7 +939,7 @@ which the six themes now carry (`Theme.header`, `Theme.List.separatorColor` and
   Accessibility only with `instantSendText` on) and `present(subject:)` shows it.
   Hiding the panel cancels a read under way and drops the subject.
 - **The Clipboard History shortcut** (`Settings.clipboardHotkey`, default
-  ⌃⌥⌘V, "none" when cleared). The same `HotkeyCenter` holds it under a second
+  ⌘\, "none" when cleared). The same `HotkeyCenter` holds it under a second
   hot key id (`registerClipboard`, `syncClipboard`), so one Carbon handler
   serves both and neither can take the other's delivery; Carbon is reached
   through `HotkeyBackend` (a fake in tests). Its presses go to

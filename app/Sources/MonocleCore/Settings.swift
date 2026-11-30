@@ -19,11 +19,10 @@ public struct HotkeyChord: Codable, Equatable, Sendable, CustomStringConvertible
     public static let optionSpace = HotkeyChord(uncheckedKeyCode: spaceKeyCode, modifiers: option)
     /// Tried when the saved chord cannot be registered.
     public static let optionCommandSpace = HotkeyChord(uncheckedKeyCode: spaceKeyCode, modifiers: option | command)
-    /// Control-Option-Command-V (the V key's virtual key code is 9): the Clipboard History
-    /// shortcut's default. LaunchBar documents no default for its "Show Clipboard History"
-    /// shortcut (only ⌘\ for "Select from History", which pastes on release), so Monocle uses a
-    /// chord apps rarely take: three modifiers and V for paste.
-    public static let controlOptionCommandV = HotkeyChord(uncheckedKeyCode: 9, modifiers: control | option | command)
+    /// Command-Backslash (the backslash key's virtual key code is 42): the Clipboard History
+    /// shortcut's default, as in LaunchBar (owner, 29 Nov). The first default, Control-Option-
+    /// Command-V, also pasted in the front app on the owner's Mac (another app takes that chord).
+    public static let commandBackslash = HotkeyChord(uncheckedKeyCode: 42, modifiers: command)
 
     public enum ValidationError: Error, Equatable, CustomStringConvertible {
         case keyCodeOutOfRange(Int)
@@ -308,7 +307,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public static let defaultIndexedFolders = ["~/Desktop", "~/Documents", "~/Downloads"]
 
     public var hotkey = HotkeyChord.optionSpace
-    public static let defaultClipboardHotkey = HotkeyChord.controlOptionCommandV
+    public static let defaultClipboardHotkey = HotkeyChord.commandBackslash
     /// The second global shortcut, which opens the launcher in the clipboard history (Settings >
     /// Features > Clipboard History > Keyboard shortcut; registered only while the history is
     /// on). nil: none, the user cleared it. Written to the file only once set, so a file that

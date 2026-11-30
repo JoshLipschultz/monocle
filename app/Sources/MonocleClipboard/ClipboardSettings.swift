@@ -19,7 +19,7 @@ enum ClipboardSettings {
     static let hotkeyHelp = "Opens Monocle in your clipboard history from any app. Press it again to close."
     static let hotkeyOffHelp = "Works while Monocle keeps a history."
     /// Cleared: the clear button leaves no shortcut, and this says how to get the default back.
-    static let hotkeyClearedHelp = "No shortcut. Click and press ⌃⌥⌘V to use the usual one again."
+    static let hotkeyClearedHelp = "No shortcut. Click and press ⌘\\ to use the usual one again."
     static let sameAsLauncherMessage = "That shortcut opens the launcher. Choose another one."
 
     static func pane(store: ClipboardStore, settings: SettingsStore,

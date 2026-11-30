@@ -158,15 +158,15 @@ final class ClipboardHotkeyIntegrationTests: XCTestCase {
         let field = ClipboardSettings.hotkeyField(settings: h.settings, hotkey: fake, enabled: true)
         XCTAssertEqual(field.refuse?(.optionSpace), ClipboardSettings.sameAsLauncherMessage, "the saved chord")
         XCTAssertEqual(field.refuse?(.optionCommandSpace), ClipboardSettings.sameAsLauncherMessage, "the working one")
-        XCTAssertNil(field.refuse?(.controlOptionCommandV))
+        XCTAssertNil(field.refuse?(.commandBackslash))
         XCTAssertEqual(field.help, ClipboardSettings.hotkeyHelp)
 
         field.set(.null)
         let cleared = ClipboardSettings.hotkeyField(settings: h.settings, hotkey: fake, enabled: true)
         XCTAssertEqual(cleared.help, ClipboardSettings.hotkeyClearedHelp)
-        XCTAssertTrue(cleared.help.contains("⌃⌥⌘V"), "says how to get the default back")
-        cleared.set(try XCTUnwrap(JSONValue(encoding: HotkeyChord.controlOptionCommandV)))
-        XCTAssertEqual(h.settings.settings.clipboardHotkey, .controlOptionCommandV)
+        XCTAssertTrue(cleared.help.contains("⌘\\"), "says how to get the default back")
+        cleared.set(try XCTUnwrap(JSONValue(encoding: HotkeyChord.commandBackslash)))
+        XCTAssertEqual(h.settings.settings.clipboardHotkey, .commandBackslash)
     }
 
     func testItTakesOverKeptInputAndAHeldSubjectAndIsNotKeptOnHide() async throws {
@@ -249,7 +249,7 @@ final class ClipboardHotkeyIntegrationTests: XCTestCase {
         let field = try XCTUnwrap(pane.fields().first { $0.id == "hotkey" })
         XCTAssertEqual(field.kind, .hotkey)
         XCTAssertEqual(field.label, "Keyboard shortcut")
-        XCTAssertEqual(field.get().decoded(as: HotkeyChord.self), .controlOptionCommandV, "the default")
+        XCTAssertEqual(field.get().decoded(as: HotkeyChord.self), .commandBackslash, "the default")
         XCTAssertEqual(field.refuse?(h.settings.settings.hotkey), ClipboardSettings.sameAsLauncherMessage)
         XCTAssertNil(field.refuse?(.optionCommandSpace))
         field.set(.null)
